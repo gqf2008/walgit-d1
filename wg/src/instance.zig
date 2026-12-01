@@ -583,7 +583,7 @@ fn helper_script_legacy(c: *Ctx, base: []const u8, token_file: []const u8) ![]u8
         \\esac
         \\
     ;
-    const quoted_file = sh_single_quote(c.alloc, token_file);
+    const quoted_file = try sh_single_quote(c.alloc, token_file);
     const with_file = try std.mem.replaceOwned(u8, c.alloc, tmpl, "@TOKEN_FILE@", quoted_file);
     return std.mem.replaceOwned(u8, c.alloc, with_file, "@BASE@", base);
 }
@@ -594,7 +594,7 @@ fn helper_script_legacy(c: *Ctx, base: []const u8, token_file: []const u8) ![]u8
 /// the read outside `accounts/`. An explicitly named account without a token
 /// fails closed instead of silently using the default one.
 pub fn helper_script_instance(c: *Ctx, base: []const u8, name: []const u8) ![]u8 {
-    const dir = sh_single_quote(c.alloc, try instance_dir(c, name));
+    const dir = try sh_single_quote(c.alloc, try instance_dir(c, name));
     const tmpl =
         \\#!/bin/sh
         \\# walgit credential helper for @BASE@, instance "@INSTANCE@" (installed by `wg auth register`).
@@ -742,9 +742,9 @@ fn write_executable(c: *Ctx, path: []const u8, bytes: []const u8) !void {
 /// A path embedded in a POSIX shell script as a single-quoted string. Client
 /// paths come from the environment (`XDG_CONFIG_HOME`, `HOME`); a `$()` or a
 /// backtick in there must stay text, not become a command.
-fn sh_single_quote(alloc: std.mem.Allocator, path: []const u8) []u8 {
-    const posix = std.mem.replaceOwned(u8, alloc, path, "\\", "/") catch @panic("oom");
-    return std.mem.replaceOwned(u8, alloc, posix, "'", "'\\''") catch @panic("oom");
+fn sh_single_quote(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
+    const posix = try std.mem.replaceOwned(u8, alloc, path, "\\", "/");
+    return std.mem.replaceOwned(u8, alloc, posix, "'", "'\\''");
 }
 
 // ---- tests ------------------------------------------------------------------------
@@ -851,4 +851,56 @@ test "render round-trips through parse_tables" {
     try t.expectEqual(@as(usize, 2), back.list.items.len);
     try t.expectEqualStrings("prod", back.list.items[1].name);
     try t.expectEqualStrings("https://w.example", back.list.items[1].url);
+}
+
+test "helper embeds config paths literally (no shell evaluation)" {
+    const t = std.testing;
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const marker = "/tmp/wg-helper-injection-marker";
+    var threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    std.Io.Dir.cwd().deleteFile(io, marker) catch {};
+    defer std.Io.Dir.cwd().deleteFile(io, marker) catch {};
+
+    // A config home that would run `touch <marker>` if the helper interpolated
+    // it into a double-quoted shell string.
+    const evil = try std.fmt.allocPrint(a, "/tmp/wg-helper-home/$(touch {s})", .{marker});
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    try env.put("XDG_CONFIG_HOME", evil);
+    var c = Ctx{ .alloc = a, .io = io, .env = &env };
+
+    // The literal path is legal on disk; only a shell interprets `$(…)`.
+    const token_path = try account_token_path(&c, "a", "default");
+    try identity.write_private_file(a, io, token_path, "tok-123\n");
+
+    const script = try helper_script_instance(&c, "http://127.0.0.1:1", "a");
+    try t.expect(std.mem.indexOf(u8, script, "D='") != null);
+    var count: usize = 0;
+    var idx: usize = 0;
+    while (std.mem.indexOfPos(u8, script, idx, "$(touch")) |p| {
+        count += 1;
+        idx = p + 1;
+    }
+    try t.expectEqual(@as(usize, 1), count);
+
+    const script_path = "/tmp/wg-helper-injection.sh";
+    try identity.write_private_file(a, io, script_path, script);
+    const script_z = try a.allocSentinel(u8, script_path.len, 0);
+    @memcpy(script_z, script_path);
+    _ = std.c.chmod(script_z.ptr, 0o755);
+
+    const res = try std.process.run(a, io, .{ .argv = &.{ "/bin/sh", script_path, "get" } });
+    const code: u8 = switch (res.term) {
+        .exited => |x| x,
+        else => 255,
+    };
+    try t.expectEqual(@as(u8, 0), code);
+    try t.expect(std.mem.indexOf(u8, res.stdout, "password=tok-123") != null);
+    try t.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, marker, .{}));
 }

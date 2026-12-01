@@ -229,6 +229,9 @@ git push http://alice@127.0.0.1:8081/agent-alice/<repo>.git
 - `wg instance remove local [--purge]` 会解绑 git 的 credential helper；不带 `--purge`
   时 token 文件保留并打印路径。
 - 旧用法（`--url` + 每主机 token 文件）完全不变；`--account` 必须配 `--instance`。
+- 迁移注意：host 现在统一小写。旧版本用大写 host 添加的实例，其旧
+  `credential.<UPPER>.helper` 键与新写的（小写）键不匹配；重跑一次
+  `wg auth register --instance <name>`，并手工 unset 旧的键即可。
 
 ---
 

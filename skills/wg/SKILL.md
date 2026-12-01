@@ -170,6 +170,13 @@ token's namespace: rotating onto a namespace that is still claimed answers
 `400` (namespace in use). To move an account to another namespace, revoke the
 old token first or register a new account/profile.
 
+Migration note: host authorities are normalised to lower case now. An instance
+added by an older build with an upper-case host keeps its old
+`credential.<UPPER>.helper` git key; `instance remove`/re-registration write
+and match the lower-case key, so re-run `wg auth register --instance <name>`
+once and drop the stale upper-case key by hand (`git config --global --unset
+credential.<UPPER>.helper`).
+
 ## 6. CI runner (`docs/D1_CI_PROTOCOL.md`)
 
 ```bash
