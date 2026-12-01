@@ -9,6 +9,7 @@ const cmd_principal = @import("cmd_principal.zig");
 const cmd_ci = @import("cmd_ci.zig");
 const util = @import("util.zig");
 const cmd_mcp = @import("cmd_mcp.zig");
+const cmd_auth = @import("cmd_auth.zig");
 
 const usage =
     \\wg — the standalone D1 collaboration client (docs/D1_PROTOCOL.md)
@@ -18,6 +19,7 @@ const usage =
     \\            principal-register|principal-revoke|principal-fetch|
     \\            claim|gc|watch
     \\  wg principal register|rotate|list|revoke
+    \\  wg auth register|status|list|revoke|cleanup
     \\  wg ci validate|run|status|log|artifacts
     \\  wg mcp --repo <checkout> [--remote origin]
     \\
@@ -62,6 +64,9 @@ pub fn main(init: std.process.Init) !u8 {
     }
     if (std.mem.eql(u8, group, "principal")) {
         return principal_dispatch(&ctx, action, rest);
+    }
+    if (std.mem.eql(u8, group, "auth")) {
+        return auth_dispatch(&ctx, action, rest);
     }
     if (std.mem.eql(u8, group, "ci")) {
         return cmd_ci.dispatch(&ctx, action, rest);
@@ -264,6 +269,39 @@ fn principal_dispatch(ctx: *cmd_collab.Ctx, action: []const u8, rest: []const []
 
 const PrincipalAction = enum { register, rotate, list, revoke, unknown };
 
+fn auth_dispatch(ctx: *cmd_collab.Ctx, action: []const u8, rest: []const []const u8) u8 {
+    const S = args.Spec;
+    const url = S{ .name = "url" };
+    const token = S{ .name = "token" };
+    const ca = S{ .name = "ca" };
+    const specs: []const S = if (eq(action, "register"))
+        &.{
+            url,                              S{ .name = "invite-code" },
+            S{ .name = "namespace" },         S{ .name = "repo" },
+            S{ .name = "key" },               S{ .name = "force", .boolean = true },
+            ca,
+        }
+    else if (eq(action, "status"))
+        &.{ url, ca }
+    else if (eq(action, "list"))
+        &.{ url, token, ca }
+    else if (eq(action, "revoke"))
+        &.{ url, S{ .name = "id" }, token, ca }
+    else if (eq(action, "cleanup"))
+        &.{ url, token, ca }
+    else
+        &.{};
+    var parsed = args.parse(ctx.alloc, rest, specs) catch |err| switch (err) {
+        error.OutOfMemory => return 1,
+        else => return 2,
+    };
+    defer parsed.deinit();
+    return cmd_auth.run(ctx, action, &parsed) catch |err| {
+        report_failure(ctx, "auth", action, err);
+        return 1;
+    };
+}
+
 fn intern_pr(action: []const u8) PrincipalAction {
     if (eq(action, "register")) return .register;
     if (eq(action, "rotate")) return .rotate;
@@ -280,6 +318,7 @@ test {
     _ = @import("args.zig");
     _ = @import("boarddef.zig");
     _ = @import("ciconfig.zig");
+    _ = @import("cmd_auth.zig");
     _ = @import("cmd_ci.zig");
     _ = @import("cmd_collab.zig");
     _ = @import("cmd_mcp.zig");

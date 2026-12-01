@@ -34,6 +34,11 @@ else
     rust_explicit=1
 fi
 have_rust=""; [ -n "$rust_bin" ] && [ -x "$rust_bin" ] && have_rust=1
+# A server binary for the self-service-registration segment. This is a
+# different capability from the collab cross-check above: a D69+ build has no
+# collab commands but can still serve.
+reg_server="${WALGIT_SERVER_BIN:-$rust_bin}"
+have_server=""; [ -n "$reg_server" ] && [ -x "$reg_server" ] && have_server=1
 
 tmp="$(mktemp -d)"
 server_pid=""
@@ -152,6 +157,88 @@ print((hits[0].get("conclusion") or "none"))' )"
 ci_log="$( cd "$a" && "$W" ci log 2>/dev/null )"; [ "$?" = 0 ] || fail "ci log"
 ci_status_text="$( cd "$b" && "$W" ci status 2>/dev/null | grep -c 'done' || true )"
 [ "${ci_status_text:-0}" -ge 1 ] || fail "ci status text does not show the done run"
+
+step "self-service registration: wg auth register → push → admin revoke"
+if [ -n "$have_server" ]; then
+    (
+    reg_pid=""
+    trap '[ -n "${reg_pid:-}" ] && kill "$reg_pid" 2>/dev/null || true' EXIT
+    reg_port="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+    reg_home="$tmp/reg-home"
+    mkdir -p "$reg_home/.config" "$tmp/reg-cache" "$tmp/reg-src"
+    cat > "$tmp/reg-walgit.toml" <<EOF
+[store]
+backend = "memory"
+memory_backend_intentional = true
+bucket = "test"
+
+[server]
+listen = "127.0.0.1:$reg_port"
+public_url = "http://127.0.0.1:$reg_port"
+auto_create_on_push = true
+
+[server.auth]
+mode = "token"
+anonymous_read = true
+
+[[server.auth.tokens]]
+principal = "admin"
+token = "admin-e2e-secret"
+write = true
+admin = true
+
+[server.auth.registration]
+enabled = true
+namespace_prefix = "agent-"
+max_per_ip_per_hour = 50
+cache_ttl = "30s"
+
+[cache]
+dir = "$tmp/reg-cache"
+EOF
+    "$reg_server" --config "$tmp/reg-walgit.toml" serve >"$tmp/reg-server.log" 2>&1 &
+    reg_pid=$!
+    for _ in $(seq 1 100); do
+        curl -fsS "http://127.0.0.1:$reg_port/healthz" >/dev/null 2>&1 && break
+        sleep 0.2
+    done
+    if ! curl -fsS "http://127.0.0.1:$reg_port/healthz" >/dev/null 2>&1; then
+        kill "$reg_pid" 2>/dev/null || true
+        fail "the registration test server did not come up (see $tmp/reg-server.log)"
+    fi
+    reg_base="http://127.0.0.1:$reg_port"
+    export HOME="$reg_home"
+    export XDG_CONFIG_HOME="$reg_home/.config"
+    export GIT_CONFIG_GLOBAL="$reg_home/.gitconfig"
+    export GIT_CONFIG_SYSTEM=/dev/null
+    export GIT_TERMINAL_PROMPT=0
+    ( cd "$tmp/reg-src" && git init -q -b main && git -c user.email=e2e@walgit -c user.name=e2e commit -q --allow-empty -m init ) \
+        || fail "registration: creating the source repo"
+    ( cd "$tmp/reg-src" && "$W" auth register --url "$reg_base" --repo "$tmp/reg-src" ) \
+        || fail "wg auth register"
+    reg_ns="$( "$W" auth status --url "$reg_base" | python3 -c 'import json,sys;print(json.load(sys.stdin)["namespace"])' )"
+    ( cd "$tmp/reg-src" && git push -q "$reg_base/$reg_ns/hello.git" HEAD:main ) \
+        || fail "push with the self-registered token"
+    reg_again="$( cd "$tmp/reg-src" && "$W" auth register --url "$reg_base" 2>&1 )"
+    printf '%s' "$reg_again" | grep -q "already registered" || fail "wg auth register is not idempotent: $reg_again"
+    reg_tokens="$( "$W" auth list --url "$reg_base" --token admin-e2e-secret )"
+    reg_id="$( printf '%s' "$reg_tokens" | python3 -c 'import json,sys;print(json.load(sys.stdin)["tokens"][0]["id"])' )"
+    reg_token="$(cat "$reg_home/.config/git/"*-token)"
+    if ( "$W" auth revoke --url "$reg_base" --id "$reg_id" --token "$reg_token" ) >/dev/null 2>&1; then
+        fail "a self-service token was allowed to revoke"
+    fi
+    ( "$W" auth revoke --url "$reg_base" --id "$reg_id" --token admin-e2e-secret ) >/dev/null \
+        || fail "admin revoke"
+    if ( cd "$tmp/reg-src" && git push -q "$reg_base/$reg_ns/after.git" HEAD:main ) >/dev/null 2>&1; then
+        fail "a revoked token still pushes"
+    fi
+    kill "$reg_pid" 2>/dev/null || true
+    reg_pid=""
+    echo "== self-service registration OK (register → push → idempotent → admin-only revoke)"
+    )
+else
+    echo "wg-e2e: no walgit server binary; skipping the self-service-registration segment"
+fi
 
 step "MCP: fresh reads fail closed, subscriptions wake on a claim TTL lapse, cap, unsubscribe, EOF"
 m_origin="$tmp/mcp-origin.git"; m_a="$tmp/mcp-a"; m_b="$tmp/mcp-b"

@@ -104,6 +104,9 @@ failing `--exec` ends the watcher without advancing the state file
 ## 5. Principal registry (host-global, §4.4)
 
 ```bash
+wg auth register             --url http://host:8081 --invite-code "$WALGIT_INVITE_CODE" --repo <checkout>
+wg auth status               --url http://host:8081
+wg auth list|revoke|cleanup  --url http://host:8081 --token "$WALGIT_TOKEN"   # admin-only
 wg principal register|rotate --url http://host:8081 --principal alice --key <file> --token "$WALGIT_TOKEN"
 wg principal list            --url http://host:8081
 wg principal revoke          --url http://host:8081 --principal alice --token ...
