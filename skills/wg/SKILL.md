@@ -118,14 +118,27 @@ the host registry.
 
 ### Instances and accounts (several hosts from one machine)
 
-An instance is one server URL plus its auth method; each instance holds any
-number of accounts, each with its own `wgr_` token. Everything lives under
-`${XDG_CONFIG_HOME:-$HOME/.config}/walgit` (token files 0600):
+An instance is one server URL; each instance holds any number of accounts, each
+with its own `wgr_` token (token mode — OIDC profiles are not modelled here).
+Everything lives under `${XDG_CONFIG_HOME:-$HOME/.config}/walgit`:
+
+* `client-instances.toml` — one `[instance.<name>]` table per profile (0600;
+  names are `[A-Za-z0-9_-]`, no dots);
+* `instances/<name>/default-account` — the account the helper falls back to;
+* `instances/<name>/accounts/<account>/token` — the token (0600, dirs 0700).
+
+This is the **client** registry: which servers this checkout talks to. The
+tray / `walgit service` registry (`~/.walgit/instances.toml`) is a different
+document — the local **servers** on this machine (config, state dir, port).
+The two are never double-written; a one-way import from server instances into
+profiles may come later.
 
 ```bash
 wg instance add local --url http://127.0.0.1:8081 --default-account alice
-wg instance add prod  --url https://walgit.example.com --auth oidc
-wg instance list | show local | default local bob | remove local
+wg instance add prod  --url https://walgit.example.com
+wg instance list | show local | default local bob
+wg instance remove local [--purge]     # unbinds git; --purge deletes the tokens
+wg instance quarantine                 # a broken registry file: move it aside
 
 wg auth register --instance local --account alice --namespace agent-alice --repo <checkout>
 wg auth status   --instance local [--account bob]
@@ -133,15 +146,28 @@ git push http://alice@127.0.0.1:8081/agent-alice/<repo>.git
 ```
 
 `wg auth register` installs an account-aware credential helper per instance
-(`instances/<name>/credential-helper`, wired into
-`credential.<url>.helper`): the git username selects `accounts/<name>/token`
-when that account exists, `WALGIT_ACCOUNT` overrides it, otherwise the
-instance default applies. `--instance`/`--account` also work on
-`wg principal …` and the admin registration commands; `WALGIT_INSTANCE` /
-`WALGIT_ACCOUNT` set the context without flags. The legacy `--url` form is
-unchanged (per-host `<config>/git/<host>-token`); `--account` without
-`--instance` is refused. `wg instance remove` drops the registry entry and
-leaves the credential directory in place (delete it to forget the tokens).
+(`instances/<name>/credential-helper`, wired into `credential.<url>.helper`):
+the git username selects `accounts/<name>/token` when that account exists,
+`WALGIT_ACCOUNT` overrides it, otherwise the instance default applies. Account
+names are validated inside the helper as well (the git username reaches a file
+path; anything outside `[A-Za-z0-9._-]`, or `..`, is refused), and an
+explicitly named account without a token fails closed instead of falling back
+to the default.
+
+Token precedence is deliberate: with an instance bound, an explicit `--token`
+wins, then the account's stored token, and `WALGIT_TOKEN` is **not** consulted
+(it is the legacy single-host override and must not leak one host's credential
+into another instance's request); on the legacy `--url` path `WALGIT_TOKEN`
+keeps its old precedence. `--instance`/`--account` also work on `wg principal`
+and the admin registration commands; `WALGIT_INSTANCE`/`WALGIT_ACCOUNT` set the
+context without flags. `--account` without `--instance` is refused. `wg
+principal --url` now normalises to `scheme://host[:port]` (a trailing path is
+ignored) — a behaviour change from earlier builds.
+
+`wg auth register --force` reuses the stored token path but does not change the
+token's namespace: rotating onto a namespace that is still claimed answers
+`400` (namespace in use). To move an account to another namespace, revoke the
+old token first or register a new account/profile.
 
 ## 6. CI runner (`docs/D1_CI_PROTOCOL.md`)
 

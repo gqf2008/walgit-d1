@@ -20,7 +20,7 @@ const usage =
     \\            principal-register|principal-revoke|principal-fetch|
     \\            claim|gc|watch
     \\  wg principal register|rotate|list|revoke
-    \\  wg instance add|list|show|remove|default
+    \\  wg instance add|list|show|remove|default|quarantine
     \\  wg auth register|status|list|revoke|cleanup
     \\  wg ci validate|run|status|log|artifacts
     \\  wg mcp --repo <checkout> [--remote origin]
@@ -253,10 +253,9 @@ fn ci_fail(c: *cmd_collab.Ctx, action: []const u8, err: anyerror) u8 {
 fn instance_dispatch(ctx: *cmd_collab.Ctx, action: []const u8, rest: []const []const u8) u8 {
     const S = args.Spec;
     const specs: []const S = if (eq(action, "add"))
-        &.{
-            S{ .name = "url" },              S{ .name = "auth" },
-            S{ .name = "default-account" },
-        }
+        &.{ S{ .name = "url" }, S{ .name = "default-account" } }
+    else if (eq(action, "remove") or eq(action, "rm"))
+        &.{S{ .name = "purge", .boolean = true }}
     else
         &.{};
     var parsed = args.parse(ctx.alloc, rest, specs) catch |err| switch (err) {
