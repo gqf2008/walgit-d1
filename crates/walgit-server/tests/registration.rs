@@ -16,6 +16,7 @@ mod harness;
 type TestResult = anyhow::Result<()>;
 
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
@@ -509,5 +510,195 @@ async fn registered_token_cannot_start_mutating_ops_on_another_owner() -> TestRe
         status == StatusCode::FORBIDDEN,
         "registered token started a mutating op on another owner: {status}: {body}"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn registered_token_reads_only_its_namespace() -> TestResult {
+    let server = Server::start_with_tweak(|c| {
+        crate::registration_cfg(c, true, Duration::ZERO);
+        c.server.auth.anonymous_read = false; // private host: reads need a credential
+    })
+    .await?;
+    let (status, issued) = register(&server.base_url, json!({})).await?;
+    ensure!(status == StatusCode::CREATED, "register -> {status}: {issued}");
+    let token = issued["token"].as_str().context("token")?.to_string();
+    let namespace = issued["namespace"].as_str().context("namespace")?.to_string();
+
+    // Another owner's private repository, created by the admin.
+    let create = reqwest::Client::new()
+        .put(format!("{}/other/private", server.base_url))
+        .bearer_auth(ADMIN_TOKEN)
+        .send()
+        .await?;
+    ensure!(create.status().is_success(), "admin create -> {}", create.status());
+
+    // Read (smart HTTP and JSON API) outside the namespace is refused.
+    let (status, body) = request(
+        &server.base_url,
+        reqwest::Method::GET,
+        "/other/private.git/info/refs?service=git-upload-pack",
+        Some(&token),
+        None,
+    )
+    .await?;
+    ensure!(status == StatusCode::FORBIDDEN, "foreign smart read -> {status}: {body}");
+    let (status, _) = request(
+        &server.base_url,
+        reqwest::Method::GET,
+        "/other/private/api-browser/refs",
+        Some(&token),
+        None,
+    )
+    .await?;
+    ensure!(status == StatusCode::FORBIDDEN, "foreign API read -> {status}");
+
+    // Own namespace: push auto-creates, clone reads.
+    let src = TestRepo::synthetic(1, 1)?;
+    let out = push(
+        &src,
+        &server.repo_url_with_userinfo(&namespace, "mine", "agent", &token),
+    );
+    ensure!(
+        out.status.success(),
+        "own-namespace push failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (status, _) = request(
+        &server.base_url,
+        reqwest::Method::GET,
+        &format!("/{namespace}/mine.git/info/refs?service=git-upload-pack"),
+        Some(&token),
+        None,
+    )
+    .await?;
+    ensure!(status == StatusCode::OK, "own-namespace read -> {status}");
+
+    // The owner listing is filtered too.
+    let (status, owners) = request(
+        &server.base_url,
+        reqwest::Method::GET,
+        "/api/v1/owners",
+        Some(&token),
+        None,
+    )
+    .await?;
+    ensure!(status == StatusCode::OK, "owners -> {status}: {owners}");
+    let owners = owners.as_array().context("owners array")?;
+    ensure!(
+        owners.iter().any(|o| o == namespace.as_str()),
+        "own owner missing from {owners:?}"
+    );
+    ensure!(
+        !owners.iter().any(|o| o == "other"),
+        "another owner leaked into the listing: {owners:?}"
+    );
+
+    // Anonymous reads stay closed on this host.
+    let (status, _) = request(
+        &server.base_url,
+        reqwest::Method::GET,
+        &format!("/{namespace}/mine.git/info/refs?service=git-upload-pack"),
+        None,
+        None,
+    )
+    .await?;
+    ensure!(status == StatusCode::UNAUTHORIZED, "anonymous read -> {status}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn registration_rate_limit_works_behind_in_process_tls() -> TestResult {
+    // The harness serves the router over plain TCP. This test drives the real
+    // `walgit_server::serve` entrypoint with `tls.mode = self_signed`, which is
+    // the branch that used to drop ConnectInfo (and therefore the rate limiter).
+    let mut cfg = Config::default();
+    cfg.store.backend = walgit_config::StoreBackend::Memory;
+    cfg.store.memory_backend_intentional = true;
+    cfg.store.bucket = "test".into();
+    let cache = tempfile::tempdir()?;
+    cfg.cache.dir = cache.path().to_path_buf();
+    let port = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
+        probe.local_addr()?.port()
+    };
+    cfg.server.listen = format!("127.0.0.1:{port}").parse()?;
+    cfg.server.public_url = Some(format!("https://127.0.0.1:{port}"));
+    cfg.server.tls.mode = walgit_config::TlsMode::SelfSigned;
+    cfg.server.auth.mode = AuthMode::Token;
+    cfg.server.auth.anonymous_read = true;
+    cfg.server.auth.tokens = vec![StaticToken {
+        principal: "admin".into(),
+        token: ADMIN_TOKEN.into(),
+        token_env: None,
+        write: true,
+        admin: true,
+    }];
+    cfg.server.auth.registration.enabled = true;
+    cfg.server.auth.registration.namespace_prefix = "agent-".into();
+    cfg.server.auth.registration.max_per_ip_per_hour = 1;
+    cfg.server.auth.registration.cache_ttl = Duration::ZERO;
+    cfg.validate()?;
+
+    let store: walgit_store::DynStore = MemoryStore::shared();
+    let state = walgit_server::AppState::new(Arc::new(cfg), store).await?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_task = tokio::spawn(async move {
+        let _ = walgit_server::serve(state, async move {
+            let _ = shutdown_rx.await;
+        })
+        .await;
+    });
+
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .build()?;
+    let base = format!("https://127.0.0.1:{port}");
+    let mut ready = false;
+    for _ in 0..100 {
+        if client
+            .get(format!("{base}/healthz"))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+        {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    ensure!(ready, "the TLS server did not become ready");
+
+    let first = client
+        .post(format!("{base}/_auth/register"))
+        .json(&json!({}))
+        .send()
+        .await?;
+    ensure!(
+        first.status() == StatusCode::CREATED,
+        "tls first register -> {}",
+        first.status()
+    );
+    let second = client
+        .post(format!("{base}/_auth/register"))
+        .json(&json!({}))
+        .send()
+        .await?;
+    ensure!(
+        second.status() == StatusCode::TOO_MANY_REQUESTS,
+        "TLS requests lost their peer address (rate limit skipped): second -> {}",
+        second.status()
+    );
+    ensure!(
+        second.headers().contains_key("retry-after"),
+        "429 must carry Retry-After"
+    );
+    // Abort rather than send the shutdown signal: `serve`'s graceful path
+    // flips process-global `walgit_wal::tasks` shutdown flags, which would make
+    // every push in the other parallel tests answer 503. Aborting drops the
+    // serve future without running that path; the sender is kept alive so the
+    // shutdown future never resolves.
+    server_task.abort();
+    std::mem::forget(shutdown_tx);
     Ok(())
 }

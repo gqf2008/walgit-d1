@@ -103,7 +103,7 @@ walgit repo diff <owner>/<repo> <from> <to>
 walgit repo archive <owner>/<repo> <rev> --out repo.tar.gz
 
 # 删除（走运行中主机的 DELETE /<owner>/<repo>；仅 admin；不可逆，需 --yes）
-walgit repo delete <owner>/<repo> --url http://127.0.0.1:8081 --token "$WALGIT_TOKEN" --yes
+WALGIT_TOKEN=... walgit repo delete <owner>/<repo> --url http://127.0.0.1:8081 --yes
 ```
 `--url` 默认 `$WALGIT_URL`（再默认 `http://127.0.0.1:8080`），`--token` 默认
 `$WALGIT_TOKEN`；没有 `--yes` 时命令在发请求前就拒绝，并提示删除会移除 manifest
@@ -283,9 +283,10 @@ walgit repo policy clear <owner>/<repo>
 wg auth register --url http://127.0.0.1:8081 --invite-code "$WALGIT_INVITE_CODE"
 
 # 管理员（沿用 --url / --token，同一凭据通道）：
-walgit registration list    --url http://127.0.0.1:8081 --token "$WALGIT_TOKEN"
-walgit registration revoke  --url http://127.0.0.1:8081 --token "$WALGIT_TOKEN" --id <sha256>
-walgit registration cleanup --url http://127.0.0.1:8081 --token "$WALGIT_TOKEN"
+export WALGIT_TOKEN=...      # 推荐：不进 argv/ps
+walgit registration list    --url http://127.0.0.1:8081
+walgit registration revoke  --url http://127.0.0.1:8081 --id <sha256>
+walgit registration cleanup --url http://127.0.0.1:8081
 ```
 
 - `list` 显示每个 token 的 id / principal / namespace / 过期时间；

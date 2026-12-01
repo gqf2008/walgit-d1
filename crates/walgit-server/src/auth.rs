@@ -81,13 +81,18 @@ impl Principal {
         }
     }
 
-    /// May this principal write repositories owned by `owner`? A registered
-    /// principal is confined to its namespace; every other credential keeps
-    /// the historical host-wide write bit.
-    pub fn can_write_repo(&self, owner: &str) -> bool {
+    /// May this principal touch repositories owned by `owner`? A registered
+    /// principal is confined to its namespace for **reads and writes**; every
+    /// other credential keeps the historical host-wide access.
+    pub fn may_access_repo(&self, owner: &str) -> bool {
         // Repository owners are case-sensitive; the confinement follows them
-        // exactly so `agent-x` cannot write `Agent-X`'s repositories.
+        // exactly so `agent-x` cannot reach `Agent-X`'s repositories.
         self.namespace.as_deref().is_none_or(|ns| ns == owner)
+    }
+
+    /// Historical name used by write paths; identical rule.
+    pub fn can_write_repo(&self, owner: &str) -> bool {
+        self.may_access_repo(owner)
     }
 }
 
@@ -808,6 +813,23 @@ impl Authenticator {
     ) -> Result<Principal, AuthError> {
         let p = self.require_write(headers).await?;
         if p.can_write_repo(owner) {
+            Ok(p)
+        } else {
+            Err(AuthError::Forbidden)
+        }
+    }
+
+    /// `require_read` plus the namespace confinement of self-service tokens:
+    /// when anonymous reading is off (or on), a registered token may only read
+    /// repositories in its own namespace. Anonymous callers keep the
+    /// `anonymous_read` switch semantics.
+    pub async fn require_read_repo(
+        &self,
+        headers: &HeaderMap,
+        owner: &str,
+    ) -> Result<Principal, AuthError> {
+        let p = self.require_read(headers).await?;
+        if p.may_access_repo(owner) {
             Ok(p)
         } else {
             Err(AuthError::Forbidden)

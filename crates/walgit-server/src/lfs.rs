@@ -87,7 +87,7 @@ pub async fn batch(
     // a 400 (#93 review).
     let _ = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(|e| ApiError::from(e).git_lane())?;
     let body: BatchRequest = serde_json::from_slice(&body_bytes)
@@ -248,7 +248,7 @@ pub async fn get_object(
     }
     let _ = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(|e| ApiError::from(e).git_lane())?;
     not_served_here(st, &route.id)?;

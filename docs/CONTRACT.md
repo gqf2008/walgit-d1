@@ -263,7 +263,7 @@ pub async fn serve(state: Arc<AppState>, shutdown: impl Future<Output=()> + Send
 //   GET  /HEAD  GET /objects/info/packs (404 unless dumb enabled)
 //   POST /info/lfs/objects/batch  PUT/GET /info/lfs/objects/{oid}  POST /info/lfs/verify
 //   GET  /bundles/list  GET /bundles/{strategy}/{name}    (bundle-uri targets; ETag/Range/immutable caching)
-//   PUT  /  (create repo, write permission)   DELETE / (write permission)
+//   PUT  /  (create repo, write permission)   DELETE / (admin permission)
 // Non-repo: GET /healthz /readyz /metrics ; GET / (list repos, text/plain)
 // Registration: GET|POST /_auth/register (public policy view / token issue);
 //   GET|PUT|DELETE /api/v1/registration, GET /api/v1/registration/tokens,

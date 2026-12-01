@@ -758,7 +758,7 @@ pub async fn http_get(
 ) -> Result<Response, ApiError> {
     let _ = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(ApiError::from)?;
     ensure_repo(st, route).await?;

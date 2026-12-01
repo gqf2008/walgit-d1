@@ -380,6 +380,15 @@ pub(crate) async fn dispatch_route(
     body: Body,
     peer: Option<SocketAddr>,
 ) -> Response {
+    // Fail closed at the repo dispatch layer: a self-service token whose
+    // namespace differs from the route's owner is refused before any handler
+    // runs (read or write). Handlers keep their own auth for the challenge
+    // shape; this is the backstop that a new repo route cannot forget.
+    if let Ok(principal) = st.auth.authenticate(&headers).await
+        && !principal.may_access_repo(route.id.owner())
+    {
+        return ApiError::Forbidden.into_response();
+    }
     let sub = route.subpath.as_str();
     let result: Result<Response, ApiError> = async {
         match (&method, sub) {
@@ -632,12 +641,20 @@ pub async fn serve(
     };
     let serving = async move {
         if let Some(t) = tls {
+            use axum::serve::ListenerExt;
+            // `tap_io` is what makes `ConnectInfo<SocketAddr>` available for a
+            // custom listener (axum's blanket impl covers `TapIo<L, _>`); the
+            // closure is a no-op because `TlsListener` already sets NODELAY.
+            // Without this the registration rate limiter, the accel-redirect
+            // loopback check and the access log saw `None` on every TLS
+            // request.
             axum::serve(
                 tls::TlsListener {
                     tcp: listener,
                     acceptor: t.acceptor.clone(),
-                },
-                app,
+                }
+                .tap_io(|_| {}),
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
             )
             .with_graceful_shutdown(graceful)
             .await

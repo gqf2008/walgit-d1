@@ -22,6 +22,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -46,10 +47,20 @@ pub const AUDIT_PREFIX: &str = "host/auth/audit/";
 pub const POLICY_CACHE_TTL: Duration = Duration::from_secs(10);
 /// Rate-limit windows are per IP, per instance, one hour wide.
 const RATE_WINDOW: Duration = Duration::from_hours(1);
+/// Audit objects older than this are reclaimed by the admin cleanup. The
+/// endpoint still lists the retained window; rotation is time-based because
+/// audit keys are `<millis>-<rand>.json`.
+const AUDIT_RETENTION_MS: u128 = 30 * 24 * 60 * 60 * 1000;
 /// Bound on the in-memory rate-limit map before stale windows are swept.
 const RATE_SWEEP_AT: usize = 50_000;
 /// Names that can never be claimed by a self-service namespace.
 const RESERVED_NAMESPACES: [&str; 4] = ["anonymous", "anon", "root", "admin"];
+/// Uncached `wgr_` lookups allowed per second per instance. Unknown tokens are
+/// attacker-suppliable and every miss is one bucket GET, so a flood must not
+/// turn the auth path into a bucket amplifier (and must not flush the token
+/// cache). Valid tokens normally hit the cache; under a flood the excess is
+/// treated as invalid until the next second.
+const REGISTRATION_LOOKUPS_PER_SEC: u32 = 500;
 
 pub fn is_registration_token(token: &str) -> bool {
     token.starts_with(TOKEN_PREFIX) && token.len() <= 256
@@ -150,6 +161,10 @@ impl RegistrationPolicy {
         if self.invite_code_hashes.iter().any(|h| h.len() != 64) {
             return Err("invite_code_hashes entries must be SHA-256 hex".into());
         }
+        let empty_hash = sha256_hex("");
+        if self.invite_code_hashes.iter().any(|h| h == &empty_hash) {
+            return Err("invite_codes must not contain an empty code".into());
+        }
         Ok(())
     }
 
@@ -237,11 +252,14 @@ pub struct PolicyEdit {
 }
 
 impl PolicyEdit {
-    pub fn apply(&self, policy: &mut RegistrationPolicy) {
+    pub fn apply(&self, policy: &mut RegistrationPolicy) -> Result<(), String> {
         if let Some(v) = self.enabled {
             policy.enabled = v;
         }
         if let Some(codes) = &self.invite_codes {
+            if codes.iter().any(|c| c.trim().is_empty()) {
+                return Err("invite_codes entries must not be empty or whitespace".into());
+            }
             policy.invite_code_hashes = codes.iter().map(|c| sha256_hex(c.trim())).collect();
         }
         if let Some(v) = self.opens_at {
@@ -262,6 +280,7 @@ impl PolicyEdit {
         if let Some(v) = self.cache_ttl_secs {
             policy.cache_ttl_secs = v;
         }
+        Ok(())
     }
 }
 
@@ -285,6 +304,7 @@ impl From<StoreError> for RegistrationError {
     }
 }
 
+#[derive(Debug)]
 pub struct IssuedToken {
     pub token: String,
     pub record: RegistrationRecord,
@@ -328,6 +348,12 @@ pub struct RegistrationService {
     token_cache: Cache<String, Cached<Option<RegistrationRecord>>>,
     rate: DashMap<IpAddr, RateWindow>,
     reserved: Vec<String>,
+    /// Lookup-budget limit and window (see [`REGISTRATION_LOOKUPS_PER_SEC`]).
+    lookup_max: u32,
+    lookup_window: AtomicU64,
+    lookup_count: AtomicU32,
+    /// Bucket GETs actually issued for token records (tests/metrics).
+    store_lookups: AtomicU64,
 }
 
 impl RegistrationService {
@@ -343,6 +369,16 @@ impl RegistrationService {
                 .iter()
                 .map(|t| t.principal.to_ascii_lowercase()),
         );
+        // A trusted forwarder authenticates as its own principal and then
+        // stamps `X-Walgit-Principal`; a self-service namespace that shadows it
+        // would confuse that trust decision.
+        reserved.extend(
+            cfg.server
+                .auth
+                .trusted_forwarders
+                .iter()
+                .map(|v| v.to_ascii_lowercase()),
+        );
         Self {
             store,
             bootstrap: RegistrationPolicy::from_config(&cfg.server.auth.registration),
@@ -350,12 +386,17 @@ impl RegistrationService {
             token_cache: Cache::builder().max_capacity(100_000).build(),
             rate: DashMap::new(),
             reserved,
+            lookup_max: REGISTRATION_LOOKUPS_PER_SEC,
+            lookup_window: AtomicU64::new(0),
+            lookup_count: AtomicU32::new(0),
+            store_lookups: AtomicU64::new(0),
         }
     }
 
     /// The effective policy: the bucket object when present, else the bootstrap
-    /// block from the config. Cached for [`POLICY_CACHE_TTL`]; a corrupt object
-    /// is logged and treated as absent (the validated admin path cannot write one).
+    /// block from the config. Cached for [`POLICY_CACHE_TTL`]. A corrupt bucket
+    /// object fails **closed** (a disabled policy, `source = "bucket(corrupt)"`):
+    /// treating it as absent could re-enable registration from the bootstrap.
     pub async fn policy(&self) -> Result<Arc<RegistrationPolicy>, StoreError> {
         Ok(self.policy_with_source().await?.0)
     }
@@ -374,8 +415,11 @@ impl RegistrationService {
             Some((_, bytes)) => match serde_json::from_slice::<RegistrationPolicy>(&bytes) {
                 Ok(p) => (Arc::new(p), "bucket"),
                 Err(e) => {
-                    tracing::error!(error = %e, "registration policy object is not valid JSON; using config defaults");
-                    (Arc::new(self.bootstrap.clone()), "config")
+                    tracing::error!(
+                        error = %e,
+                        "registration policy object is corrupt; failing closed (registration disabled until an admin fixes it)"
+                    );
+                    (Arc::new(RegistrationPolicy::default()), "bucket(corrupt)")
                 }
             },
             None => (Arc::new(self.bootstrap.clone()), "config"),
@@ -393,6 +437,20 @@ impl RegistrationService {
             "registration policy loaded"
         );
         Ok(value)
+    }
+
+    /// One uncached token lookup may cost a bucket GET; keep that rate bounded.
+    fn allow_lookup(&self, now: u64) -> bool {
+        let window = self.lookup_window.load(Ordering::Relaxed);
+        if window != now
+            && self
+                .lookup_window
+                .compare_exchange(window, now, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        {
+            self.lookup_count.store(0, Ordering::Relaxed);
+        }
+        self.lookup_count.fetch_add(1, Ordering::Relaxed) < self.lookup_max
     }
 
     fn invalidate_policy(&self) {
@@ -415,6 +473,12 @@ impl RegistrationService {
         {
             return Ok(cached.value.filter(|r| !r.expired(now_secs())));
         }
+        let now = now_secs();
+        if !self.allow_lookup(now) {
+            metrics::counter!("walgit_registration_lookup_suppressed_total").increment(1);
+            return Ok(None);
+        }
+        self.store_lookups.fetch_add(1, Ordering::Relaxed);
         let key = format!("{RECORD_PREFIX}{id}");
         let value = match self.store.get_bytes(&key).await? {
             Some((_, bytes)) => match serde_json::from_slice::<RegistrationRecord>(&bytes) {
@@ -458,13 +522,16 @@ impl RegistrationService {
         if let Some(ip) = peer {
             self.rate_limit(ip, policy.max_per_ip_per_hour)?;
         }
+        // Validate the namespace BEFORE the invite check: otherwise
+        // (wrong invite + invalid namespace) = 403 while (right invite +
+        // invalid namespace) = 400, an oracle for the invite code.
+        let namespace = self.namespace_for(req.namespace.as_deref(), &policy).await?;
         if !policy.invite_matches(req.invite_code.as_deref()) {
-            Self::log_rejected(peer, "invite", None);
+            Self::log_rejected(peer, "invite", Some(&namespace));
             return Err(RegistrationError::Closed(
                 "self-service registration is closed on this host",
             ));
         }
-        let namespace = self.namespace_for(req.namespace.as_deref(), &policy)?;
         let invite_fingerprint = req.invite_code.as_deref().map(|c| {
             let mut fingerprint = sha256_hex(c.trim());
             fingerprint.truncate(16);
@@ -541,26 +608,46 @@ impl RegistrationService {
         Ok(IssuedToken { token, record })
     }
 
-    fn namespace_for(
+    async fn namespace_for(
         &self,
         requested: Option<&str>,
         policy: &RegistrationPolicy,
     ) -> Result<String, RegistrationError> {
         let requested = requested.map(str::trim).filter(|s| !s.is_empty());
-        let namespace = match requested {
-            Some(ns) => {
-                validate_namespace(ns).map_err(|e| RegistrationError::BadRequest(e.to_string()))?;
-                if !policy.namespace_prefix.is_empty()
-                    && !ns.starts_with(policy.namespace_prefix.as_str())
-                {
-                    return Err(RegistrationError::BadRequest(format!(
-                        "namespace must start with {:?}",
-                        policy.namespace_prefix
-                    )));
-                }
-                ns.to_string()
+        if let Some(ns) = requested {
+            validate_namespace(ns).map_err(|e| RegistrationError::BadRequest(e.to_string()))?;
+            if !policy.namespace_prefix.is_empty()
+                && !ns.starts_with(policy.namespace_prefix.as_str())
+            {
+                return Err(RegistrationError::BadRequest(format!(
+                    "namespace must start with {:?}",
+                    policy.namespace_prefix
+                )));
             }
-            None => format!(
+            if self
+                .reserved
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(ns))
+            {
+                return Err(RegistrationError::BadRequest(
+                    "namespace is reserved".into(),
+                ));
+            }
+            // Never let a self-service token take over an owner that already
+            // exists (repositories or a registered principal): that would hand
+            // a caller write/read access to somebody else's namespace.
+            if self.owner_exists(ns).await? {
+                return Err(RegistrationError::BadRequest(
+                    "namespace is already in use; omit namespace for a generated one".into(),
+                ));
+            }
+            return Ok(ns.to_string());
+        }
+
+        // Generated names are random, but still check: a collision must be
+        // re-rolled, never adopted.
+        for _ in 0..4 {
+            let namespace = format!(
                 "{}{}",
                 if policy.namespace_prefix.is_empty() {
                     "agent-"
@@ -568,20 +655,30 @@ impl RegistrationService {
                     policy.namespace_prefix.as_str()
                 },
                 hex::encode(rand::random::<[u8; 8]>())
-            ),
-        };
-        validate_namespace(&namespace)
-            .map_err(|e| RegistrationError::BadRequest(e.to_string()))?;
-        if self
-            .reserved
-            .iter()
-            .any(|r| r.eq_ignore_ascii_case(&namespace))
-        {
-            return Err(RegistrationError::BadRequest(
-                "namespace is reserved".into(),
-            ));
+            );
+            validate_namespace(&namespace)
+                .map_err(|e| RegistrationError::BadRequest(e.to_string()))?;
+            if !self.owner_exists(&namespace).await? {
+                return Ok(namespace);
+            }
         }
-        Ok(namespace)
+        Err(RegistrationError::Internal(
+            "could not allocate an unused generated namespace".into(),
+        ))
+    }
+
+    /// Does this owner already exist as a repository namespace or a registered
+    /// host principal? One prefix probe + one object HEAD; registration only.
+    async fn owner_exists(&self, namespace: &str) -> Result<bool, RegistrationError> {
+        let repo_prefix = format!("repos/{namespace}/");
+        let mut keys = self.store.list_keys(&repo_prefix, None);
+        if keys.next().await.transpose()?.is_some() {
+            return Ok(true);
+        }
+        Ok(self
+            .store
+            .exists(&format!("host/principals/{namespace}"))
+            .await?)
     }
 
     /// Revoke by record id (the SHA-256 of the token). Version-guarded delete of
@@ -709,8 +806,31 @@ impl RegistrationService {
                 Err(e) => return Err(e),
             }
         }
+        // Time-based audit rotation: the endpoint lists a bounded window and
+        // the operator's cleanup reclaims older objects.
+        let cutoff = now_millis().saturating_sub(AUDIT_RETENTION_MS);
+        let mut audit_stream = self.store.list_keys(AUDIT_PREFIX, None);
+        while let Some(item) = audit_stream.next().await {
+            let key = item?;
+            let Some(name) = key.strip_prefix(AUDIT_PREFIX) else {
+                continue;
+            };
+            let Some((millis, _)) = name.split_once('-') else {
+                continue;
+            };
+            let Ok(at) = millis.parse::<u128>() else {
+                continue;
+            };
+            if at >= cutoff {
+                continue;
+            }
+            match self.store.delete(&key, None).await {
+                Ok(()) | Err(StoreError::NotFound { .. }) => removed += 1,
+                Err(e) => return Err(e),
+            }
+        }
         if removed > 0 {
-            tracing::info!(removed, actor = %actor, "expired registrations cleaned up");
+            tracing::info!(removed, actor = %actor, "expired registrations and old audit objects cleaned up");
             self.audit(AuditEntry {
                 version: 1,
                 at: now,
@@ -737,14 +857,27 @@ impl RegistrationService {
         actor: &str,
     ) -> Result<Arc<RegistrationPolicy>, RegistrationError> {
         for _ in 0..4 {
-            let current = self.policy().await?;
-            let mut next = (*current).clone();
-            edit.apply(&mut next);
+            // Read the bytes and the version in ONE GET. Using the cached
+            // policy here would overwrite a concurrent edit from another
+            // instance with stale content.
+            let (mut next, version) = match self.store.get_bytes(POLICY_KEY).await? {
+                Some((meta, bytes)) => match serde_json::from_slice::<RegistrationPolicy>(&bytes) {
+                    Ok(p) => (p, Some(meta.version)),
+                    Err(e) => {
+                        return Err(RegistrationError::Internal(format!(
+                            "registration policy object is corrupt ({e}); fix or delete it before editing"
+                        )));
+                    }
+                },
+                None => (self.bootstrap.clone(), None),
+            };
+            edit.apply(&mut next)
+                .map_err(RegistrationError::BadRequest)?;
             next.validate().map_err(RegistrationError::BadRequest)?;
             let body = serde_json::to_vec(&next)
                 .map_err(|e| RegistrationError::Internal(e.to_string()))?;
-            let mode = match self.store.head(POLICY_KEY).await? {
-                Some(meta) => PutMode::Update(meta.version),
+            let mode = match version {
+                Some(v) => PutMode::Update(v),
                 None => PutMode::Create,
             };
             match self.store.put_bytes(POLICY_KEY, body, mode).await {
@@ -792,11 +925,32 @@ impl RegistrationService {
         ))
     }
 
-    /// Remove the bucket override; the config bootstrap applies again.
+    /// Remove the bucket override; the config bootstrap applies again. The
+    /// delete is version-guarded, so a concurrent admin write is not silently
+    /// discarded: the caller's reset either removes the observed version or
+    /// retries against the new one.
     pub async fn reset_policy(&self, actor: &str) -> Result<(), RegistrationError> {
-        match self.store.delete(POLICY_KEY, None).await {
-            Ok(()) | Err(StoreError::NotFound { .. }) => {}
-            Err(e) => return Err(RegistrationError::Store(e)),
+        let mut removed = false;
+        for _ in 0..4 {
+            let Some((meta, _)) = self.store.get_bytes(POLICY_KEY).await? else {
+                removed = true;
+                break;
+            };
+            match self.store.delete(POLICY_KEY, Some(meta.version)).await {
+                Ok(()) | Err(StoreError::NotFound { .. }) => {
+                    removed = true;
+                    break;
+                }
+                Err(StoreError::PreconditionFailed { .. }) => {
+                    self.invalidate_policy();
+                }
+                Err(e) => return Err(RegistrationError::Store(e)),
+            }
+        }
+        if !removed {
+            return Err(RegistrationError::Internal(
+                "registration policy kept changing during reset".into(),
+            ));
         }
         self.invalidate_policy();
         tracing::info!(actor = %actor, "registration policy reset to config defaults");
@@ -817,6 +971,9 @@ impl RegistrationService {
     }
 
     fn rate_limit(&self, ip: IpAddr, max: u32) -> Result<(), RegistrationError> {
+        // IPv6 has 2^64 addresses per /64 on a single link; keying by the
+        // exact address makes the limit trivially bypassable. Aggregate a /64.
+        let ip = rate_key(ip);
         let now = Instant::now();
         if self.rate.len() > RATE_SWEEP_AT {
             self.rate
@@ -858,6 +1015,21 @@ impl RegistrationService {
             // The action itself already happened; the structured log line stays
             // as the second copy. Never fail a registration over the audit tail.
             tracing::error!(key = %key, error = %e, "audit write failed");
+        }
+    }
+}
+
+/// Rate-limit key: IPv4 as-is, IPv6 aggregated to its /64 prefix (and an
+/// IPv4-mapped IPv6 address treated as the IPv4 it carries).
+fn rate_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return IpAddr::V4(v4);
+            }
+            let high = u128::from(v6) & !u128::from(u64::MAX);
+            IpAddr::V6(std::net::Ipv6Addr::from(high))
         }
     }
 }
@@ -1022,6 +1194,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_requested_namespace_cannot_take_over_an_existing_owner() {
+        let svc = service(enabled());
+        svc.store
+            .put_bytes("repos/victim/app/manifest.pb", "m", PutMode::Create)
+            .await
+            .unwrap();
+        let err = svc
+            .register(
+                RegisterRequest {
+                    namespace: Some("victim".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RegistrationError::BadRequest(_)), "{err:?}");
+
+        let svc = service(enabled());
+        svc.store
+            .put_bytes("host/principals/alice", "{}", PutMode::Create)
+            .await
+            .unwrap();
+        let err = svc
+            .register(
+                RegisterRequest {
+                    namespace: Some("alice".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RegistrationError::BadRequest(_)), "{err:?}");
+
+        // A fresh name is still claimable, and an omitted namespace still
+        // generates a random one.
+        assert!(
+            svc.register(
+                RegisterRequest {
+                    namespace: Some("agent-fresh".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .is_ok()
+        );
+        assert!(svc.register(RegisterRequest::default(), None).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn trusted_forwarders_are_reserved_namespaces() {
+        let mut cfg = walgit_config::Config::default();
+        cfg.server.auth.registration = enabled();
+        cfg.server.auth.trusted_forwarders = vec!["Front".into()];
+        let svc = RegistrationService::new(MemoryStore::shared(), &cfg);
+        let err = svc
+            .register(
+                RegisterRequest {
+                    namespace: Some("front".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RegistrationError::BadRequest(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn ipv6_rate_limit_aggregates_a_64() {
+        let svc = service(enabled());
+        let a: IpAddr = "2001:db8::1".parse().unwrap();
+        let b: IpAddr = "2001:db8::2".parse().unwrap();
+        assert!(svc.rate_limit(a, 1).is_ok());
+        assert!(matches!(
+            svc.rate_limit(b, 1),
+            Err(RegistrationError::RateLimited { .. })
+        ));
+        // A different /64 is a different bucket.
+        let c: IpAddr = "2001:db8:0:1::1".parse().unwrap();
+        assert!(svc.rate_limit(c, 1).is_ok());
+    }
+
+    #[tokio::test]
+    async fn invalid_namespace_is_not_an_invite_oracle() {
+        let cfg = walgit_config::RegistrationConfig {
+            invite_codes: vec!["right".into()],
+            ..enabled()
+        };
+        let svc = service(cfg);
+        for code in [None, Some("wrong"), Some("right")] {
+            let err = svc
+                .register(
+                    RegisterRequest {
+                        invite_code: code.map(str::to_string),
+                        namespace: Some("not/valid".into()),
+                    },
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, RegistrationError::BadRequest(_)),
+                "code {code:?} leaked the gate: {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn revoke_is_immediate_on_this_instance_and_guarded() {
         let svc = service(enabled());
         let issued = svc
@@ -1084,6 +1367,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn two_instances_do_not_lose_each_others_policy_edits() {
+        let s1 = service(walgit_config::RegistrationConfig::default());
+        let s2 = RegistrationService::new(
+            s1.store.clone(),
+            &{
+                let mut cfg = walgit_config::Config::default();
+                cfg.server.auth.registration = walgit_config::RegistrationConfig::default();
+                cfg
+            },
+        );
+        // s2 primes its policy cache from the (disabled) bootstrap.
+        assert!(!s2.policy().await.unwrap().enabled);
+        s1.update_policy(
+            &PolicyEdit {
+                enabled: Some(true),
+                ..Default::default()
+            },
+            "a",
+        )
+        .await
+        .unwrap();
+        // s2's cached policy is stale; the CAS read must still see s1's write.
+        s2.update_policy(
+            &PolicyEdit {
+                token_ttl_secs: Some(7200),
+                ..Default::default()
+            },
+            "b",
+        )
+        .await
+        .unwrap();
+        let (_, bytes) = s1.store.get_bytes(POLICY_KEY).await.unwrap().unwrap();
+        let policy: RegistrationPolicy = serde_json::from_slice(&bytes).unwrap();
+        assert!(policy.enabled, "s2's edit dropped s1's enable");
+        assert_eq!(policy.token_ttl_secs, 7200);
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_policy_fails_closed() {
+        let svc = service(enabled());
+        let issued = svc.register(RegisterRequest::default(), None).await.unwrap();
+        svc.store
+            .put_bytes(POLICY_KEY, "{not json", PutMode::Overwrite)
+            .await
+            .unwrap();
+        // An external write is observed when the policy cache expires; the
+        // test skips the wait.
+        svc.invalidate_policy();
+        let (policy, source) = svc.policy_with_source().await.unwrap();
+        assert!(!policy.enabled, "corrupt policy must disable registration");
+        assert_eq!(source, "bucket(corrupt)");
+        assert!(svc.lookup(&issued.token).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn empty_invite_codes_are_rejected_at_runtime() {
+        let svc = service(enabled());
+        for bad in [vec![String::new()], vec!["   ".to_string()]] {
+            let err = svc
+                .update_policy(
+                    &PolicyEdit {
+                        invite_codes: Some(bad),
+                        ..Default::default()
+                    },
+                    "admin",
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, RegistrationError::BadRequest(_)), "{err:?}");
+        }
+        let policy = RegistrationPolicy {
+            invite_code_hashes: vec![sha256_hex("")],
+            ..Default::default()
+        };
+        assert!(policy.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn uncached_token_lookups_are_budgeted() {
+        let mut svc = service(enabled());
+        svc.lookup_max = 2;
+        let t = 1_000_000_u64;
+        svc.lookup_window.store(t, Ordering::Relaxed);
+        svc.lookup_count.store(0, Ordering::Relaxed);
+        assert!(svc.allow_lookup(t));
+        assert!(svc.allow_lookup(t));
+        assert!(!svc.allow_lookup(t));
+        assert!(svc.allow_lookup(t + 1), "a new second resets the budget");
+
+        // The lookup path must not issue a bucket GET once the budget is gone.
+        let mut svc = service(enabled());
+        svc.lookup_max = 1;
+        let now = now_secs();
+        svc.lookup_window.store(now, Ordering::Relaxed);
+        svc.lookup_count.store(0, Ordering::Relaxed);
+        let _ = svc.lookup("wgr_firstRandomTokenForTheBudgetTest").await;
+        let _ = svc.lookup("wgr_secondRandomTokenForTheBudgetTest").await;
+        assert_eq!(
+            svc.store_lookups.load(Ordering::Relaxed),
+            1,
+            "the second uncached lookup must be suppressed without a bucket GET"
+        );
+    }
+
+    #[tokio::test]
     async fn cleanup_removes_only_expired_records() {
         let svc = service(enabled());
         let live = svc
@@ -1104,7 +1492,42 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(svc.cleanup_expired("admin").await.unwrap(), 1);
+        // Audit objects older than the retention window are reclaimed too;
+        // recent ones (and the live token) stay.
+        svc.store
+            .put_bytes(
+                &format!("{AUDIT_PREFIX}1-0000000000000000.json"),
+                "{}",
+                PutMode::Create,
+            )
+            .await
+            .unwrap();
+        svc.store
+            .put_bytes(
+                &format!("{AUDIT_PREFIX}{}-0000000000000001.json", now_millis()),
+                "{}",
+                PutMode::Create,
+            )
+            .await
+            .unwrap();
+        assert_eq!(svc.cleanup_expired("admin").await.unwrap(), 2);
         assert!(svc.lookup(&live.token).await.unwrap().is_some());
+        assert!(
+            !svc.store
+                .exists(&format!("{AUDIT_PREFIX}1-0000000000000000.json"))
+                .await
+                .unwrap(),
+            "an old audit object survived cleanup"
+        );
+        assert!(
+            svc.store
+                .exists(&format!(
+                    "{AUDIT_PREFIX}{}-0000000000000001.json",
+                    now_millis()
+                ))
+                .await
+                .unwrap(),
+            "a recent audit object was deleted"
+        );
     }
 }

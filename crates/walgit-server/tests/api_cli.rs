@@ -463,30 +463,42 @@ async fn registration_cli_is_admin_only() -> Result<()> {
         "issue shape: {issued}"
     );
 
-    // list / revoke / cleanup are admin-only at the server.
-    assert!(
-        walgit_cli::registration_cmd::run(walgit_cli::RegistrationAction::List {
-            conn: writer.clone()
-        })
-        .await
-        .is_err(),
-        "a writer token must not list registrations"
-    );
-    assert!(
-        walgit_cli::registration_cmd::run(walgit_cli::RegistrationAction::Revoke {
-            id: id.clone(),
-            conn: writer.clone()
-        })
-        .await
-        .is_err(),
-        "a writer token must not revoke"
-    );
-    assert!(
-        walgit_cli::registration_cmd::run(walgit_cli::RegistrationAction::Cleanup { conn: writer })
+    // list / revoke / cleanup are admin-only at the server (specific 403).
+    for (what, err) in [
+        (
+            "list",
+            walgit_cli::registration_cmd::run(walgit_cli::RegistrationAction::List {
+                conn: writer.clone(),
+            })
             .await
-            .is_err(),
-        "a writer token must not clean up"
-    );
+            .unwrap_err()
+            .to_string(),
+        ),
+        (
+            "revoke",
+            walgit_cli::registration_cmd::run(walgit_cli::RegistrationAction::Revoke {
+                id: id.clone(),
+                conn: writer.clone(),
+            })
+            .await
+            .unwrap_err()
+            .to_string(),
+        ),
+        (
+            "cleanup",
+            walgit_cli::registration_cmd::run(walgit_cli::RegistrationAction::Cleanup {
+                conn: writer,
+            })
+            .await
+            .unwrap_err()
+            .to_string(),
+        ),
+    ] {
+        assert!(
+            err.contains("403"),
+            "a writer token must be refused with 403 on {what}: {err}"
+        );
+    }
 
     walgit_cli::registration_cmd::run(walgit_cli::RegistrationAction::List {
         conn: admin.clone(),

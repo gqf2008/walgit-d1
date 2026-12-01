@@ -362,7 +362,7 @@ namespace (invite code / window / per-IP limit / TTL; the policy is bucket state
 and an admin can change it at runtime). `wg auth register --url <host>` does the
 whole flow in one command and stores the token where git and `wg` read it.
 The admin-only maintenance surface is
-`walgit registration list|revoke|cleanup --url <host> --token "$WALGIT_TOKEN"`
+`walgit registration list|revoke|cleanup --url <host>` (with `WALGIT_TOKEN` in the environment)
 and `wg auth list|revoke|cleanup --url <host> --token …`; those tokens cannot
 perform those commands themselves (server-enforced 403). Repository deletion is
 `walgit repo delete <owner/name> --yes` (admin, irreversible; no `--yes` refuses

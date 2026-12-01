@@ -67,6 +67,21 @@ Success — **201**, `Cache-Control: no-store`:
 The token is presented as `Authorization: Bearer …` or as the password of HTTP
 Basic (the form git uses). It authenticates in `token` and `oidc` modes.
 
+**Read and write scope.** The namespace is the token's entire scope: the
+principal may read **and** write only repositories whose owner equals the
+namespace. A request for another owner answers `403` on every lane (smart HTTP
+upload-pack/receive-pack, LFS, bundles, the JSON API, ops/tasks). Anonymous
+callers keep the `server.auth.anonymous_read` switch semantics; a registered
+token is not anonymous, so it is scoped even when anonymous reading is on. The
+owner listing (`GET /api/v1/owners`) and the repo list (`GET /`) are filtered to
+the token's namespace. A registered token also cannot mint a long-lived
+`wgt_` access token (`POST /_auth/tokens` → `403`).
+
+**Gate order.** Rate limit → namespace validation and ownership check → invite
+code → issue. Namespace errors are checked before the invite so a wrong invite
+with an invalid namespace is `400`, not `403`; there is no invite oracle.
+Every POST counts toward the per-IP limit, including a wrong invite.
+
 Failure shapes:
 
 | status | when | body |
@@ -130,7 +145,7 @@ list to replace them. The merged policy is validated before anything is written
 | --- | --- |
 | `host/auth/registration.json` | the live policy (admin override; JSON) |
 | `host/auth/registrations/<sha256(token)>` | one immutable record: id, principal, namespace, `created_at`, `expires_at`, invite fingerprint |
-| `host/auth/audit/<millis>-<rand>.json` | successful register / revoke / cleanup / policy change |
+| `host/auth/audit/<millis>-<rand>.json` | successful register / revoke / cleanup / policy change; the admin cleanup reclaims objects older than 30 days, so the audit prefix is bounded |
 
 The plaintext token is **never stored**: the object key is its SHA-256, which is
 also the `id` used by the admin API. Losing the bucket does not leak usable
@@ -143,6 +158,13 @@ tokens; the token exists only in the registration response.
 | new registration | immediate (cache primed) | immediate (direct `GET`; cold cache) | persisted |
 | revoked token | immediate (writer invalidates its entry) | **≤ `cache_ttl_secs`, default 30 s** | persists |
 | policy change (enable/disable/invite/TTL) | immediate (writer invalidates) | **≤ 10 s** (policy cache) | persists |
+
+A **corrupt** policy object fails closed: it is treated as a disabled policy
+(`source = "bucket(corrupt)"`) rather than falling back to the config bootstrap,
+which could silently re-enable registration. Fix or delete the object to
+recover. Policy edits and `reset` are version-guarded CAS operations; an edit
+reads the bytes and version in one GET, so two instances editing different
+fields keep both changes.
 
 `cache_ttl_secs` is capped at 300 s. The auth hot path is one cached lookup by
 token hash: a bucket `GET` only on a cache miss. It never lists the prefix.
@@ -167,21 +189,36 @@ Atomicity:
    rotated at runtime.
 3. **Registration window.** Optional absolute `opens_at` / `closes_at` (Unix
    seconds); outside it the endpoint is closed. Useful for a time-boxed event.
-4. **Namespace confinement.** A registered principal can create/push only
-   repositories whose owner equals its namespace (`require_write_repo`), and it
-   is not an admin. A compromised token cannot touch another owner's
-   repositories or host settings. The requested namespace must honour
-   `namespace_prefix`, so the default `agent-` keeps machine accounts visibly
-   separate from human/org owners.
+4. **Namespace confinement (read and write).** A registered principal can
+   read/create/push only repositories whose owner equals its namespace
+   (`require_read_repo`/`require_write_repo`, plus a fail-closed check at the
+   repo dispatch layer), and it is not an admin. A compromised token cannot
+   touch another owner's repositories or host settings. The requested namespace
+   must honour `namespace_prefix`, so the default `agent-` keeps machine
+   accounts visibly separate from human/org owners. A **requested** namespace
+   that already exists (any repository under that owner, or a registered host
+   principal) is refused: a self-service token cannot take over an existing
+   owner. Generated names are random and re-rolled on collision. With an empty
+   `namespace_prefix`, a generated name still starts with `agent-`; a
+   client-requested name may be any valid owner.
 5. **Short TTL.** Default 24 h (`token_ttl_secs`); an issued token must be
    renewed by registering again. Expired records are rejected on every lookup
    and reclaimed by the admin cleanup.
 6. **Per-IP rate limit.** Default 5 registration attempts per hour per instance,
    in memory; `429` + `Retry-After`. Every POST counts, including a wrong
    invite, so an invite code cannot be brute-forced without touching the limit.
+   IPv6 callers are aggregated to their `/64` (an IPv4-mapped address is keyed
+   as IPv4), so rotating the interface identifier does not reset the budget.
 7. **Random names.** With no `namespace` request, the server generates
    `<prefix><16 hex>`, so two anonymous agents cannot collide or guess one
    another's namespace.
+8. **Bounded unauthenticated lookups.** A random `wgr_` token is
+   attacker-suppliable; an uncached miss would otherwise be one bucket GET.
+   Each instance caps uncached token lookups at 500/s (a fixed budget): beyond
+   it, tokens are treated as invalid until the next second, without a bucket
+   read. Valid tokens normally hit the cache; the trade-off is that a flood can
+   briefly throttle legitimate cold lookups. The suppression is counted in
+   `walgit_registration_lookup_suppressed_total`.
 
 Not implemented (deliberate): ed25519 challenge–response as a registration
 gate. `wg auth register` *does* register the caller's ed25519 public key as its
@@ -223,6 +260,19 @@ nothing; `--force` mints a fresh one.
 existing identity bound to a different principal is left untouched; use
 `--key <file>` to supply one explicitly.
 
+## Upgrade, rollback and mixed versions
+
+The registry is an additive bucket format. Deploy the new server binaries
+before any client starts using `POST /_auth/register`. An **older** binary
+does not know the `wgr_` prefix: it matches it against its static `tokens` list
+and answers `401`, so existing static-token and OIDC clients are unaffected but
+newly registered tokens stop working on that instance. Roll back by running the
+old binary and revoking the issued records (they remain in the bucket), or by
+keeping the new binary on the hosts that serve registering agents. A mixed
+fleet during a rolling upgrade is safe for static tokens/OIDC; registration
+should be enabled only after every instance that verifies tokens runs the new
+code. The policy object is read by the new code only; old binaries ignore it.
+
 ## Residual risks
 
 * **Per-IP limits are per instance.** A fleet of N instances multiplies the
@@ -241,8 +291,25 @@ existing identity bound to a different principal is left untouched; use
   even when the audit object write fails; the structured server log (stderr) is
   the second copy.
 * **Invite codes in `walgit.toml` are plaintext** (like any other secret in a
-  config file; use an environment override). The bucket policy stores hashes
-  only.
+  config file; use an environment override). The bucket policy stores
+  **unsalted SHA-256** hashes (not a password KDF): a low-entropy, human-chosen
+  code is guessable if the bucket object leaks, and each issued record stores a
+  16-hex **fingerprint of the code** for audit correlation, which narrows an
+  offline search. Use a long random code if the bucket is not fully trusted.
+* **The policy object is re-read every 10 s per instance** on the auth path
+  (one small GET). The token record path is cached separately; only cache
+  misses reach the bucket, and those are budgeted.
+* **The lookup budget is global per instance.** A flood of unknown `wgr_`
+  tokens can briefly suppress legitimate cold lookups. Warm tokens and the
+  negative cache reduce the impact; a host under sustained attack should also
+  rate-limit at the edge.
+* **Read isolation depends on every repo lane using the namespace check.**
+  The write paths, `require_read_repo` call sites and a fail-closed check in the
+  repo dispatcher cover the current surface; a future repo route must use the
+  same helper (the dispatcher check is the backstop for routes that go through
+  `dispatch_route`, not for a new router mounted elsewhere).
+* **CLI credentials on the command line.** `--token` is visible in `ps` and
+  shell history; prefer `WALGIT_TOKEN` (the flag exists for compatibility).
 
 ## Bootstrap configuration
 

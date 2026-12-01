@@ -41,7 +41,7 @@ pub async fn http_get(
 ) -> Result<Response, ApiError> {
     let _ = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(ApiError::from)?;
     let h = open(st, route).await?;
@@ -67,7 +67,7 @@ pub async fn http_effective(
 ) -> Result<Response, ApiError> {
     let _ = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(ApiError::from)?;
     let h = open(st, route).await?;
@@ -97,7 +97,7 @@ pub async fn http_history(
 ) -> Result<Response, ApiError> {
     let _ = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(ApiError::from)?;
     let h = open(st, route).await?;
@@ -259,7 +259,7 @@ pub async fn http_describe(
 ) -> Result<Response, ApiError> {
     let _ = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(ApiError::from)?;
     let h = open(st, route).await?;
@@ -429,7 +429,7 @@ pub async fn http_validate(
 ) -> Result<Response, ApiError> {
     let _ = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(ApiError::from)?;
     let h = open(st, route).await?;
@@ -472,7 +472,7 @@ pub async fn http_policy_validate(
 ) -> Result<Response, ApiError> {
     let _ = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(ApiError::from)?;
     let _ = open(st, route).await?;
@@ -500,7 +500,7 @@ pub async fn http_policy_dry_run(
 ) -> Result<Response, ApiError> {
     let _ = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(ApiError::from)?;
     let h = open(st, route).await?;

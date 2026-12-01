@@ -289,7 +289,8 @@ pub struct Conn {
     /// Host base URL (default: `$WALGIT_URL` or `http://127.0.0.1:8080`).
     #[arg(long, env = "WALGIT_URL")]
     pub url: Option<String>,
-    /// Bearer token (default: `$WALGIT_TOKEN`).
+    /// Bearer token (default: `$WALGIT_TOKEN`). Prefer the environment
+    /// variable: `--token` is visible in `ps` and shell history.
     #[arg(long, env = "WALGIT_TOKEN")]
     pub token: Option<String>,
 }

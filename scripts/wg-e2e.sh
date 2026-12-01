@@ -11,6 +11,11 @@
 # via WG_BIN; WALGIT_BIN (or a target/debug/walgit from this checkout) opts
 # into the cross-implementation check.
 set -euo pipefail
+# Apple Git still reads the Xcode-bundled system config even when
+# GIT_CONFIG_SYSTEM points at /dev/null; that config can invoke the keychain
+# credential helper and hang the script on macOS. Disable the system config
+# entirely for this hermetic lane.
+export GIT_CONFIG_NOSYSTEM=1
 cd "$(dirname "$0")/.."
 
 root="$(pwd)"

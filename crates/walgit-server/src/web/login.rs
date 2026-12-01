@@ -561,6 +561,12 @@ pub async fn refresh_session(
     resp
 }
 
+/// Only a browser-session principal may mint an access token; a registered
+/// `wgr_` principal (`namespace = Some`) may not.
+fn may_mint_access_token(p: &crate::auth::Principal) -> bool {
+    p.namespace.is_none()
+}
+
 /// `POST /_auth/tokens` — mint a walgit access token for the signed-in browser principal.
 /// Same-origin only (a cookie-bearing cross-site POST is refused by `Sec-Fetch-Site`).
 async fn mint_token(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -582,6 +588,12 @@ async fn mint_token(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Resp
         Ok(p) if !p.anonymous => p,
         _ => return crate::error::ApiError::Unauthorized.into_response(),
     };
+    // A self-service `wgr_` token is already a credential; minting a
+    // long-lived `wgt_` from it would silently widen its (namespace-scoped,
+    // short-lived) grant. Only a browser session may mint.
+    if !may_mint_access_token(&principal) {
+        return crate::error::ApiError::Forbidden.into_response();
+    }
     let Some(token) = st.auth.access_token(&principal.name) else {
         return (StatusCode::NOT_IMPLEMENTED, "session secret missing").into_response();
     };
@@ -676,5 +688,27 @@ fn cookie_site(st: &AppState, secure: bool) -> &'static str {
         "SameSite=Lax; Secure"
     } else {
         "SameSite=Lax"
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::may_mint_access_token;
+    use crate::auth::Principal;
+
+    fn principal(namespace: Option<&str>) -> Principal {
+        Principal {
+            name: "p".into(),
+            write: true,
+            admin: false,
+            anonymous: false,
+            namespace: namespace.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn only_non_registered_principals_may_mint_access_tokens() {
+        assert!(may_mint_access_token(&principal(None)));
+        assert!(!may_mint_access_token(&principal(Some("agent-x"))));
     }
 }

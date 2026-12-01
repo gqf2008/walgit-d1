@@ -236,8 +236,8 @@ wg principal register|rotate --url <host> --principal <p> --key <file>
 wg principal list            --url <host>                     # self-only
 wg principal revoke          --url <host> --principal <p>     # self-only
 wg auth register             --url <host> --invite-code <code> [--repo <checkout>]  # self-service token
-walgit registration list|revoke|cleanup --url <host> --token "$WALGIT_TOKEN"        # admin-only
-walgit repo delete <owner>/<repo> --url <host> --token "$WALGIT_TOKEN" --yes        # admin, irreversible
+walgit registration list|revoke|cleanup --url <host>        # admin-only; WALGIT_TOKEN in env
+walgit repo delete <owner>/<repo> --url <host> --yes        # admin, irreversible
 ```
 
 Collab-registry ops live in §5 too: `collab principal-register|revoke|fetch` and

@@ -714,7 +714,7 @@ async fn overview(
 ) -> Result<Response, ApiError> {
     state
         .auth
-        .require_read(&headers)
+        .require_read_repo(&headers, &owner)
         .await
         .map_err(ApiError::from)?;
     let id =
@@ -1187,7 +1187,7 @@ async fn ops_list(
 ) -> Result<Response, ApiError> {
     state
         .auth
-        .require_read(&headers)
+        .require_read_repo(&headers, &owner)
         .await
         .map_err(ApiError::from)?;
     let id =
@@ -1257,7 +1257,7 @@ async fn tasks_list(
 ) -> Result<Response, ApiError> {
     state
         .auth
-        .require_read(&headers)
+        .require_read_repo(&headers, &owner)
         .await
         .map_err(ApiError::from)?;
     let id =
@@ -1288,7 +1288,7 @@ async fn task_stream(
 ) -> Result<Response, ApiError> {
     state
         .auth
-        .require_read(&headers)
+        .require_read_repo(&headers, &owner)
         .await
         .map_err(ApiError::from)?;
     let id =

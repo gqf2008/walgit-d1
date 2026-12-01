@@ -344,7 +344,7 @@ async fn open(
     name: &str,
 ) -> Result<Arc<RepoHandle>, ApiError> {
     st.auth
-        .require_read(headers)
+        .require_read_repo(headers, owner)
         .await
         .map_err(ApiError::from)?;
     let id = walgit_git::RepoId::new(owner, name).map_err(|_| not_found("repository"))?;
@@ -547,7 +547,8 @@ pub(crate) async fn owners(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    st.auth
+    let principal = st
+        .auth
         .require_read(&headers)
         .await
         .map_err(ApiError::from)?;
@@ -556,7 +557,11 @@ pub(crate) async fn owners(
         .list()
         .await
         .map_err(|e| crate::smart::wal_err(&e))?;
-    let mut out: Vec<String> = repos.into_iter().map(|r| r.owner().to_string()).collect();
+    let mut out: Vec<String> = repos
+        .into_iter()
+        .filter(|r| principal.may_access_repo(r.owner()))
+        .map(|r| r.owner().to_string())
+        .collect();
     out.sort();
     out.dedup();
     Ok(json_swr(&out, None).into_response(&headers))
@@ -567,7 +572,7 @@ pub(crate) async fn owner_repos(
     Path(owner): Path<String>,
 ) -> Result<Response, ApiError> {
     st.auth
-        .require_read(&headers)
+        .require_read_repo(&headers, &owner)
         .await
         .map_err(ApiError::from)?;
     let repos = st
