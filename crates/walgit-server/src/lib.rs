@@ -21,6 +21,7 @@ pub mod pktline;
 pub mod policy;
 pub mod prewarm;
 pub mod rebuild;
+pub mod registration;
 pub mod repo;
 pub mod settings;
 pub mod setup;
@@ -59,6 +60,8 @@ pub struct AppState {
     pub registry: Arc<walgit_wal::Registry>,
     pub bundles: Arc<walgit_bundle::Bundler>,
     pub auth: Arc<auth::Authenticator>,
+    /// Self-service token registry (bucket-backed; see [`registration`]).
+    pub registration: Arc<registration::RegistrationService>,
     pub semaphores: middleware::RepoSemaphores,
     /// HTTP requests in flight (counted until the response body is done); on the watchdog line.
     pub inflight: Arc<middleware::Inflight>,
@@ -109,12 +112,14 @@ impl AppState {
         if let Some(t) = &tls {
             tracing::info!(fingerprint = %t.fingerprint, mode = ?cfg.server.tls.mode, "TLS terminated in-process");
         }
+        let registration = Arc::new(registration::RegistrationService::new(store.clone(), &cfg));
         Ok(Arc::new(Self {
             cfg: cfg.clone(),
             store,
             registry,
             bundles,
-            auth: auth::Authenticator::new(&cfg),
+            auth: auth::Authenticator::with_registration(&cfg, registration.clone()),
+            registration,
             semaphores: middleware::RepoSemaphores::new(cfg.server.max_concurrent_per_repo),
             inflight: Arc::new(middleware::Inflight::default()),
             caches: cache::ServerCaches::new(&cfg),

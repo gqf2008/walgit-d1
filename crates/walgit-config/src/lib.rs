@@ -184,6 +184,56 @@ pub struct AuthConfig {
     /// Pair with `oauth_client_secret`; both or neither.
     pub oauth_client_id: Option<String>,
     pub oauth_client_secret: Option<String>,
+    /// Self-service registration (`POST /_auth/register`). These are
+    /// **bootstrap defaults**: once an admin writes the bucket policy
+    /// (`host/auth/registration.json`), that policy replaces this block, so
+    /// enabling, closing, tightening limits or rotating invite codes takes
+    /// effect at runtime with neither a restart nor a config edit.
+    #[serde(default)]
+    pub registration: RegistrationConfig,
+}
+
+/// Bootstrap defaults for self-service token registration (docs/REGISTRATION.md).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RegistrationConfig {
+    /// Serve `POST /_auth/register`. Default false (fail closed).
+    pub enabled: bool,
+    /// Plaintext invite codes; a registration must present one when non-empty.
+    /// The bucket policy stores only SHA-256 hashes.
+    pub invite_codes: Vec<String>,
+    /// Registration window as Unix seconds. 0 on either side = unbounded.
+    pub opens_at: u64,
+    pub closes_at: u64,
+    /// Lifetime of a registered token (default 24 h).
+    #[serde(with = "humantime_serde")]
+    pub token_ttl: Duration,
+    /// A registered token may write only repositories whose owner equals its
+    /// namespace, and a requested namespace must start with this prefix
+    /// (empty = no prefix constraint). The namespace is otherwise generated
+    /// as `<prefix><random hex>`.
+    pub namespace_prefix: String,
+    /// Registration attempts allowed per source IP per hour, per instance.
+    pub max_per_ip_per_hour: u32,
+    /// How long this instance may cache a verified token before re-reading the
+    /// bucket. This is the cross-instance revocation window (default 30 s).
+    #[serde(with = "humantime_serde")]
+    pub cache_ttl: Duration,
+}
+
+impl Default for RegistrationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            invite_codes: vec![],
+            opens_at: 0,
+            closes_at: 0,
+            token_ttl: Duration::from_hours(24),
+            namespace_prefix: "agent-".into(),
+            max_per_ip_per_hour: 5,
+            cache_ttl: Duration::from_secs(30),
+        }
+    }
 }
 
 /// Prefix of access tokens walgit mints itself (`/_auth/tokens`): recognisable in logs and
@@ -1142,6 +1192,7 @@ impl Default for AuthConfig {
             access_token_ttl: Duration::from_hours(2160),
             oauth_client_id: None,
             oauth_client_secret: None,
+            registration: RegistrationConfig::default(),
         }
     }
 }
@@ -1789,6 +1840,43 @@ impl Config {
             anyhow::ensure!(
                 !oauth_id || a.session_secret.as_deref().is_some_and(|s| !s.is_empty()),
                 "server.auth.session_secret is required with oauth_client_id (it signs sessions and access tokens)"
+            );
+        }
+        let reg = &a.registration;
+        anyhow::ensure!(
+            a.mode != AuthMode::None || !reg.enabled,
+            "server.auth.registration.enabled needs auth.mode = token or oidc (mode none already grants write)"
+        );
+        anyhow::ensure!(
+            reg.token_ttl >= Duration::from_secs(60) && reg.token_ttl <= Duration::from_hours(2160),
+            "server.auth.registration.token_ttl must be between 60s and 90d"
+        );
+        anyhow::ensure!(
+            reg.cache_ttl <= Duration::from_secs(300),
+            "server.auth.registration.cache_ttl must be <= 300s (it is the cross-instance revocation window)"
+        );
+        anyhow::ensure!(
+            reg.max_per_ip_per_hour >= 1,
+            "server.auth.registration.max_per_ip_per_hour must be >= 1"
+        );
+        anyhow::ensure!(
+            reg.opens_at == 0 || reg.closes_at == 0 || reg.opens_at < reg.closes_at,
+            "server.auth.registration opens_at must be before closes_at"
+        );
+        anyhow::ensure!(
+            reg.namespace_prefix.is_empty()
+                || (reg.namespace_prefix.len() <= 100
+                    && !reg.namespace_prefix.starts_with('.')
+                    && reg
+                        .namespace_prefix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')),
+            "server.auth.registration.namespace_prefix must be empty or a valid owner prefix ([A-Za-z0-9._-], not leading '.')"
+        );
+        for (i, code) in reg.invite_codes.iter().enumerate() {
+            anyhow::ensure!(
+                !code.trim().is_empty(),
+                "server.auth.registration.invite_codes[{i}] must not be empty"
             );
         }
         anyhow::ensure!(

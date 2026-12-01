@@ -5,8 +5,8 @@ crates in parallel)**, kept as the reference for names and shapes. Rule still in
 — a type or function listed here is relied on by another crate. **Where this file and the code disagree, the
 code is right and this file is stale**; verify with `rg`/`cargo doc` before relying on a signature. Known
 supersessions (2026-08-20 sweep): `RepoHandle::sync()` is now the *Serve* level of the sync-level family
-(`sync_refs` / `sync` = Serve / `sync_full` / `sync_objects`, `docs/ARCHITECTURE.md §2.3`); auth is Google identities only
-(`docs/ARCHITECTURE.md §1.3`, no "admin token"); the server router is `web/API.md` + `docs/DECISIONS.md D15/D20/D26/D27`; bundle
+(`sync_refs` / `sync` = Serve / `sync_full` / `sync_objects`, `docs/ARCHITECTURE.md §2.3`); auth is `none` / `token` / `oidc`
+(`docs/ARCHITECTURE.md §1.3`) plus bucket-backed self-service registration (`docs/REGISTRATION.md`); the server router is `web/API.md` + `docs/DECISIONS.md D15/D20/D26/D27`; bundle
 schedule/retention semantics are specified only by `docs/BUNDLE_URI_DESIGN.md §3–§4` (calendar slots,
 slot-epoch tokens, contiguous-chain retention, main-only refs). Read when you touch a crate boundary; update
 the relevant block when you extend one.
@@ -28,6 +28,8 @@ Read `docs/ARCHITECTURE.md` first (design §1–§2) and `docs/DECISIONS.md` (ev
   placeholder modules `coord.rs`, `gcs.rs`, `s3.rs`.
 - `walgit-config`: `Config` for walgit.toml (+ `WALGIT__` env overrides, `PORT`); `Config::with_settings` accepts
   only `[bundles]`, `[maintenance]`, `[compaction]`, `[upstream]`, and `[integrations]` in repo-scoped settings.
+  `AuthConfig.registration: RegistrationConfig` (`[server.auth.registration]`) supplies the bootstrap defaults
+  for self-service registration; the runtime policy lives in the bucket (`docs/REGISTRATION.md`).
 
 ## walgit-git (owner: GitEngine)
 
@@ -250,7 +252,8 @@ pub enum RefError { NonFastForward, Conflict{expected,actual}, Rejected(String),
 
 ```rust
 pub struct AppState { pub cfg: Arc<Config>, pub store: DynStore, pub registry: Arc<walgit_wal::Registry>,
-                      pub bundles: Arc<walgit_bundle::Bundler>, pub auth: Arc<auth::Authenticator> }
+                      pub bundles: Arc<walgit_bundle::Bundler>, pub auth: Arc<auth::Authenticator>,
+                      pub registration: Arc<registration::RegistrationService> }
 pub fn router(state: Arc<AppState>) -> axum::Router;
 /// Bind, serve (HTTP/1.1 + h2c), graceful shutdown on SIGTERM/SIGINT/`shutdown` future.
 pub async fn serve(state: Arc<AppState>, shutdown: impl Future<Output=()> + Send) -> anyhow::Result<()>;
@@ -262,8 +265,13 @@ pub async fn serve(state: Arc<AppState>, shutdown: impl Future<Output=()> + Send
 //   GET  /bundles/list  GET /bundles/{strategy}/{name}    (bundle-uri targets; ETag/Range/immutable caching)
 //   PUT  /  (create repo, write permission)   DELETE / (write permission)
 // Non-repo: GET /healthz /readyz /metrics ; GET / (list repos, text/plain)
-// Auth: verified Google identity; writes require write permission. Sync level depends on the endpoint
-// (Refs, Serve, Full, or Objects; docs/ARCHITECTURE.md §2.3).
+// Registration: GET|POST /_auth/register (public policy view / token issue);
+//   GET|PUT|DELETE /api/v1/registration, GET /api/v1/registration/tokens,
+//   DELETE /api/v1/registration/tokens/{id}, POST /api/v1/registration/cleanup,
+//   GET /api/v1/registration/audit (admin). docs/REGISTRATION.md.
+// Auth: none / token / oidc; writes require write permission and, for a self-service token,
+//   owner == its namespace. Sync level depends on the endpoint (Refs, Serve, Full, or Objects;
+//   docs/ARCHITECTURE.md §2.3).
 ```
 
 ## walgit-bundle (owner: Bundle)

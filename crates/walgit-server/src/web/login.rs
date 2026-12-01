@@ -35,7 +35,92 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/_auth/me", get(me))
         .route("/_auth/check", get(check))
         .route("/_auth/tokens", get(tokens_page).post(mint_token))
+        // Self-service registration (docs/REGISTRATION.md): GET describes the
+        // live policy, POST issues a `wgr_` token. Open by design — the abuse
+        // gates (invite, window, rate limit, namespace, TTL) live in the
+        // bucket-backed policy, not in a credential.
+        .route("/_auth/register", get(register_info).post(register))
         .with_state(state)
+}
+
+/// `GET /_auth/register` — the public policy view (no secrets).
+async fn register_info(State(st): State<Arc<AppState>>) -> Response {
+    match st.registration.policy_with_source().await {
+        Ok((policy, source)) => {
+            let mut r = axum::Json(policy.public_view(source)).into_response();
+            r.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            r
+        }
+        Err(e) => crate::error::ApiError::from(e).into_response(),
+    }
+}
+
+/// `POST /_auth/register` — issue a token for a caller with no credential yet.
+async fn register(State(st): State<Arc<AppState>>, req: axum::extract::Request) -> Response {
+    let peer = crate::request_peer(&req).map(|addr| addr.ip());
+    let body = match axum::body::to_bytes(req.into_body(), 16 * 1024).await {
+        Ok(b) => b,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, format!("registration body: {e}")).into_response();
+        }
+    };
+    let request: crate::registration::RegisterRequest = if body.is_empty() {
+        crate::registration::RegisterRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid registration body: {e}"),
+                )
+                    .into_response();
+            }
+        }
+    };
+    match st.registration.register(request, peer).await {
+        Ok(issued) => {
+            let mut r = axum::Json(serde_json::json!({
+                "token": issued.token,
+                "token_type": "bearer",
+                "principal": issued.record.principal,
+                "namespace": issued.record.namespace,
+                "write": true,
+                "admin": false,
+                "created_at": issued.record.created_at,
+                "expires_at": issued.record.expires_at,
+            }))
+            .into_response();
+            *r.status_mut() = StatusCode::CREATED;
+            r.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            r
+        }
+        Err(crate::registration::RegistrationError::Closed(msg)) => {
+            (StatusCode::FORBIDDEN, msg).into_response()
+        }
+        Err(crate::registration::RegistrationError::BadRequest(msg)) => {
+            (StatusCode::BAD_REQUEST, msg).into_response()
+        }
+        Err(crate::registration::RegistrationError::RateLimited { retry_after }) => {
+            let mut r = (
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("registration rate limit reached; retry after {retry_after}s"),
+            )
+                .into_response();
+            if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
+                r.headers_mut().insert(header::RETRY_AFTER, v);
+            }
+            r
+        }
+        Err(crate::registration::RegistrationError::Store(e)) => {
+            crate::error::ApiError::from(e).into_response()
+        }
+        Err(crate::registration::RegistrationError::Internal(msg)) => {
+            crate::error::ApiError::Internal(msg).into_response()
+        }
+    }
 }
 
 #[derive(serde::Deserialize, Default)]

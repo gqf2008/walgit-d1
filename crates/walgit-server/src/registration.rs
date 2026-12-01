@@ -1,0 +1,1110 @@
+//! Self-service token registration (`POST /_auth/register`, `docs/REGISTRATION.md`).
+//!
+//! The bucket is the source of truth:
+//!
+//! * `host/auth/registration.json` — the live policy (admin-writable at runtime);
+//! * `host/auth/registrations/<sha256(token)>` — one immutable record per token;
+//! * `host/auth/audit/<ms>-<rand>.json` — successful registrations, revocations,
+//!   cleanup and policy changes.
+//!
+//! Reads are direct `GET`s by key (never a prefix LIST on the auth path) with two
+//! bounded in-process caches:
+//!
+//! * the policy for [`POLICY_CACHE_TTL`] — so an admin change converges on other
+//!   instances within seconds;
+//! * a token record for the policy's `cache_ttl_secs` (default 30 s) — the
+//!   declared cross-instance revocation window. The instance that processes a
+//!   revoke invalidates its own entry, so it takes effect immediately there.
+//!
+//! A registration is `PutMode::Create` on a fresh random key: concurrent
+//! registrations cannot overwrite each other. A revoke is a version-guarded
+//! delete of an immutable record: concurrent revokes cannot corrupt it.
+
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
+use dashmap::DashMap;
+use futures::StreamExt;
+use moka::sync::Cache;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use walgit_store::{DynStore, ObjectStoreExt, PutMode, StoreError};
+
+/// Prefix of a self-service token. Recognisable in logs and secret scanners,
+/// distinct from walgit access tokens (`wgt_`) and OIDC ID tokens (a JWT).
+pub const TOKEN_PREFIX: &str = "wgr_";
+/// The admin-writable policy object.
+pub const POLICY_KEY: &str = "host/auth/registration.json";
+/// One immutable record per issued token, keyed by the token's SHA-256.
+pub const RECORD_PREFIX: &str = "host/auth/registrations/";
+/// Append-only audit objects (successful actions; failures go to the log).
+pub const AUDIT_PREFIX: &str = "host/auth/audit/";
+/// Policy cache lifetime. Admin writes invalidate the writer's entry; other
+/// instances observe a policy change within this bound.
+pub const POLICY_CACHE_TTL: Duration = Duration::from_secs(10);
+/// Rate-limit windows are per IP, per instance, one hour wide.
+const RATE_WINDOW: Duration = Duration::from_hours(1);
+/// Bound on the in-memory rate-limit map before stale windows are swept.
+const RATE_SWEEP_AT: usize = 50_000;
+/// Names that can never be claimed by a self-service namespace.
+const RESERVED_NAMESPACES: [&str; 4] = ["anonymous", "anon", "root", "admin"];
+
+pub fn is_registration_token(token: &str) -> bool {
+    token.starts_with(TOKEN_PREFIX) && token.len() <= 256
+}
+
+pub fn token_id(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+fn sha256_hex(value: &str) -> String {
+    hex::encode(Sha256::digest(value.as_bytes()))
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn now_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
+/// The live registration policy. `invite_code_hashes` never holds plaintext.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RegistrationPolicy {
+    pub version: u32,
+    pub enabled: bool,
+    pub invite_code_hashes: Vec<String>,
+    pub opens_at: u64,
+    pub closes_at: u64,
+    pub token_ttl_secs: u64,
+    pub namespace_prefix: String,
+    pub max_per_ip_per_hour: u32,
+    pub cache_ttl_secs: u64,
+}
+
+impl Default for RegistrationPolicy {
+    fn default() -> Self {
+        Self::from_config(&walgit_config::RegistrationConfig::default())
+    }
+}
+
+impl RegistrationPolicy {
+    pub fn from_config(cfg: &walgit_config::RegistrationConfig) -> Self {
+        Self {
+            version: 1,
+            enabled: cfg.enabled,
+            invite_code_hashes: cfg
+                .invite_codes
+                .iter()
+                .map(|c| sha256_hex(c.trim()))
+                .collect(),
+            opens_at: cfg.opens_at,
+            closes_at: cfg.closes_at,
+            token_ttl_secs: cfg.token_ttl.as_secs(),
+            namespace_prefix: cfg.namespace_prefix.clone(),
+            max_per_ip_per_hour: cfg.max_per_ip_per_hour,
+            cache_ttl_secs: cfg.cache_ttl.as_secs(),
+        }
+    }
+
+    /// Same bounds as `Config::validate`, applied to a policy that arrived over
+    /// HTTP (the config path is validated at startup).
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != 1 {
+            return Err(format!("unsupported policy version {}", self.version));
+        }
+        if !(60..=2160 * 3600).contains(&self.token_ttl_secs) {
+            return Err("token_ttl_secs must be between 60s and 90d".into());
+        }
+        if self.cache_ttl_secs > 300 {
+            return Err("cache_ttl_secs must be <= 300".into());
+        }
+        if self.max_per_ip_per_hour < 1 {
+            return Err("max_per_ip_per_hour must be >= 1".into());
+        }
+        if self.opens_at != 0 && self.closes_at != 0 && self.opens_at >= self.closes_at {
+            return Err("opens_at must be before closes_at".into());
+        }
+        if !self.namespace_prefix.is_empty() {
+            let p = &self.namespace_prefix;
+            if p.len() > 100
+                || p.starts_with('.')
+                || !p
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+            {
+                return Err(
+                    "namespace_prefix must be empty or a valid owner prefix ([A-Za-z0-9._-], not leading '.')"
+                        .into(),
+                );
+            }
+        }
+        if self.invite_code_hashes.iter().any(|h| h.len() != 64) {
+            return Err("invite_code_hashes entries must be SHA-256 hex".into());
+        }
+        Ok(())
+    }
+
+    fn invite_required(&self) -> bool {
+        !self.invite_code_hashes.is_empty()
+    }
+
+    fn invite_matches(&self, code: Option<&str>) -> bool {
+        if !self.invite_required() {
+            return true;
+        }
+        let Some(code) = code else { return false };
+        let presented = sha256_hex(code.trim());
+        // Visit every hash: a timing signal must not narrow the code.
+        let mut diff = 0u8;
+        for expected in &self.invite_code_hashes {
+            diff |= u8::from(expected != &presented);
+        }
+        diff == 0
+    }
+
+    fn window_open(&self, now: u64) -> bool {
+        (self.opens_at == 0 || now >= self.opens_at)
+            && (self.closes_at == 0 || now < self.closes_at)
+    }
+
+    /// What the public `GET /_auth/register` and the admin view may say: no
+    /// hashes, just whether an invite is needed and how many are live.
+    pub fn public_view(&self, source: &'static str) -> serde_json::Value {
+        serde_json::json!({
+            "enabled": self.enabled,
+            "invite_required": self.invite_required(),
+            "invite_code_count": self.invite_code_hashes.len(),
+            "opens_at": self.opens_at,
+            "closes_at": self.closes_at,
+            "token_ttl_secs": self.token_ttl_secs,
+            "namespace_prefix": self.namespace_prefix,
+            "max_per_ip_per_hour": self.max_per_ip_per_hour,
+            "cache_ttl_secs": self.cache_ttl_secs,
+            "source": source,
+        })
+    }
+}
+
+/// One issued token. The plaintext token is never stored — the object key is
+/// its SHA-256 and `id` repeats that hash for the admin API.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegistrationRecord {
+    pub version: u32,
+    pub id: String,
+    pub principal: String,
+    pub namespace: String,
+    pub created_at: u64,
+    pub expires_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_fingerprint: Option<String>,
+}
+
+impl RegistrationRecord {
+    pub fn expired(&self, now: u64) -> bool {
+        self.expires_at <= now
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RegisterRequest {
+    pub invite_code: Option<String>,
+    pub namespace: Option<String>,
+}
+
+/// An admin policy edit. `None` keeps the current value; `invite_codes:
+/// Some([])` clears them, `Some([...])` replaces them with fresh hashes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PolicyEdit {
+    pub enabled: Option<bool>,
+    pub invite_codes: Option<Vec<String>>,
+    pub opens_at: Option<u64>,
+    pub closes_at: Option<u64>,
+    pub token_ttl_secs: Option<u64>,
+    pub namespace_prefix: Option<String>,
+    pub max_per_ip_per_hour: Option<u32>,
+    pub cache_ttl_secs: Option<u64>,
+}
+
+impl PolicyEdit {
+    pub fn apply(&self, policy: &mut RegistrationPolicy) {
+        if let Some(v) = self.enabled {
+            policy.enabled = v;
+        }
+        if let Some(codes) = &self.invite_codes {
+            policy.invite_code_hashes = codes.iter().map(|c| sha256_hex(c.trim())).collect();
+        }
+        if let Some(v) = self.opens_at {
+            policy.opens_at = v;
+        }
+        if let Some(v) = self.closes_at {
+            policy.closes_at = v;
+        }
+        if let Some(v) = self.token_ttl_secs {
+            policy.token_ttl_secs = v;
+        }
+        if let Some(v) = &self.namespace_prefix {
+            policy.namespace_prefix.clone_from(v);
+        }
+        if let Some(v) = self.max_per_ip_per_hour {
+            policy.max_per_ip_per_hour = v;
+        }
+        if let Some(v) = self.cache_ttl_secs {
+            policy.cache_ttl_secs = v;
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum RegistrationError {
+    /// Registration is off, outside its window, or the invite was rejected.
+    /// Deliberately one shape: a caller must not learn which gate it failed.
+    Closed(&'static str),
+    BadRequest(String),
+    /// Retry after `retry_after` seconds.
+    RateLimited {
+        retry_after: u64,
+    },
+    Store(StoreError),
+    Internal(String),
+}
+
+impl From<StoreError> for RegistrationError {
+    fn from(e: StoreError) -> Self {
+        RegistrationError::Store(e)
+    }
+}
+
+pub struct IssuedToken {
+    pub token: String,
+    pub record: RegistrationRecord,
+}
+
+/// Structured audit object written to the bucket for successful actions.
+#[derive(Debug, Serialize)]
+struct AuditEntry<'a> {
+    version: u32,
+    at: u64,
+    action: &'a str,
+    actor: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    principal: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    namespace: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_id: Option<&'a str>,
+    result: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    invite_fingerprint: Option<&'a str>,
+}
+
+#[derive(Clone)]
+struct Cached<T> {
+    value: T,
+    at: Instant,
+}
+
+struct RateWindow {
+    started: Instant,
+    count: u32,
+}
+
+pub struct RegistrationService {
+    store: DynStore,
+    bootstrap: RegistrationPolicy,
+    policy_cache: Cache<(), Cached<(Arc<RegistrationPolicy>, &'static str)>>,
+    token_cache: Cache<String, Cached<Option<RegistrationRecord>>>,
+    rate: DashMap<IpAddr, RateWindow>,
+    reserved: Vec<String>,
+}
+
+impl RegistrationService {
+    pub fn new(store: DynStore, cfg: &walgit_config::Config) -> Self {
+        let mut reserved: Vec<String> = RESERVED_NAMESPACES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        reserved.extend(
+            cfg.server
+                .auth
+                .tokens
+                .iter()
+                .map(|t| t.principal.to_ascii_lowercase()),
+        );
+        Self {
+            store,
+            bootstrap: RegistrationPolicy::from_config(&cfg.server.auth.registration),
+            policy_cache: Cache::builder().max_capacity(1).build(),
+            token_cache: Cache::builder().max_capacity(100_000).build(),
+            rate: DashMap::new(),
+            reserved,
+        }
+    }
+
+    /// The effective policy: the bucket object when present, else the bootstrap
+    /// block from the config. Cached for [`POLICY_CACHE_TTL`]; a corrupt object
+    /// is logged and treated as absent (the validated admin path cannot write one).
+    pub async fn policy(&self) -> Result<Arc<RegistrationPolicy>, StoreError> {
+        Ok(self.policy_with_source().await?.0)
+    }
+
+    /// The effective policy plus where it came from (`"bucket"` or `"config"`),
+    /// for the admin/public views.
+    pub async fn policy_with_source(
+        &self,
+    ) -> Result<(Arc<RegistrationPolicy>, &'static str), StoreError> {
+        if let Some(cached) = self.policy_cache.get(&())
+            && cached.at.elapsed() < POLICY_CACHE_TTL
+        {
+            return Ok(cached.value);
+        }
+        let value = match self.store.get_bytes(POLICY_KEY).await? {
+            Some((_, bytes)) => match serde_json::from_slice::<RegistrationPolicy>(&bytes) {
+                Ok(p) => (Arc::new(p), "bucket"),
+                Err(e) => {
+                    tracing::error!(error = %e, "registration policy object is not valid JSON; using config defaults");
+                    (Arc::new(self.bootstrap.clone()), "config")
+                }
+            },
+            None => (Arc::new(self.bootstrap.clone()), "config"),
+        };
+        self.policy_cache.insert(
+            (),
+            Cached {
+                value: value.clone(),
+                at: Instant::now(),
+            },
+        );
+        tracing::debug!(
+            source = value.1,
+            enabled = value.0.enabled,
+            "registration policy loaded"
+        );
+        Ok(value)
+    }
+
+    fn invalidate_policy(&self) {
+        self.policy_cache.invalidate(&());
+    }
+
+    fn invalidate_token(&self, id: &str) {
+        self.token_cache.invalidate(id);
+    }
+
+    /// Verify a presented `wgr_` token. `Ok(None)` = unknown/expired/disabled.
+    pub async fn lookup(&self, token: &str) -> Result<Option<RegistrationRecord>, StoreError> {
+        let policy = self.policy().await?;
+        if !policy.enabled {
+            return Ok(None);
+        }
+        let id = token_id(token);
+        if let Some(cached) = self.token_cache.get(&id)
+            && cached.at.elapsed() < Duration::from_secs(policy.cache_ttl_secs)
+        {
+            return Ok(cached.value.filter(|r| !r.expired(now_secs())));
+        }
+        let key = format!("{RECORD_PREFIX}{id}");
+        let value = match self.store.get_bytes(&key).await? {
+            Some((_, bytes)) => match serde_json::from_slice::<RegistrationRecord>(&bytes) {
+                Ok(rec) if rec.id == id && !rec.expired(now_secs()) => Some(rec),
+                Ok(_) => None,
+                Err(e) => {
+                    tracing::error!(key = %key, error = %e, "registration record is not valid JSON");
+                    None
+                }
+            },
+            None => None,
+        };
+        self.token_cache.insert(
+            id,
+            Cached {
+                value: value.clone(),
+                at: Instant::now(),
+            },
+        );
+        Ok(value)
+    }
+
+    /// Issue a token. The record write is `Create` on a fresh random key, so
+    /// concurrent registrations are independent; a key collision retries with a
+    /// new token rather than overwriting.
+    pub async fn register(
+        &self,
+        req: RegisterRequest,
+        peer: Option<IpAddr>,
+    ) -> Result<IssuedToken, RegistrationError> {
+        let policy = self.policy().await?;
+        let now = now_secs();
+        if !policy.enabled || !policy.window_open(now) {
+            Self::log_rejected(peer, "closed", None);
+            return Err(RegistrationError::Closed(
+                "self-service registration is closed on this host",
+            ));
+        }
+        // Count every attempt, including a wrong invite: otherwise an invite
+        // code could be brute-forced without ever touching the limit.
+        if let Some(ip) = peer {
+            self.rate_limit(ip, policy.max_per_ip_per_hour)?;
+        }
+        if !policy.invite_matches(req.invite_code.as_deref()) {
+            Self::log_rejected(peer, "invite", None);
+            return Err(RegistrationError::Closed(
+                "self-service registration is closed on this host",
+            ));
+        }
+        let namespace = self.namespace_for(req.namespace.as_deref(), &policy)?;
+        let invite_fingerprint = req.invite_code.as_deref().map(|c| {
+            let mut fingerprint = sha256_hex(c.trim());
+            fingerprint.truncate(16);
+            fingerprint
+        });
+
+        let mut token = String::new();
+        let mut record = None;
+        for _ in 0..4 {
+            let candidate = format!(
+                "{TOKEN_PREFIX}{}",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
+            );
+            let id = token_id(&candidate);
+            let rec = RegistrationRecord {
+                version: 1,
+                id: id.clone(),
+                principal: namespace.clone(),
+                namespace: namespace.clone(),
+                created_at: now,
+                expires_at: now.saturating_add(policy.token_ttl_secs),
+                invite_fingerprint: invite_fingerprint.clone(),
+            };
+            let body =
+                serde_json::to_vec(&rec).map_err(|e| RegistrationError::Internal(e.to_string()))?;
+            match self
+                .store
+                .put_bytes(&format!("{RECORD_PREFIX}{id}"), body, PutMode::Create)
+                .await
+            {
+                Ok(_) => {
+                    token = candidate;
+                    record = Some(rec);
+                    break;
+                }
+                Err(StoreError::PreconditionFailed { .. }) => {}
+                Err(e) => return Err(RegistrationError::Store(e)),
+            }
+        }
+        let Some(record) = record else {
+            return Err(RegistrationError::Internal(
+                "could not allocate a unique registration token".into(),
+            ));
+        };
+        // Prime the writer's cache: the token is usable on this instance
+        // immediately, without a store round trip on the first push.
+        self.token_cache.insert(
+            record.id.clone(),
+            Cached {
+                value: Some(record.clone()),
+                at: Instant::now(),
+            },
+        );
+        tracing::info!(
+            principal = %record.principal,
+            namespace = %record.namespace,
+            expires_at = record.expires_at,
+            source_ip = ?peer,
+            "self-service registration issued"
+        );
+        self.audit(AuditEntry {
+            version: 1,
+            at: now,
+            action: "register",
+            actor: "self",
+            principal: Some(&record.principal),
+            namespace: Some(&record.namespace),
+            token_id: Some(&record.id),
+            result: "ok",
+            source_ip: peer.map(|ip| ip.to_string()),
+            invite_fingerprint: record.invite_fingerprint.as_deref(),
+        })
+        .await;
+        Ok(IssuedToken { token, record })
+    }
+
+    fn namespace_for(
+        &self,
+        requested: Option<&str>,
+        policy: &RegistrationPolicy,
+    ) -> Result<String, RegistrationError> {
+        let requested = requested.map(str::trim).filter(|s| !s.is_empty());
+        let namespace = match requested {
+            Some(ns) => {
+                validate_namespace(ns).map_err(|e| RegistrationError::BadRequest(e.to_string()))?;
+                if !policy.namespace_prefix.is_empty()
+                    && !ns.starts_with(policy.namespace_prefix.as_str())
+                {
+                    return Err(RegistrationError::BadRequest(format!(
+                        "namespace must start with {:?}",
+                        policy.namespace_prefix
+                    )));
+                }
+                ns.to_string()
+            }
+            None => format!(
+                "{}{}",
+                if policy.namespace_prefix.is_empty() {
+                    "agent-"
+                } else {
+                    policy.namespace_prefix.as_str()
+                },
+                hex::encode(rand::random::<[u8; 8]>())
+            ),
+        };
+        validate_namespace(&namespace)
+            .map_err(|e| RegistrationError::BadRequest(e.to_string()))?;
+        if self
+            .reserved
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(&namespace))
+        {
+            return Err(RegistrationError::BadRequest(
+                "namespace is reserved".into(),
+            ));
+        }
+        Ok(namespace)
+    }
+
+    /// Revoke by record id (the SHA-256 of the token). Version-guarded delete of
+    /// an immutable record; `Ok(None)` = already absent.
+    pub async fn revoke(
+        &self,
+        id: &str,
+        actor: &str,
+    ) -> Result<Option<RegistrationRecord>, RegistrationError> {
+        if !is_token_id(id) {
+            return Err(RegistrationError::BadRequest(
+                "registration id must be 64 hex characters".into(),
+            ));
+        }
+        // Record keys are lowercase SHA-256; accept either case from the caller.
+        let id = &id.to_ascii_lowercase();
+        let key = format!("{RECORD_PREFIX}{id}");
+        let mut record = None;
+        for _ in 0..4 {
+            let Some((meta, bytes)) = self.store.get_bytes(&key).await? else {
+                self.invalidate_token(id);
+                return Ok(None);
+            };
+            let rec = serde_json::from_slice::<RegistrationRecord>(&bytes)
+                .map_err(|e| RegistrationError::Internal(format!("record {id}: {e}")))?;
+            match self.store.delete(&key, Some(meta.version)).await {
+                Ok(()) => {
+                    record = Some(rec);
+                    break;
+                }
+                Err(StoreError::PreconditionFailed { .. }) => {}
+                // Conditional delete of an absent object is NotFound: a
+                // concurrent revoke won the race and the caller's intent holds.
+                Err(StoreError::NotFound { .. }) => {
+                    self.invalidate_token(id);
+                    return Ok(None);
+                }
+                Err(e) => return Err(RegistrationError::Store(e)),
+            }
+        }
+        let Some(record) = record else {
+            return Err(RegistrationError::Internal(
+                "registration record kept changing during revoke".into(),
+            ));
+        };
+        self.invalidate_token(id);
+        tracing::info!(
+            id = %id,
+            principal = %record.principal,
+            actor = %actor,
+            "registration revoked"
+        );
+        self.audit(AuditEntry {
+            version: 1,
+            at: now_secs(),
+            action: "revoke",
+            actor,
+            principal: Some(&record.principal),
+            namespace: Some(&record.namespace),
+            token_id: Some(&record.id),
+            result: "ok",
+            source_ip: None,
+            invite_fingerprint: None,
+        })
+        .await;
+        Ok(Some(record))
+    }
+
+    /// Every record, newest first. Admin listing is an explicit, rare action —
+    /// the auth hot path never lists.
+    pub async fn list(&self) -> Result<Vec<RegistrationRecord>, StoreError> {
+        let mut out = Vec::new();
+        let mut stream = self.store.list_keys(RECORD_PREFIX, None);
+        while let Some(item) = stream.next().await {
+            let key = item?;
+            let Some(id) = key.strip_prefix(RECORD_PREFIX) else {
+                continue;
+            };
+            if !is_token_id(id) {
+                continue;
+            }
+            if let Some((_, bytes)) = self.store.get_bytes(&key).await? {
+                match serde_json::from_slice::<RegistrationRecord>(&bytes) {
+                    Ok(rec) => out.push(rec),
+                    Err(e) => {
+                        tracing::warn!(key = %key, error = %e, "skipping malformed registration record");
+                    }
+                }
+            }
+        }
+        out.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+        Ok(out)
+    }
+
+    /// Delete every expired record. Admin-only at the HTTP layer; the records
+    /// are already rejected by `lookup` once expired, so this only reclaims
+    /// space. Returns how many objects were removed.
+    pub async fn cleanup_expired(&self, actor: &str) -> Result<usize, StoreError> {
+        let now = now_secs();
+        let mut removed = 0;
+        let mut stream = self.store.list_keys(RECORD_PREFIX, None);
+        while let Some(item) = stream.next().await {
+            let key = item?;
+            let Some(id) = key.strip_prefix(RECORD_PREFIX) else {
+                continue;
+            };
+            if !is_token_id(id) {
+                continue;
+            }
+            let Some((meta, bytes)) = self.store.get_bytes(&key).await? else {
+                continue;
+            };
+            let Ok(rec) = serde_json::from_slice::<RegistrationRecord>(&bytes) else {
+                continue;
+            };
+            if !rec.expired(now) {
+                continue;
+            }
+            match self.store.delete(&key, Some(meta.version)).await {
+                Ok(()) | Err(StoreError::NotFound { .. }) => {
+                    self.invalidate_token(id);
+                    removed += 1;
+                }
+                Err(StoreError::PreconditionFailed { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if removed > 0 {
+            tracing::info!(removed, actor = %actor, "expired registrations cleaned up");
+            self.audit(AuditEntry {
+                version: 1,
+                at: now,
+                action: "cleanup",
+                actor,
+                principal: None,
+                namespace: None,
+                token_id: None,
+                result: "ok",
+                source_ip: None,
+                invite_fingerprint: None,
+            })
+            .await;
+        }
+        Ok(removed)
+    }
+
+    /// Merge `edit` onto the current effective policy and write the bucket
+    /// object with a compare-and-swap; a concurrent admin write is retried
+    /// against the fresh value, so neither edit is silently lost.
+    pub async fn update_policy(
+        &self,
+        edit: &PolicyEdit,
+        actor: &str,
+    ) -> Result<Arc<RegistrationPolicy>, RegistrationError> {
+        for _ in 0..4 {
+            let current = self.policy().await?;
+            let mut next = (*current).clone();
+            edit.apply(&mut next);
+            next.validate().map_err(RegistrationError::BadRequest)?;
+            let body = serde_json::to_vec(&next)
+                .map_err(|e| RegistrationError::Internal(e.to_string()))?;
+            let mode = match self.store.head(POLICY_KEY).await? {
+                Some(meta) => PutMode::Update(meta.version),
+                None => PutMode::Create,
+            };
+            match self.store.put_bytes(POLICY_KEY, body, mode).await {
+                Ok(_) => {
+                    self.invalidate_policy();
+                    tracing::info!(
+                        actor = %actor,
+                        enabled = next.enabled,
+                        invite_codes = next.invite_code_hashes.len(),
+                        "registration policy updated"
+                    );
+                    self.audit(AuditEntry {
+                        version: 1,
+                        at: now_secs(),
+                        action: "policy",
+                        actor,
+                        principal: None,
+                        namespace: None,
+                        token_id: None,
+                        result: "ok",
+                        source_ip: None,
+                        invite_fingerprint: None,
+                    })
+                    .await;
+                    let next = Arc::new(next);
+                    self.policy_cache.insert(
+                        (),
+                        Cached {
+                            value: (next.clone(), "bucket"),
+                            at: Instant::now(),
+                        },
+                    );
+                    return Ok(next);
+                }
+                Err(StoreError::PreconditionFailed { .. }) => {
+                    // Another instance wrote first: re-read instead of merging
+                    // onto the stale cached copy.
+                    self.invalidate_policy();
+                }
+                Err(e) => return Err(RegistrationError::Store(e)),
+            }
+        }
+        Err(RegistrationError::Internal(
+            "registration policy kept changing during update".into(),
+        ))
+    }
+
+    /// Remove the bucket override; the config bootstrap applies again.
+    pub async fn reset_policy(&self, actor: &str) -> Result<(), RegistrationError> {
+        match self.store.delete(POLICY_KEY, None).await {
+            Ok(()) | Err(StoreError::NotFound { .. }) => {}
+            Err(e) => return Err(RegistrationError::Store(e)),
+        }
+        self.invalidate_policy();
+        tracing::info!(actor = %actor, "registration policy reset to config defaults");
+        self.audit(AuditEntry {
+            version: 1,
+            at: now_secs(),
+            action: "policy-reset",
+            actor,
+            principal: None,
+            namespace: None,
+            token_id: None,
+            result: "ok",
+            source_ip: None,
+            invite_fingerprint: None,
+        })
+        .await;
+        Ok(())
+    }
+
+    fn rate_limit(&self, ip: IpAddr, max: u32) -> Result<(), RegistrationError> {
+        let now = Instant::now();
+        if self.rate.len() > RATE_SWEEP_AT {
+            self.rate
+                .retain(|_, w| now.duration_since(w.started) < RATE_WINDOW);
+        }
+        let mut entry = self.rate.entry(ip).or_insert(RateWindow {
+            started: now,
+            count: 0,
+        });
+        if now.duration_since(entry.started) >= RATE_WINDOW {
+            entry.started = now;
+            entry.count = 0;
+        }
+        if entry.count >= max {
+            let elapsed = now.duration_since(entry.started).as_secs();
+            let retry_after = RATE_WINDOW.as_secs().saturating_sub(elapsed).max(1);
+            tracing::warn!(%ip, retry_after, "registration rate limit hit");
+            return Err(RegistrationError::RateLimited { retry_after });
+        }
+        entry.count += 1;
+        Ok(())
+    }
+
+    fn log_rejected(peer: Option<IpAddr>, reason: &str, namespace: Option<&str>) {
+        tracing::warn!(source_ip = ?peer, reason, namespace = ?namespace, "registration refused");
+    }
+
+    async fn audit(&self, entry: AuditEntry<'_>) {
+        let key = format!(
+            "{AUDIT_PREFIX}{:013}-{:016x}.json",
+            now_millis(),
+            rand::random::<u64>()
+        );
+        let Ok(body) = serde_json::to_vec(&entry) else {
+            tracing::error!("audit entry could not be serialized");
+            return;
+        };
+        if let Err(e) = self.store.put_bytes(&key, body, PutMode::Create).await {
+            // The action itself already happened; the structured log line stays
+            // as the second copy. Never fail a registration over the audit tail.
+            tracing::error!(key = %key, error = %e, "audit write failed");
+        }
+    }
+}
+
+fn is_token_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A namespace becomes a repository owner, so it follows `RepoId`'s owner rule:
+/// 1..=100 ASCII `[A-Za-z0-9._-]`, not `.`-leading, not `..`.
+fn validate_namespace(ns: &str) -> Result<(), &'static str> {
+    if ns.is_empty() || ns.len() > 100 {
+        return Err("namespace must be 1..=100 characters");
+    }
+    if ns == ".." || ns.starts_with('.') {
+        return Err("namespace may not start with '.'");
+    }
+    if !ns
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+    {
+        return Err("namespace must be ASCII [A-Za-z0-9._-]");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use walgit_store::memory::MemoryStore;
+
+    fn service(reg: walgit_config::RegistrationConfig) -> RegistrationService {
+        let mut cfg = walgit_config::Config::default();
+        cfg.server.auth.registration = reg;
+        RegistrationService::new(MemoryStore::shared(), &cfg)
+    }
+
+    fn enabled() -> walgit_config::RegistrationConfig {
+        walgit_config::RegistrationConfig {
+            enabled: true,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn issues_a_token_that_looks_up_and_expires() {
+        let svc = service(enabled());
+        let issued = svc
+            .register(RegisterRequest::default(), None)
+            .await
+            .expect("register");
+        assert!(issued.token.starts_with(TOKEN_PREFIX));
+        assert!(issued.record.namespace.starts_with("agent-"));
+        let found = svc.lookup(&issued.token).await.unwrap().expect("found");
+        assert_eq!(found.principal, issued.record.principal);
+        // The stored object key is the token hash, never the token.
+        assert!(
+            svc.store
+                .exists(&format!("{RECORD_PREFIX}{}", token_id(&issued.token)))
+                .await
+                .unwrap()
+        );
+        // An expired record is rejected even when its cache entry is fresh.
+        let mut expired = issued.record.clone();
+        expired.expires_at = now_secs().saturating_sub(1);
+        svc.token_cache.insert(
+            expired.id.clone(),
+            Cached {
+                value: Some(expired),
+                at: Instant::now(),
+            },
+        );
+        assert!(svc.lookup(&issued.token).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn disabled_and_bad_invites_are_the_same_refusal() {
+        let svc = service(walgit_config::RegistrationConfig::default());
+        assert!(matches!(
+            svc.register(RegisterRequest::default(), None).await,
+            Err(RegistrationError::Closed(_))
+        ));
+        let svc = service(walgit_config::RegistrationConfig {
+            invite_codes: vec!["open-sesame".into()],
+            ..enabled()
+        });
+        assert!(matches!(
+            svc.register(RegisterRequest::default(), None).await,
+            Err(RegistrationError::Closed(_))
+        ));
+        assert!(matches!(
+            svc.register(
+                RegisterRequest {
+                    invite_code: Some("wrong".into()),
+                    namespace: None,
+                },
+                None,
+            )
+            .await,
+            Err(RegistrationError::Closed(_))
+        ));
+        let ok = svc
+            .register(
+                RegisterRequest {
+                    invite_code: Some("open-sesame".into()),
+                    namespace: None,
+                },
+                None,
+            )
+            .await
+            .expect("right invite");
+        assert!(ok.record.invite_fingerprint.is_some());
+    }
+
+    #[tokio::test]
+    async fn namespace_prefix_and_reserved_names_hold() {
+        let svc = service(enabled());
+        assert!(matches!(
+            svc.register(
+                RegisterRequest {
+                    namespace: Some("other-org".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await,
+            Err(RegistrationError::BadRequest(_))
+        ));
+        assert!(
+            svc.register(
+                RegisterRequest {
+                    namespace: Some("agent-root".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .is_ok()
+        );
+        // A prefix-only public namespace still cannot be a static principal.
+        let mut cfg = walgit_config::Config::default();
+        cfg.server.auth.registration = enabled();
+        cfg.server.auth.tokens = vec![walgit_config::StaticToken {
+            principal: "agent-fixed".into(),
+            token: "x".into(),
+            token_env: None,
+            write: true,
+            admin: false,
+        }];
+        let svc = RegistrationService::new(MemoryStore::shared(), &cfg);
+        assert!(matches!(
+            svc.register(
+                RegisterRequest {
+                    namespace: Some("agent-fixed".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await,
+            Err(RegistrationError::BadRequest(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn revoke_is_immediate_on_this_instance_and_guarded() {
+        let svc = service(enabled());
+        let issued = svc
+            .register(RegisterRequest::default(), None)
+            .await
+            .unwrap();
+        assert!(svc.lookup(&issued.token).await.unwrap().is_some());
+        let revoked = svc.revoke(&issued.record.id, "admin").await.unwrap();
+        assert_eq!(revoked.unwrap().principal, issued.record.principal);
+        assert!(svc.lookup(&issued.token).await.unwrap().is_none());
+        // A second revoke is a clean "already gone", not an error.
+        assert!(
+            svc.revoke(&issued.record.id, "admin")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            svc.revoke("not-a-hash", "admin").await,
+            Err(RegistrationError::BadRequest(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn policy_writes_are_validated_and_reset_to_bootstrap() {
+        let svc = service(walgit_config::RegistrationConfig::default());
+        assert!(matches!(
+            svc.update_policy(
+                &PolicyEdit {
+                    enabled: Some(true),
+                    cache_ttl_secs: Some(9999),
+                    ..Default::default()
+                },
+                "admin",
+            )
+            .await,
+            Err(RegistrationError::BadRequest(_))
+        ));
+        let p = svc
+            .update_policy(
+                &PolicyEdit {
+                    enabled: Some(true),
+                    invite_codes: Some(vec!["code".into()]),
+                    token_ttl_secs: Some(3600),
+                    ..Default::default()
+                },
+                "admin",
+            )
+            .await
+            .expect("policy");
+        assert!(p.enabled && p.invite_required());
+        // A fresh service sees the bucket policy.
+        let mut cfg = walgit_config::Config::default();
+        cfg.server.auth.registration = walgit_config::RegistrationConfig::default();
+        let other = RegistrationService::new(svc.store.clone(), &cfg);
+        assert!(other.policy().await.unwrap().enabled);
+        svc.reset_policy("admin").await.unwrap();
+        let other = RegistrationService::new(svc.store.clone(), &cfg);
+        assert!(!other.policy().await.unwrap().enabled);
+    }
+
+    #[tokio::test]
+    async fn cleanup_removes_only_expired_records() {
+        let svc = service(enabled());
+        let live = svc
+            .register(RegisterRequest::default(), None)
+            .await
+            .unwrap();
+        let doomed = svc
+            .register(RegisterRequest::default(), None)
+            .await
+            .unwrap();
+        let mut rec = doomed.record.clone();
+        rec.expires_at = now_secs().saturating_sub(1);
+        svc.store
+            .put_bytes(
+                &format!("{RECORD_PREFIX}{}", rec.id),
+                serde_json::to_vec(&rec).unwrap(),
+                PutMode::Overwrite,
+            )
+            .await
+            .unwrap();
+        assert_eq!(svc.cleanup_expired("admin").await.unwrap(), 1);
+        assert!(svc.lookup(&live.token).await.unwrap().is_some());
+    }
+}

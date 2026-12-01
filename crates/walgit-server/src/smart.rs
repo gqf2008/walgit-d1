@@ -40,7 +40,7 @@ pub async fn info_refs(
     // Auth: read for upload-pack, write for receive-pack advertisement.
     let is_receive = service_param == "git-receive-pack";
     let auth_result = if is_receive {
-        st.auth.require_write(headers).await
+        st.auth.require_write_repo(headers, route.id.owner()).await
     } else {
         st.auth.require_read(headers).await
     };
@@ -1135,7 +1135,7 @@ pub async fn receive_pack(
 ) -> Result<Response, ApiError> {
     let principal = st
         .auth
-        .require_write(headers)
+        .require_write_repo(headers, route.id.owner())
         .await
         .map_err(|e| ApiError::from(e).git_lane())?;
     if let Some(msg) = push_url_must_be_git(st, route, headers) {

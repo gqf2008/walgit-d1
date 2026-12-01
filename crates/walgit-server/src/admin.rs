@@ -18,7 +18,7 @@ pub async fn create(
 ) -> Result<Response, ApiError> {
     let _principal = st
         .auth
-        .require_write(headers)
+        .require_write_repo(headers, route.id.owner())
         .await
         .map_err(ApiError::from)?;
     let format = match query

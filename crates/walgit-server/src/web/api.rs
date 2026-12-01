@@ -1268,7 +1268,7 @@ async fn collab_entries(
 ) -> Result<Response, ApiError> {
     let principal = st
         .auth
-        .require_write(&headers)
+        .require_write_repo(&headers, &owner)
         .await
         .map_err(ApiError::from)?;
     // Parse after auth: the raw-bytes extractor keeps a body-less challenge
@@ -1717,7 +1717,7 @@ async fn collab_principal(
 ) -> Result<Response, ApiError> {
     let principal = st
         .auth
-        .require_write(&headers)
+        .require_write_repo(&headers, &owner)
         .await
         .map_err(ApiError::from)?;
     // Parse after auth — same reason as `collab_entries` (#93 review).

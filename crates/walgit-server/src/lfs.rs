@@ -98,7 +98,7 @@ pub async fn batch(
     match body.operation.as_str() {
         "upload" => {
             st.auth
-                .require_write(headers)
+                .require_write_repo(headers, route.id.owner())
                 .await
                 .map_err(|e| ApiError::from(e).git_lane())?;
         }
@@ -428,7 +428,7 @@ pub async fn put_object(
     }
     let _ = st
         .auth
-        .require_write(headers)
+        .require_write_repo(headers, route.id.owner())
         .await
         .map_err(|e| ApiError::from(e).git_lane())?;
     not_served_here(st, &route.id)?;
@@ -499,7 +499,7 @@ pub async fn verify(
     // body parse error on the challenge path (#93 review).
     let _ = st
         .auth
-        .require_write(headers)
+        .require_write_repo(headers, route.id.owner())
         .await
         .map_err(|e| ApiError::from(e).git_lane())?;
     let body: BatchObject = serde_json::from_slice(&body_bytes)
