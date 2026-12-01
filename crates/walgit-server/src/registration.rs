@@ -70,6 +70,11 @@ const REGISTRATION_LOOKUPS_PER_SEC: u32 = 500;
 /// than) the live-token cache so a flood of unknown tokens cannot evict the
 /// records that real clients depend on.
 const NEGATIVE_CACHE_CAPACITY: u64 = 10_000;
+/// A claim whose record is missing is only reclaimed once it is older than
+/// this: `register` writes the claim and the record in two PUTs, so a claim
+/// without a record is normal for a moment. An hour is far beyond any slow
+/// PUT and still heals a crash between the two writes.
+const NAMESPACE_ORPHAN_GRACE_SECS: u64 = 3600;
 
 pub fn is_registration_token(token: &str) -> bool {
     token.starts_with(TOKEN_PREFIX) && token.len() <= 256
@@ -1011,9 +1016,14 @@ impl RegistrationService {
                 Err(e) => return Err(e),
             }
         }
-        // Reservations whose record is gone (a crash between the two deletes,
-        // or a record removed out of band) or that have expired are reclaimed
-        // here too; otherwise they would pin a namespace forever.
+        // A claim is reclaimed once expired, or once it has been without its
+        // record for longer than the orphan grace. It must never be reclaimed
+        // merely because the record is missing *now*: `register` writes the
+        // claim and the record in two PUTs, so during that window a live
+        // in-flight claim looks exactly like a dead one, and deleting it would
+        // let a second registration take the name while the first finishes —
+        // two live tokens on one namespace. Expiry equals the record's, so a
+        // crashed claim also frees itself on its own.
         let mut ns_stream = self.store.list_keys(NAMESPACE_PREFIX, None);
         while let Some(item) = ns_stream.next().await {
             let key = item?;
@@ -1024,11 +1034,15 @@ impl RegistrationService {
                 tracing::warn!(key = %key, "skipping malformed namespace reservation");
                 continue;
             };
-            let record_gone = !self
-                .store
-                .exists(&format!("{RECORD_PREFIX}{}", res.token_id))
-                .await?;
-            if res.expires_at > now && !record_gone {
+            let orphan_old = res
+                .created_at
+                .saturating_add(NAMESPACE_ORPHAN_GRACE_SECS)
+                <= now
+                && !self
+                    .store
+                    .exists(&format!("{RECORD_PREFIX}{}", res.token_id))
+                    .await?;
+            if res.expires_at > now && !orphan_old {
                 continue;
             }
             match self.store.delete(&key, Some(meta.version)).await {
@@ -1789,6 +1803,76 @@ mod tests {
         assert!(!policy.enabled, "corrupt policy must disable registration");
         assert_eq!(source, "bucket(corrupt)");
         assert!(live_record(svc.lookup(&issued.token).await.unwrap()).is_none());
+    }
+
+    #[tokio::test]
+    async fn cleanup_never_deletes_a_live_claim_without_its_record() {
+        // The in-flight window between `reserve_namespace` and the record PUT
+        // looks exactly like an orphan. Cleanup must not delete it: a second
+        // registration would then take the name while the first is finishing.
+        let svc = service(enabled());
+        let live = NamespaceReservation {
+            version: 1,
+            namespace: "agent-inflight".into(),
+            token_id: "1".repeat(64),
+            created_at: now_secs(),
+            expires_at: now_secs() + 600,
+        };
+        let key = format!("{NAMESPACE_PREFIX}agent-inflight");
+        svc.store
+            .put_bytes(&key, serde_json::to_vec(&live).unwrap(), PutMode::Create)
+            .await
+            .unwrap();
+        assert_eq!(svc.cleanup_expired("admin").await.unwrap(), 0);
+        assert!(svc.store.exists(&key).await.unwrap());
+        let err = svc
+            .register(
+                RegisterRequest {
+                    namespace: Some("agent-inflight".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RegistrationError::BadRequest(_)), "{err:?}");
+
+        // A claim with no record is not deleted while it is young.
+        // (The in-flight window is seconds; this claim is minutes old.)
+
+        // Expiry is the only reclaim path for a young claim: then it frees.
+        let mut expired = live.clone();
+        expired.expires_at = now_secs().saturating_sub(1);
+        svc.store
+            .put_bytes(&key, serde_json::to_vec(&expired).unwrap(), PutMode::Overwrite)
+            .await
+            .unwrap();
+        assert!(svc.cleanup_expired("admin").await.unwrap() >= 1);
+        svc.register(
+            RegisterRequest {
+                namespace: Some("agent-inflight".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        // A claim older than the orphan grace with no record is a crash
+        // leftover, not an in-flight registration: reclaim it.
+        let mut stale_orphan = live.clone();
+        stale_orphan.created_at = now_secs().saturating_sub(NAMESPACE_ORPHAN_GRACE_SECS + 1);
+        stale_orphan.expires_at = now_secs() + 600;
+        svc.store
+            .put_bytes(
+                &key,
+                serde_json::to_vec(&stale_orphan).unwrap(),
+                PutMode::Overwrite,
+            )
+            .await
+            .unwrap();
+        assert!(svc.cleanup_expired("admin").await.unwrap() >= 1);
+        assert!(!svc.store.exists(&key).await.unwrap());
     }
 
     #[tokio::test]

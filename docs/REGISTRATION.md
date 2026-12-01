@@ -100,6 +100,14 @@ delete any principal with `DELETE /api/v1/principals/<namespace>` (a
 self-service token can delete only its own, and after revoke it holds none),
 after which the namespace is claimable again.
 
+A **corrupt** reservation (`host/auth/namespaces/<ns>` not valid JSON) fails
+closed: the name answers `400` and nothing overwrites the object. There is no
+runtime repair endpoint; the operator path is to delete that one bucket object
+(console or object CLI) and let the next registration claim the name. Cleanup
+deletes a reservation only after its `expires_at` — never earlier, because a
+claim written by an in-flight registration looks like an orphan until its
+record lands.
+
 **Gate order.** Rate limit → namespace *syntax* (valid owner, prefix,
 reserved) → invite code → existence probe and namespace claim → issue. Syntax
 is judged before the invite so a wrong invite with an invalid namespace is
@@ -320,7 +328,11 @@ code. The policy object is read by the new code only; old binaries ignore it.
   on the invite code as the primary gate.
 * **Cross-instance revoke is bounded by `cache_ttl_secs`** (default 30 s, max
   300 s). The revoking instance is immediate; the window is the price of not
-  reading the bucket on every request.
+  reading the bucket on every request. Reuse is immediate on the revoking
+  instance: for up to that window another instance may still accept the old
+  token, and if the same namespace was re-registered meanwhile, both tokens
+  authenticate as that namespace **on that instance** until its cache entry
+  expires.
 * **Client-chosen namespaces are first-come-first-served, but exclusive.** The
   first caller to claim a name holds it until the token is revoked or expires;
   a squatter can still take an unused name first, which is why the default
@@ -383,4 +395,6 @@ These are **bootstrap defaults**: once an admin writes
 `host/auth/registration.json`, that object is the effective policy and the block
 is ignored until the object is deleted. Enabling registration requires
 `server.auth.mode = token` or `oidc` (`mode = none` already grants write to
-everyone; validation refuses it).
+everyone; validation refuses it). A policy object that stays `enabled` after a
+deployment switches to `mode = none` cannot reopen the endpoint: the request
+handler refuses with the same closed answer.

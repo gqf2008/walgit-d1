@@ -58,6 +58,17 @@ async fn register_info(State(st): State<Arc<AppState>>) -> Response {
 
 /// `POST /_auth/register` — issue a token for a caller with no credential yet.
 async fn register(State(st): State<Arc<AppState>>, req: axum::extract::Request) -> Response {
+    // Config validation refuses `registration.enabled` under mode `none`
+    // (everyone there is already an admin). A policy object left enabled from
+    // an earlier token/oidc deployment must not reopen the endpoint after the
+    // switch, so the mode is also checked per request.
+    if st.cfg.server.auth.mode == walgit_config::AuthMode::None {
+        return (
+            StatusCode::FORBIDDEN,
+            "self-service registration is closed on this host",
+        )
+            .into_response();
+    }
     let peer = crate::request_peer(&req).map(|addr| addr.ip());
     let body = match axum::body::to_bytes(req.into_body(), 16 * 1024).await {
         Ok(b) => b,

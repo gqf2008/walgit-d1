@@ -1131,6 +1131,14 @@ async fn auth_mode_none_refuses_a_policy_that_enables_registration() -> TestResu
         body["max_per_ip_per_hour"] == 9,
         "policy edit did not land: {body}"
     );
+
+    // Even if a policy object somehow carries enabled = true, the endpoint
+    // refuses under mode none (it cannot be set through the API above).
+    let (status, body) = register(&server.base_url, json!({})).await?;
+    ensure!(
+        status == StatusCode::FORBIDDEN,
+        "register under mode none -> {status}: {body}"
+    );
     Ok(())
 }
 
