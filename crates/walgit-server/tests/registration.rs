@@ -1133,3 +1133,58 @@ async fn auth_mode_none_refuses_a_policy_that_enables_registration() -> TestResu
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn metrics_are_admin_only() -> TestResult {
+    // The rendered exposition names repositories in its labels; a registered
+    // token (or an anonymous caller on a read-open host) must not scrape it.
+    let server = Server::start_with_tweak(tweak).await?;
+    let (status, issued) = register(&server.base_url, json!({})).await?;
+    ensure!(
+        status == StatusCode::CREATED,
+        "register -> {status}: {issued}"
+    );
+    let token = issued["token"].as_str().context("token")?.to_string();
+
+    let (status, body) = request(
+        &server.base_url,
+        reqwest::Method::GET,
+        "/metrics",
+        Some(ADMIN_TOKEN),
+        None,
+    )
+    .await?;
+    ensure!(
+        status == StatusCode::OK,
+        "admin metrics -> {status}: {body}"
+    );
+    let text = body["raw"].as_str().unwrap_or_default();
+    ensure!(text.contains("walgit_"), "metrics body looks empty");
+
+    let (status, body) = request(
+        &server.base_url,
+        reqwest::Method::GET,
+        "/metrics",
+        Some(&token),
+        None,
+    )
+    .await?;
+    ensure!(
+        status == StatusCode::FORBIDDEN,
+        "registered token scraped metrics -> {status}: {body}"
+    );
+
+    let (status, _) = request(
+        &server.base_url,
+        reqwest::Method::GET,
+        "/metrics",
+        None,
+        None,
+    )
+    .await?;
+    ensure!(
+        status == StatusCode::UNAUTHORIZED,
+        "anonymous scrape -> {status}"
+    );
+    Ok(())
+}

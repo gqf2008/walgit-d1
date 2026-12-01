@@ -77,7 +77,9 @@ owner listing (`GET /api/v1/owners`) and the repo list (`GET /`) are filtered to
 the token's namespace. A registered token also cannot mint a `wgt_` access
 token: `POST /_auth/tokens` answers `403` when issued tokens are enabled
 (`server.auth.session_secret` set), and `501` when they are off — which is the
-usual answer in a pure `token`-mode host.
+usual answer in a pure `token`-mode host. `GET /metrics` is admin-only: its
+labels name repositories, so a registered (or anonymous) caller cannot scrape
+the host's repository names and activity out of it.
 
 **Namespace claim.** A successful registration writes
 `host/auth/namespaces/<namespace>` with `PutMode::Create`: the name is claimed
@@ -344,6 +346,11 @@ code. The policy object is read by the new code only; old binaries ignore it.
 * **Audit rotation is admin-driven.** Objects older than 30 days are reclaimed
   only when an admin runs the cleanup; a host that never runs it keeps an
   unbounded `host/auth/audit/` prefix (and the audit listing grows with it).
+* **The host principal registry is readable host-wide.** `GET
+  /api/v1/principals` returns every registered principal's name and public key
+  to any authenticated caller (the D1 verification path needs other principals'
+  keys), so a registered token can learn which namespaces exist on the host.
+  Keys are public by design; treat namespace names as non-secret.
 
 ## Bootstrap configuration
 

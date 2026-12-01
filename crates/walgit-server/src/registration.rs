@@ -1792,6 +1792,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_parseable_but_invalid_policy_fails_closed() {
+        // Syntactically fine, out of range: an older writer or a hand edit must
+        // not be trusted just because it deserializes.
+        let svc = service(walgit_config::RegistrationConfig::default());
+        let bad = RegistrationPolicy {
+            enabled: true,
+            cache_ttl_secs: 0,
+            ..Default::default()
+        };
+        svc.store
+            .put_bytes(
+                POLICY_KEY,
+                serde_json::to_vec(&bad).unwrap(),
+                PutMode::Create,
+            )
+            .await
+            .unwrap();
+        let (policy, source) = svc.policy_with_source().await.unwrap();
+        assert_eq!(source, "bucket(corrupt)");
+        assert!(!policy.enabled);
+    }
+
+    #[tokio::test]
     async fn empty_invite_codes_are_rejected_at_runtime() {
         let svc = service(enabled());
         for bad in [vec![String::new()], vec!["   ".to_string()]] {

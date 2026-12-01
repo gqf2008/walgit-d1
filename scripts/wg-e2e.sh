@@ -41,7 +41,9 @@ fi
 have_rust=""; [ -n "$rust_bin" ] && [ -x "$rust_bin" ] && have_rust=1
 # A server binary for the self-service-registration segment. This is a
 # different capability from the collab cross-check above: a D69+ build has no
-# collab commands but can still serve.
+# collab commands but can still serve. WALGIT_SERVER_BIN must be the `walgit`
+# CLI (it is invoked as `walgit --config … serve`), not a standalone
+# `walgit-server` binary.
 reg_server="${WALGIT_SERVER_BIN:-$rust_bin}"
 have_server=""; [ -n "$reg_server" ] && [ -x "$reg_server" ] && have_server=1
 

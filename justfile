@@ -119,7 +119,10 @@ SERVER_TEST_EXEMPT := "harness e2e sim"
 # answers with the host's api-browser/collab/* aggregations). The zig toolchain
 # pins 0.17.0 (wg/build.zig.zon).
 wg-test:
-    cd wg && zig build test
+    # GIT_CONFIG_NOSYSTEM=1: `zig build test` runs `git` itself; on macOS a
+    # system-level gitconfig can make those run steps fail for environmental
+    # reasons (the same reason scripts/wg-e2e.sh exports it).
+    cd wg && GIT_CONFIG_NOSYSTEM=1 zig build test
 
 wg-e2e:
     bash scripts/wg-e2e.sh
