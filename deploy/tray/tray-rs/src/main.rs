@@ -1031,6 +1031,35 @@ struct InstanceHandle {
     log: MenuItem,
 }
 
+/// What `apply_note` must do given the current row state. Pure, so the
+/// pending→failure transition that regressed is pinned by a test (F-A).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NoteAction {
+    /// The row does not exist and none is wanted.
+    Keep,
+    /// Create the row (the menu layout changes).
+    Show(String),
+    /// The row exists; replace its text.
+    Update(String),
+    /// Remove the row (the menu layout changes).
+    Hide,
+}
+
+fn note_action(
+    shown: bool,
+    current: &str,
+    pending: &str,
+    service_note: &str,
+) -> NoteAction {
+    match (shown, tray_note(pending, service_note)) {
+        (false, None) => NoteAction::Keep,
+        (false, Some(t)) => NoteAction::Show(t),
+        (true, None) => NoteAction::Hide,
+        (true, Some(t)) if t != current => NoteAction::Update(t),
+        (true, Some(_)) => NoteAction::Keep,
+    }
+}
+
 /// The tray-level note row: what is happening / what failed, in one line.
 /// Empty when idle (no row at all — the menu is unchanged).
 fn tray_note(pending: &str, service_note: &str) -> Option<String> {
@@ -1107,12 +1136,8 @@ fn build_menu(note: Option<&str>) -> MenuBundle {
     let rows = instance_rows();
     match rows {
         Err(e) => {
-            let text = if e.contains("missing walgit binary") {
-                format!("找不到 walgit 二进制 — {e}")
-            } else {
-                format!("注册表读取失败 — {e}（修复：walgit instance reset）")
-            };
-            let item = MenuItem::with_id("registry-broken", menu_text(&text), false, None);
+            let item =
+                MenuItem::with_id("registry-broken", menu_text(&e.menu_text()), false, None);
             let _ = menu.append(&item);
         }
         Ok(rows) if rows.is_empty() => {
@@ -1158,7 +1183,7 @@ fn build_menu(note: Option<&str>) -> MenuBundle {
             let sub = Submenu::new(menu_text(&title), true);
             let status = MenuItem::with_id(
                 format!("inst-status:{}", row.name),
-                row.status_text(false, false),
+                menu_text(&row.status_text(false, false)),
                 false,
                 None,
             );
@@ -1322,20 +1347,40 @@ fn install_dock_reopen_hook() {
 /// The registered instances, read through the CLI (the registry's one parser).
 /// A failure is logged and yields no rows: a broken registry must not keep the
 /// tray from starting.
+/// Why the registry could not be read (typed, so the menu does not have to
+/// string-match the cause — F-D).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RegistryError {
+    MissingBinary(String),
+    Command(String),
+    Parse(String),
+}
+
+impl RegistryError {
+    fn menu_text(&self) -> String {
+        match self {
+            RegistryError::MissingBinary(p) => format!("找不到 walgit 二进制 — {p}"),
+            RegistryError::Command(e) | RegistryError::Parse(e) => {
+                format!("注册表读取失败 — {e}（修复：walgit instance reset）")
+            }
+        }
+    }
+}
+
 /// The registry, through the CLI. `Err` is a *broken* registry (not an empty
 /// one): the menu says so and points at `walgit instance reset`, instead of
 /// pretending nothing is registered (F6).
-fn instance_rows() -> Result<Vec<instances::Row>, String> {
+fn instance_rows() -> Result<Vec<instances::Row>, RegistryError> {
     let bin = walgit_binary();
     if !bin.is_file() {
-        return Err(format!("missing walgit binary: {}", bin.display()));
+        return Err(RegistryError::MissingBinary(bin.display().to_string()));
     }
     let bin_s = bin.display().to_string();
     let (code, out) = run_stdout(&bin_s, &["instance", "list", "--format", "json"]);
     if code != 0 {
         let msg = out.trim().to_string();
         log_line(&format!("instances: `walgit instance list` failed: {msg}"));
-        return Err(msg);
+        return Err(RegistryError::Command(msg));
     }
     match instances::parse_rows(&out) {
         Ok(rows) => {
@@ -1346,7 +1391,7 @@ fn instance_rows() -> Result<Vec<instances::Row>, String> {
         }
         Err(e) => {
             log_line(&format!("instances: {e}"));
-            Err(e)
+            Err(RegistryError::Parse(e))
         }
     }
 }
@@ -2125,34 +2170,27 @@ impl App {
     /// change updates the row in place, so a pending label turning into an
     /// error is actually shown (F1).
     fn apply_note(&mut self) {
-        let want = tray_note(&self.pending, &self.service_note);
-        if want.is_some() != self.note_shown {
-            let bundle = build_menu(want.as_deref());
-            if let Some(tray) = &self.tray {
-                tray.set_menu(Some(Box::new(bundle.menu)));
+        match note_action(
+            self.note_shown,
+            &self.note_text,
+            &self.pending,
+            &self.service_note,
+        ) {
+            NoteAction::Keep => {}
+            NoteAction::Update(text) => {
+                if let Some(item) = &self.note_item {
+                    item.set_text(menu_text(&text));
+                }
+                self.note_text = text;
             }
-            self.instance_ui = bundle.instances;
-            self.import = bundle.import;
-            self.upgrade = Some(bundle.upgrade);
-            self.quit = Some(bundle.quit);
-            self.note_item = bundle.note;
-            self.note_shown = want.is_some();
-            self.note_text = want.clone().unwrap_or_default();
-            return;
-        }
-        if let (Some(item), Some(text)) = (&self.note_item, &want) {
-            if *text != self.note_text {
-                item.set_text(menu_text(text));
-                self.note_text = text.clone();
-            }
+            NoteAction::Show(text) => self.swap_menu_with_note(Some(text)),
+            NoteAction::Hide => self.swap_menu_with_note(None),
         }
     }
 
-    /// The registry changed (an import finished): rebuild every row and swap
-    /// the tray's menu wholesale, so no stale row survives.
-    fn reload_registry(&mut self) {
-        self.probes.clear();
-        let note = tray_note(&self.pending, &self.service_note);
+    /// The menu layout changes (a note appears/disappears): rebuild it and
+    /// take the new handles.
+    fn swap_menu_with_note(&mut self, note: Option<String>) {
         let bundle = build_menu(note.as_deref());
         if let Some(tray) = &self.tray {
             tray.set_menu(Some(Box::new(bundle.menu)));
@@ -2164,6 +2202,13 @@ impl App {
         self.note_item = bundle.note;
         self.note_shown = note.is_some();
         self.note_text = note.unwrap_or_default();
+    }
+
+    /// The registry changed (an import finished): rebuild every row and swap
+    /// the tray's menu wholesale, so no stale row survives.
+    fn reload_registry(&mut self) {
+        self.probes.clear();
+        self.swap_menu_with_note(tray_note(&self.pending, &self.service_note));
     }
 
     fn rebuild_menu(&mut self) {
@@ -2344,6 +2389,7 @@ impl ApplicationHandler<Msg> for App {
                             let name = name.to_string();
                             self.busy = 1;
                             self.pending = format!("{name} {verb}");
+                            self.apply_note();
                             self.rebuild_menu();
                             let proxy = proxy.clone();
                             std::thread::spawn(move || {
@@ -2368,6 +2414,7 @@ impl ApplicationHandler<Msg> for App {
                     if self.busy == 0 {
                         self.busy = 1;
                         self.pending = "导入默认配置".to_string();
+                        self.apply_note();
                         self.rebuild_menu();
                         let proxy = proxy.clone();
                         std::thread::spawn(move || {
@@ -2747,6 +2794,36 @@ mod tests {
         let after = tray_note("", "web 启动失败: boom").unwrap();
         assert_ne!(during, after);
         assert_ne!(tray_note("", ""), after.clone().into());
+    }
+
+    #[test]
+    fn note_actions_cover_the_pending_to_failure_transition() {
+        // idle, nothing shown
+        assert_eq!(note_action(false, "", "", ""), NoteAction::Keep);
+        // action starts: the row appears
+        assert_eq!(
+            note_action(false, "", "web 启动", ""),
+            NoteAction::Show("web 启动…".into())
+        );
+        // while the action is still in flight the pending label wins (the
+        // failure text arrives first; the row must not flicker)
+        assert_eq!(
+            note_action(true, "web 启动…", "web 启动", "web 启动失败: boom"),
+            NoteAction::Keep
+        );
+        // then the action ends (pending cleared): the row must be *updated*
+        // to the failure, not left as the stale pending label
+        assert_eq!(
+            note_action(true, "web 启动…", "", "web 启动失败: boom"),
+            NoteAction::Update("web 启动失败: boom".into())
+        );
+        // a clean action ends: the row disappears
+        assert_eq!(note_action(true, "web 启动…", "", ""), NoteAction::Hide);
+        // same text again: nothing to do
+        assert_eq!(
+            note_action(true, "x", "", "x"),
+            NoteAction::Keep
+        );
     }
 
     #[test]
