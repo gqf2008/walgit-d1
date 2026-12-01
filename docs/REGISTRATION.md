@@ -104,7 +104,8 @@ A **corrupt** reservation (`host/auth/namespaces/<ns>` not valid JSON) fails
 closed: the name answers `400` and nothing overwrites the object. There is no
 runtime repair endpoint; the operator path is to delete that one bucket object
 (console or object CLI) and let the next registration claim the name. Cleanup
-deletes a reservation only after its `expires_at` — never earlier, because a
+deletes a reservation after its `expires_at`, or after a one-hour orphan grace
+(`created_at + 1h`) when its record never landed — never earlier, because a
 claim written by an in-flight registration looks like an orphan until its
 record lands.
 

@@ -421,7 +421,9 @@ registration verifies in every repository of this host; repo-local
 - `PUT /api/v1/principals/{principal}` with `{ "public_key": … }` —
   register/rotate this principal's key; **the authenticated principal must
   match the path** (self-registration), else `403`.
-- `DELETE /api/v1/principals/{principal}` — revoke; self only for now.
+- `DELETE /api/v1/principals/{principal}` — revoke; a principal may delete
+  itself, an **admin** may delete any principal (the only way to free a
+  namespace a revoked key-bound registration still pins).
 
 Writes invalidate the cache immediately on this instance (a revoke is
 effective within the TTL — 60 s — on every other instance). `GET

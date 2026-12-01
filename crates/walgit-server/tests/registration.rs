@@ -1264,5 +1264,22 @@ async fn a_key_bound_namespace_is_freed_by_an_admin_principal_delete() -> TestRe
         status == StatusCode::CREATED,
         "register after the principal delete -> {status}: {resp}"
     );
+
+    // The admin relaxation is admin-only: a self-service token still cannot
+    // delete someone else's principal.
+    let (_, fresh) = register(&server.base_url, json!({ "namespace": "agent-other" })).await?;
+    let fresh_token = fresh["token"].as_str().context("fresh token")?.to_string();
+    let (status, resp) = request(
+        &server.base_url,
+        reqwest::Method::DELETE,
+        "/api/v1/principals/agent-bound",
+        Some(&fresh_token),
+        None,
+    )
+    .await?;
+    ensure!(
+        status == StatusCode::FORBIDDEN,
+        "a self-service token deleted another principal -> {status}: {resp}"
+    );
     Ok(())
 }
