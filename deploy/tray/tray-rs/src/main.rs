@@ -2022,6 +2022,9 @@ struct App {
     skill_state: String,
     /// Whether startup auto-install is enabled (the opt-out flag is absent).
     skill_auto: bool,
+    /// Whether `service_note` currently carries a skill message (so a clean
+    /// install pass clears only its own note, not an unrelated service one).
+    skill_note_active: bool,
     proxy: Option<Arc<EventLoopProxy<Msg>>>,
     /// Started or not: the task is `Running` / the process is alive. What the
     /// 启动服务 /停止服务 rows do is fixed; this only drives the status line.
@@ -2393,11 +2396,13 @@ impl ApplicationHandler<Msg> for App {
                 let conflict = results
                     .iter()
                     .any(|(_, r)| r.as_ref().is_ok_and(skill::Outcome::is_conflict));
-                self.service_note = if conflict {
-                    format!("技能包冲突: {}", skill::summary(&results))
-                } else {
-                    String::new()
-                };
+                if conflict {
+                    self.service_note = format!("技能包冲突: {}", skill::summary(&results));
+                    self.skill_note_active = true;
+                } else if self.skill_note_active {
+                    self.service_note.clear();
+                    self.skill_note_active = false;
+                }
                 log_line(&format!("skills: {}", skill::summary(&results)));
             }
             Msg::RegistryChanged => self.reload_registry(),
@@ -2913,6 +2918,7 @@ fn main() {
         toggle_skill: Some(bundle.toggle_skill),
         skill_state,
         skill_auto,
+        skill_note_active: !skill_note.is_empty(),
         proxy: Some(proxy.clone()),
         running: false,
         service_note: skill_note,
@@ -3006,6 +3012,38 @@ mod tests {
         assert!(import_gate(Err("no pidfile".into()), false).is_err());
         assert!(import_gate(Ok(()), true).is_err());
         assert!(import_gate(Ok(()), false).is_ok());
+    }
+
+    #[test]
+    fn skill_state_is_one_short_word_for_the_menu() {
+        use skill::Outcome;
+        assert_eq!(skill_state_of(&[]), "未检查");
+        assert_eq!(
+            skill_state_of(&[
+                ("a", Ok(Outcome::UpToDate)),
+                ("b", Ok(Outcome::UpToDate))
+            ]),
+            "已是最新"
+        );
+        assert_eq!(
+            skill_state_of(&[("a", Ok(Outcome::Installed)), ("b", Ok(Outcome::UpToDate))]),
+            "已安装"
+        );
+        assert_eq!(
+            skill_state_of(&[("a", Ok(Outcome::Updated)), ("b", Ok(Outcome::UpToDate))]),
+            "已更新"
+        );
+        assert_eq!(
+            skill_state_of(&[
+                ("a", Ok(Outcome::KeptUserEdit("x".into()))),
+                ("b", Ok(Outcome::UpToDate))
+            ]),
+            "有用户修改"
+        );
+        assert_eq!(
+            skill_state_of(&[("a", Err("boom".into()))]),
+            "安装失败"
+        );
     }
 
     #[test]

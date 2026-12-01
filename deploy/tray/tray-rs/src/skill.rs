@@ -33,107 +33,7 @@ const MARKER_PREFIX: &str = "<!-- walgit-tray-skill: sha256=";
 /// time; the app never reads a checkout at runtime.
 const WG_BODY: &str = include_str!("../../../../skills/wg/SKILL.md");
 
-const INSTANCES_BODY: &str = r#"---
-name: walgit-instances
-description: 配置、注册、启停与排障本机 walgit 实例（~/.walgit/instances.toml；walgit instance / walgit service --instance）。当用户要新增、迁移或启停 walgit 实例、让实例指向某个 S3/rustfs/R2 桶，或托盘里的实例行异常时使用。
----
-
-# walgit 实例（本机服务）
-
-一个**实例**就是本机上的一个 walgit 服务进程：一份 `walgit.toml`、一个监听
-地址、一个状态目录（pidfile + server.log）。所有实例一律平等，由
-`~/.walgit/instances.toml` 登记，托盘和 `walgit service --instance` 都读它。
-
-注意区分两套注册表：
-
-- **host instance**（本技能）——本机跑的**服务**：`~/.walgit/instances.toml`，
-  由 `walgit instance` 管理。
-- **client profile**（`wg`）——客户端连哪台服务器/用哪个账户：
-  `${XDG_CONFIG_HOME:-~/.config}/walgit/client-instances.toml`，由
-  `wg instance` 管理。两者互不双写。
-
-## 注册表格式
-
-```toml
-[[instance]]
-name = "local"                          # [A-Za-z0-9._-]，首字符字母数字，不能是 . / ..
-config = "/Users/me/.walgit/local/walgit.toml"   # 绝对路径
-state_dir = "/Users/me/.walgit/instances/local"  # 可选；默认 <部署目录>/instances/<name>
-port = 8081                             # 可选；与 config 的 listen 对照，漂移即报错
-bucket = "teams-acme"                   # 可选标签，只给人看
-```
-
-约束（`walgit instance add` 会校验）：config/state_dir 必须绝对；两个实例不得
-共用 config、监听地址或 `[cache]` 目录；state_dir 不能是部署目录本身。
-
-## 命令
-
-```bash
-walgit instance add <name> --config-file <walgit.toml> [--port N] [--bucket B]
-walgit instance list [--format json]     # 托盘读这个；JSON 含 listen/backend/error
-walgit instance show <name>
-walgit instance remove <name> [--force]  # 运行中需先 stop；--force 跳过检查
-walgit instance reset                    # 注册表损坏：挪到 .broken-<ts>，不删除
-walgit service --instance <name> start|stop|status|restart
-```
-
-`status` 在 macOS/Linux 上未运行会返回非零；Windows 由任务计划程序承载，
-`service --instance` 被明确拒绝（多实例需要每实例独立任务，未实现）。
-
-## 让实例指向对象存储
-
-```toml
-# <实例配置>/walgit.toml
-[store]
-backend = "s3"
-bucket = "walgit"                 # 物理桶名
-# endpoint / region / path-style 按 [store.s3] 的约定写（见 walgit.example.toml）
-
-[server]
-listen = "127.0.0.1:8081"
-public_url = "http://127.0.0.1:8081"
-auto_create_on_push = true
-
-[cache]
-dir = "~/.walgit/instances/<name>/cache"   # 每实例独立；共用会互相驱逐裸库
-```
-
-凭据**不进 config**：启动实例时读取 `<state_dir>/.r2-credentials`
-（KEY=VALUE，第一条生效；`export ` 前缀可容忍），没有/为空才回退部署目录同名
-文件。文件权限 0600，别写进仓库或对话。
-
-```bash
-# <state_dir>/.r2-credentials，0600
-AWS_ACCESS_KEY_ID=...
-AWS_SECRET_ACCESS_KEY=...
-```
-
-## 自助注册（客户端侧，不是本机实例）
-
-agent 用 `wgr_` token 时走 `wg` 的 client profile：
-
-```bash
-wg instance add local --url http://127.0.0.1:8081 --default-account agent-x
-wg auth register --instance local --account agent-x --namespace agent-my-org --repo <checkout>
-wg auth status --instance local
-```
-
-服务端需要 `[server.auth.registration]` 开启（见 docs/REGISTRATION.md）。
-
-## 常见故障
-
-- **端口漂移**：`instance list` 显示 `unavailable`/`declares port` —— 注册表里的
-  `port` 与实际 config 的 `listen` 不一致；改注册表或 config 使两者一致。
-- **pidfile**：`service --instance <n> stop` 报“not a walgit process”拒绝发信号——
-  pidfile 陈旧或对不上；确认没有该实例的服务后删 `<state_dir>/walgit.pid`。
-- **注册表损坏**：`instance list` 报解析错误 → `walgit instance reset` 挪走坏文件，
-  再重新 `add`。
-- **healthz 无响应**：状态行“运行中 · /healthz 无响应”= 进程在但卡住；看
-  `<state_dir>/server.log`，必要时 stop/start。
-- **迁移旧单实例**：托盘空注册表时提供“导入默认配置为实例…”；等价 CLI 为
-  `walgit service stop` → `walgit instance add default --config-file <旧 walgit.toml>`
-  → `walgit service --instance default start`。
-"#;
+const INSTANCES_BODY: &str = include_str!("../../../../skills/walgit-instances/SKILL.md");
 pub fn specs() -> [(&'static str, &'static str); 2] {
     [("walgit-instances", INSTANCES_BODY), ("wg", WG_BODY)]
 }
@@ -142,16 +42,29 @@ pub fn specs() -> [(&'static str, &'static str); 2] {
 /// `CLAUDE_CONFIG_DIR` when set, else `~/.claude` (`%USERPROFILE%\.claude` on
 /// Windows).
 pub fn claude_skills_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
-        if !dir.is_empty() {
-            return Some(PathBuf::from(dir).join("skills"));
-        }
-    }
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR");
     let home = if cfg!(windows) {
         std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
     } else {
         std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
-    }?;
+    };
+    skills_dir_from(config.as_deref(), home.as_deref())
+}
+
+/// Pure form of the lookup (tests pin the absolute/relative rules).
+fn skills_dir_from(
+    config: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    if let Some(dir) = config {
+        let dir = PathBuf::from(dir);
+        // A relative value depends on the CWD (a GUI launch has `/`); it is
+        // ignored rather than writing somewhere surprising.
+        if !dir.as_os_str().is_empty() && dir.is_absolute() {
+            return Some(dir.join("skills"));
+        }
+    }
+    let home = home?;
     if home.is_empty() {
         return None;
     }
@@ -217,24 +130,57 @@ fn parse_installed(text: &str) -> Option<(&str, String)> {
     Some((body, sha))
 }
 
+/// Write `content` so a crash leaves either the old file or the new one —
+/// never a truncated file whose marker no longer parses (which would look like
+/// a user edit forever after).
+fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    let tmp = path.with_file_name(format!(
+        "SKILL.md.tmp-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::write(&tmp, content)?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
 /// Install/update one skill under `skills_dir`. Never touches anything
-/// outside `<skills_dir>/<name>/`.
+/// outside `<skills_dir>/<name>/` — a `SKILL.md` **or a skill directory** that
+/// is a symlink is refused, because `create_dir_all` would follow it and the
+/// write would land outside the skills tree.
 pub fn install_one(skills_dir: &Path, name: &str, body: &str, app: &str) -> std::io::Result<Outcome> {
     let skill_dir = skills_dir.join(name);
     let path = skill_dir.join("SKILL.md");
+
+    if let Ok(meta) = std::fs::symlink_metadata(&skill_dir) {
+        if meta.file_type().is_symlink() {
+            return Ok(Outcome::KeptUserEdit("技能目录是符号链接".into()));
+        }
+        if !meta.is_dir() {
+            return Ok(Outcome::KeptUserEdit("技能目录不是普通目录".into()));
+        }
+    }
 
     if let Ok(meta) = std::fs::symlink_metadata(&path) {
         if meta.file_type().is_symlink() {
             return Ok(Outcome::KeptUserEdit("是符号链接".into()));
         }
         let text = std::fs::read_to_string(&path)?;
-        if text == render(body, app) {
+        // Same bytes apart from trailing blank lines: nothing to change.
+        if text.trim_end() == render(body, app).trim_end() {
             return Ok(Outcome::UpToDate);
         }
         // Identical body but a different app marker: refresh the marker.
         if let Some((installed_body, _)) = parse_installed(&text) {
             if installed_body == canonical(body) {
-                std::fs::write(&path, render(body, app))?;
+                write_atomic(&path, &render(body, app))?;
                 return Ok(Outcome::Updated);
             }
         }
@@ -251,14 +197,24 @@ pub fn install_one(skills_dir: &Path, name: &str, body: &str, app: &str) -> std:
                 if hex_sha256(installed_body.as_bytes()) != recorded {
                     return Ok(Outcome::KeptUserEdit("内容已被修改".into()));
                 }
-                std::fs::write(&path, render(body, app))?;
+                write_atomic(&path, &render(body, app))?;
                 return Ok(Outcome::Updated);
             }
         }
     }
 
     std::fs::create_dir_all(&skill_dir)?;
-    std::fs::write(&path, render(body, app))?;
+    // Defense in depth against a symlinked parent component racing the check
+    // above: the created directory must really be under the skills tree.
+    if let (Ok(real_dir), Ok(real_root)) = (
+        std::fs::canonicalize(&skill_dir),
+        std::fs::canonicalize(skills_dir),
+    ) {
+        if !real_dir.starts_with(&real_root) {
+            return Ok(Outcome::KeptUserEdit("技能目录越出 skills 根".into()));
+        }
+    }
+    write_atomic(&path, &render(body, app))?;
     Ok(Outcome::Installed)
 }
 
@@ -442,5 +398,100 @@ mod tests {
         let text = summary(&results);
         assert!(text.contains("walgit-instances"));
         assert!(text.contains("wg"));
+    }
+
+    #[test]
+    fn a_symlinked_skill_directory_is_never_followed() {
+        let root = tmp();
+        let outside = tmp();
+        let dir = root.join("skills");
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, dir.join("wg")).unwrap();
+        #[cfg(not(unix))]
+        return;
+        let out = install_all(&dir, "test-app")
+            .into_iter()
+            .find(|(n, _)| *n == "wg")
+            .unwrap()
+            .1
+            .unwrap();
+        assert!(out.is_conflict(), "{out:?}");
+        assert!(
+            !outside.join("SKILL.md").exists(),
+            "write escaped through the symlink"
+        );
+    }
+
+    #[test]
+    fn a_symlinked_skill_file_is_never_followed() {
+        let dir = tmp();
+        std::fs::create_dir_all(dir.join("wg")).unwrap();
+        let target = tmp().join("elsewhere.md");
+        std::fs::write(&target, "keep").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, dir.join("wg").join("SKILL.md")).unwrap();
+        #[cfg(not(unix))]
+        return;
+        let out = install_one(&dir, "wg", WG_BODY, "test-app").unwrap();
+        assert!(out.is_conflict(), "{out:?}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[test]
+    fn a_new_app_marker_refreshes_without_touching_the_body() {
+        let dir = tmp();
+        install_both(&dir);
+        let out = install_one(&dir, "walgit-instances", INSTANCES_BODY, "next-app").unwrap();
+        assert_eq!(out, Outcome::Updated);
+        let text = std::fs::read_to_string(path_of(&dir, "walgit-instances")).unwrap();
+        assert!(text.contains("app=next-app"));
+    }
+
+    #[test]
+    fn trailing_blank_lines_are_not_a_user_edit() {
+        let dir = tmp();
+        install_both(&dir);
+        let p = path_of(&dir, "wg");
+        let mut text = std::fs::read_to_string(&p).unwrap();
+        text.push_str("\n\n");
+        std::fs::write(&p, &text).unwrap();
+        let out = install_one(&dir, "wg", WG_BODY, "test-app").unwrap();
+        assert_eq!(out, Outcome::UpToDate);
+    }
+
+    #[test]
+    fn a_non_utf8_file_is_reported_not_overwritten() {
+        let dir = tmp();
+        std::fs::create_dir_all(dir.join("wg")).unwrap();
+        std::fs::write(path_of(&dir, "wg"), [0xff, 0xfe, 0x00]).unwrap();
+        let out = install_one(&dir, "wg", WG_BODY, "test-app");
+        assert!(out.is_err(), "non-UTF-8 must surface as an error");
+    }
+
+    #[test]
+    fn the_skills_dir_follows_absolute_config_dir_only() {
+        use std::ffi::OsStr;
+        let abs = skills_dir_from(
+            Some(OsStr::new("/tmp/claude-config")),
+            Some(OsStr::new("/home/me")),
+        )
+        .unwrap();
+        assert_eq!(abs, PathBuf::from("/tmp/claude-config").join("skills"));
+        let rel = skills_dir_from(
+            Some(OsStr::new("relative/config")),
+            Some(OsStr::new("/home/me")),
+        )
+        .unwrap();
+        assert_eq!(
+            rel,
+            PathBuf::from("/home/me").join(".claude").join("skills")
+        );
+        let home = skills_dir_from(None, Some(OsStr::new("/home/me"))).unwrap();
+        assert_eq!(
+            home,
+            PathBuf::from("/home/me").join(".claude").join("skills")
+        );
+        assert!(skills_dir_from(None, None).is_none());
     }
 }
