@@ -401,6 +401,23 @@ EOF
         fail "the helper fell back to the default account for an explicit unknown one"
     fi
 
+    # store/erase are symmetric with get: the username selects the account,
+    # traversal is refused, and an explicit unknown account does not fall back.
+    if printf 'username=../../b/accounts/bob\npassword=x\n\n' | "$inst_root/instances/a/credential-helper" store >/dev/null 2>&1; then
+        fail "the helper stored through a traversal username"
+    fi
+    if printf 'username=../../b/accounts/bob\n\n' | "$inst_root/instances/a/credential-helper" erase >/dev/null 2>&1; then
+        fail "the helper erased through a traversal username"
+    fi
+    [ -s "$inst_root/instances/b/accounts/bob/token" ] || fail "a traversal erase removed another instance's token"
+    if printf 'username=bob\n\n' | "$inst_root/instances/a/credential-helper" erase >/dev/null 2>&1; then :; else
+        fail "erase for an explicit account failed"
+    fi
+    if [ -s "$inst_root/instances/a/accounts/bob/token" ]; then
+        fail "erase with username=bob left bob's token"
+    fi
+    [ -s "$inst_root/instances/a/accounts/alice/token" ] || fail "erase removed the default account's token"
+
     # remove unbinds git and (with --purge) deletes the credentials.
     ( cd "$tmp/inst-src" && "$W" instance remove b --purge >/dev/null ) || fail "instance remove b"
     if git config --global --get "credential.$inst_base_b.helper" >/dev/null 2>&1; then

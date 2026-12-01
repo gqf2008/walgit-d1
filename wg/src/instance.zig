@@ -70,7 +70,7 @@ pub fn root(c: *Ctx) ![]const u8 {
 }
 
 /// The client profile registry. Named `client-*` so it cannot be confused
-/// with the tray/service registry (`~/.walgit/client-instances.toml`).
+/// with the tray/service registry (`~/.walgit/instances.toml`).
 pub fn registry_path(c: *Ctx) ![]const u8 {
     return std.fs.path.join(c.alloc, &.{ try root(c), "client-instances.toml" });
 }
@@ -102,7 +102,12 @@ fn host_root_alloc(alloc: std.mem.Allocator, url: []const u8) ![]const u8 {
     const host_start = scheme_end + 3;
     const host_end = std.mem.indexOfScalarPos(u8, t, host_start, '/') orelse t.len;
     if (host_end <= host_start) return error.BadUrl;
-    return alloc.dupe(u8, t[0..host_end]) catch error.OutOfMemory;
+    // Authorities are case-insensitive (`http://H:1` == `http://h:1`); one
+    // normalised spelling keeps duplicate detection and git's credential keys
+    // from splitting them into two instances.
+    const out = alloc.alloc(u8, host_end) catch return error.OutOfMemory;
+    for (t[0..host_end], 0..) |ch, i| out[i] = std.ascii.toLower(ch);
+    return out;
 }
 
 fn host_of(base: []const u8) []const u8 {
@@ -552,7 +557,7 @@ fn helper_script_legacy(c: *Ctx, base: []const u8, token_file: []const u8) ![]u8
         \\#!/bin/sh
         \\# walgit credential helper for @BASE@ (installed by `wg auth register`).
         \\# get: answer git with the stored token; store/erase: keep or drop it.
-        \\F="@TOKEN_FILE@"
+        \\F='@TOKEN_FILE@'
         \\token() {
         \\  [ -n "${WALGIT_TOKEN:-}" ] && { printf '%s\n' "$WALGIT_TOKEN"; return; }
         \\  [ -s "$F" ] && { cat "$F"; return; }
@@ -578,8 +583,8 @@ fn helper_script_legacy(c: *Ctx, base: []const u8, token_file: []const u8) ![]u8
         \\esac
         \\
     ;
-    const posix_file = try std.mem.replaceOwned(u8, c.alloc, token_file, "\\", "/");
-    const with_file = try std.mem.replaceOwned(u8, c.alloc, tmpl, "@TOKEN_FILE@", posix_file);
+    const quoted_file = sh_single_quote(c.alloc, token_file);
+    const with_file = try std.mem.replaceOwned(u8, c.alloc, tmpl, "@TOKEN_FILE@", quoted_file);
     return std.mem.replaceOwned(u8, c.alloc, with_file, "@BASE@", base);
 }
 
@@ -589,13 +594,13 @@ fn helper_script_legacy(c: *Ctx, base: []const u8, token_file: []const u8) ![]u8
 /// the read outside `accounts/`. An explicitly named account without a token
 /// fails closed instead of silently using the default one.
 pub fn helper_script_instance(c: *Ctx, base: []const u8, name: []const u8) ![]u8 {
-    const dir = try std.mem.replaceOwned(u8, c.alloc, try instance_dir(c, name), "\\", "/");
+    const dir = sh_single_quote(c.alloc, try instance_dir(c, name));
     const tmpl =
         \\#!/bin/sh
         \\# walgit credential helper for @BASE@, instance "@INSTANCE@" (installed by `wg auth register`).
         \\# Accounts: the git username selects accounts/<name> when that account exists,
         \\# WALGIT_ACCOUNT overrides, else the instance's default account.
-        \\D="@DIR@"
+        \\D='@DIR@'
         \\ok_name() {
         \\  case "$1" in
         \\    ''|.*|*[!A-Za-z0-9._-]*) return 1 ;;
@@ -646,9 +651,18 @@ pub fn helper_script_instance(c: *Ctx, base: []const u8, name: []const u8) ![]u8
         \\    [ -z "$p" ] || { umask 077; mkdir -p "$D/accounts/$acct"; printf '%s\n' "$p" > "$F.tmp" && mv "$F.tmp" "$F"; }
         \\    ;;
         \\  erase)
-        \\    while IFS= read -r line; do [ -z "$line" ] && break; done
+        \\    u=""
+        \\    while IFS= read -r line; do
+        \\      [ -z "$line" ] && break
+        \\      case "$line" in username=*) u="${line#username=}" ;; esac
+        \\    done
+        \\    if [ -n "$u" ]; then
+        \\      ok_name "$u" || { echo "@BASE@: invalid git username" >&2; exit 1; }
+        \\      [ -d "$D/accounts/$u" ] || { echo "@BASE@: unknown account $u" >&2; exit 1; }
+        \\      acct="$u"
+        \\    fi
         \\    rm -f "$D/accounts/$acct/token"
-        \\    echo "@BASE@: the token was rejected; run: wg auth register --instance @INSTANCE@ --account $acct" >&2
+        \\    echo "@BASE@: the token for account $acct was rejected; run: wg auth register --instance @INSTANCE@ --account $acct" >&2
         \\    ;;
         \\  *) exit 0 ;;
         \\esac
@@ -723,6 +737,14 @@ fn write_executable(c: *Ctx, path: []const u8, bytes: []const u8) !void {
         defer c.alloc.free(c_path);
         _ = std.c.chmod(c_path.ptr, 0o755);
     }
+}
+
+/// A path embedded in a POSIX shell script as a single-quoted string. Client
+/// paths come from the environment (`XDG_CONFIG_HOME`, `HOME`); a `$()` or a
+/// backtick in there must stay text, not become a command.
+fn sh_single_quote(alloc: std.mem.Allocator, path: []const u8) []u8 {
+    const posix = std.mem.replaceOwned(u8, alloc, path, "\\", "/") catch @panic("oom");
+    return std.mem.replaceOwned(u8, alloc, posix, "'", "'\\''") catch @panic("oom");
 }
 
 // ---- tests ------------------------------------------------------------------------
@@ -813,6 +835,7 @@ test "host_root strips the path but keeps scheme and port" {
     try t.expectEqualStrings("http://127.0.0.1:8081", try host_root(&c, "http://127.0.0.1:8081/"));
     try t.expectEqualStrings("https://h.example", try host_root(&c, "https://h.example/owner/repo.git"));
     try t.expectError(error.BadUrl, host_root(&c, "127.0.0.1:8081"));
+    try t.expectEqualStrings("http://h:1", try host_root(&c, "http://H:1/x"));
 }
 
 test "render round-trips through parse_tables" {

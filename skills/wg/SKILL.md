@@ -147,8 +147,9 @@ git push http://alice@127.0.0.1:8081/agent-alice/<repo>.git
 
 `wg auth register` installs an account-aware credential helper per instance
 (`instances/<name>/credential-helper`, wired into `credential.<url>.helper`):
-the git username selects `accounts/<name>/token` when that account exists,
-`WALGIT_ACCOUNT` overrides it, otherwise the instance default applies. Account
+the git username selects `accounts/<name>/token` when that account exists;
+without a username `WALGIT_ACCOUNT` selects, otherwise the instance default
+applies. Account
 names are validated inside the helper as well (the git username reaches a file
 path; anything outside `[A-Za-z0-9._-]`, or `..`, is refused), and an
 explicitly named account without a token fails closed instead of falling back
