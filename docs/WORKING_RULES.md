@@ -92,6 +92,16 @@
   misjudgement, not a server race; adjudication on issue #4. The loop is now two-phase: all six
   contenders cloned from the same base before any push spawns, with exactly-one-winner asserted, so a
   foreign red is again unambiguous server evidence.)
+  High local load (several agent sessions compiling on one machine; observed
+  2026-12-01, not introduced by any branch under test):
+  `walgit_git::copy_into_place_tests::…` (`crates/walgit-git/src/lib.rs:4568`, the
+  copy concurrency test) fails with "reader took no samples during the copy" about
+  one run in five under load, and `walgit-server --test registration`'s
+  `metrics_are_admin_only` reports "metrics body looks empty" (12/13) in the
+  same window; one further 12/13 in that window was not named. Both passed on
+  every rerun once the machine was quiet (registration: six consecutive full
+  runs). Treat either as a real regression only after one idle-machine rerun —
+  and fix the cause, not the assertion.
 - **The clippy gate is green** (issue #1 debt cleared 2026-09-03): `just clippy`
   (`cargo clippy --workspace --all-targets -- -D warnings`) exits 0. New warnings are a
   regression — fix them in the PR; never by weakening the lint table. The `clippy` CI job
