@@ -26,6 +26,7 @@
 mod bootstrap;
 mod cli_entry;
 use walgit_tray::instances;
+use walgit_tray::skill;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -1060,6 +1061,42 @@ fn note_action(
     }
 }
 
+/// One short state for the whole pack, for the install row.
+fn skill_state_of(results: &[(&str, Result<skill::Outcome, String>)]) -> String {
+    use skill::Outcome;
+    if results.is_empty() {
+        return "未检查".to_string();
+    }
+    let mut installed = false;
+    let mut updated = false;
+    let mut conflict = false;
+    let mut error = false;
+    let mut current = 0usize;
+    for (_, r) in results {
+        match r {
+            Ok(Outcome::Installed) => installed = true,
+            Ok(Outcome::Updated) => updated = true,
+            Ok(Outcome::UpToDate) => current += 1,
+            Ok(Outcome::KeptUserEdit(_)) => conflict = true,
+            Err(_) => error = true,
+        }
+    }
+    if error {
+        "安装失败"
+    } else if conflict {
+        "有用户修改"
+    } else if installed {
+        "已安装"
+    } else if updated {
+        "已更新"
+    } else if current == results.len() {
+        "已是最新"
+    } else {
+        "未检查"
+    }
+    .to_string()
+}
+
 /// The tray-level note row: what is happening / what failed, in one line.
 /// Empty when idle (no row at all — the menu is unchanged).
 fn tray_note(pending: &str, service_note: &str) -> Option<String> {
@@ -1123,7 +1160,11 @@ fn import_gate(stop: Result<(), String>, port_still_open: bool) -> Result<(), St
 /// the same four rows; no instance is privileged. An empty registry offers to
 /// import the legacy single-instance config (`<state dir>/walgit.toml`) once,
 /// or says how to register one.
-fn build_menu(note: Option<&str>) -> MenuBundle {
+fn build_menu(
+    note: Option<&str>,
+    skill_state: &str,
+    skill_auto: bool,
+) -> MenuBundle {
     let menu = Menu::new();
     let mut handles = Vec::new();
     let mut import = None;
@@ -1218,6 +1259,24 @@ fn build_menu(note: Option<&str>) -> MenuBundle {
         }
     }
     let _ = menu.append(&PredefinedMenuItem::separator());
+    let install_skill = MenuItem::with_id(
+        "install-skill",
+        menu_text(&format!("安装/更新技能包 · {skill_state}")),
+        true,
+        None,
+    );
+    let toggle_skill = MenuItem::with_id(
+        "toggle-skill-auto",
+        if skill_auto {
+            "停止自动安装技能包"
+        } else {
+            "恢复自动安装技能包"
+        },
+        true,
+        None,
+    );
+    let _ = menu.append_items(&[&install_skill, &toggle_skill]);
+    let _ = menu.append(&PredefinedMenuItem::separator());
     let upgrade = MenuItem::with_id("upgrade", "版本 … · 检查更新…", true, None);
     let _ = menu.append(&upgrade);
     let _ = menu.append(&PredefinedMenuItem::separator());
@@ -1227,6 +1286,8 @@ fn build_menu(note: Option<&str>) -> MenuBundle {
         menu,
         instances: handles,
         note: note_item,
+        install_skill,
+        toggle_skill,
         import,
         upgrade,
         quit,
@@ -1924,6 +1985,8 @@ enum Msg {
     /// Probe results from the poll/action thread; the UI thread never blocks on
     /// sockets of its own (F10).
     Probes(Vec<instances::Probe>),
+    /// One skill install pass finished.
+    Skills(Vec<(&'static str, Result<skill::Outcome, String>)>),
 }
 
 /// Everything the tray builds from the registry at one moment. Rebuilt from
@@ -1933,6 +1996,8 @@ struct MenuBundle {
     menu: Menu,
     instances: Vec<InstanceHandle>,
     note: Option<MenuItem>,
+    install_skill: MenuItem,
+    toggle_skill: MenuItem,
     import: Option<MenuItem>,
     upgrade: MenuItem,
     quit: MenuItem,
@@ -1950,6 +2015,16 @@ struct App {
     /// when a pending label turns into an error (F1).
     note_item: Option<MenuItem>,
     note_text: String,
+    install_skill: Option<MenuItem>,
+    toggle_skill: Option<MenuItem>,
+    /// Short state of the managed skill pack ("已是最新"/"有用户修改"/…), shown
+    /// on the install row.
+    skill_state: String,
+    /// Whether startup auto-install is enabled (the opt-out flag is absent).
+    skill_auto: bool,
+    /// Whether `service_note` currently carries a skill message (so a clean
+    /// install pass clears only its own note, not an unrelated service one).
+    skill_note_active: bool,
     proxy: Option<Arc<EventLoopProxy<Msg>>>,
     /// Started or not: the task is `Running` / the process is alive. What the
     /// 启动服务 /停止服务 rows do is fixed; this only drives the status line.
@@ -2191,7 +2266,7 @@ impl App {
     /// The menu layout changes (a note appears/disappears): rebuild it and
     /// take the new handles.
     fn swap_menu_with_note(&mut self, note: Option<String>) {
-        let bundle = build_menu(note.as_deref());
+        let bundle = build_menu(note.as_deref(), &self.skill_state, self.skill_auto);
         if let Some(tray) = &self.tray {
             tray.set_menu(Some(Box::new(bundle.menu)));
         }
@@ -2202,6 +2277,8 @@ impl App {
         self.note_item = bundle.note;
         self.note_shown = note.is_some();
         self.note_text = note.unwrap_or_default();
+        self.install_skill = Some(bundle.install_skill);
+        self.toggle_skill = Some(bundle.toggle_skill);
     }
 
     /// The registry changed (an import finished): rebuild every row and swap
@@ -2279,6 +2356,18 @@ impl App {
         if let Some(item) = &self.import {
             item.set_enabled(self.busy == 0);
         }
+        if let Some(item) = &self.install_skill {
+            item.set_text(menu_text(&format!("安装/更新技能包 · {}", self.skill_state)));
+            item.set_enabled(self.busy == 0);
+        }
+        if let Some(item) = &self.toggle_skill {
+            item.set_text(if self.skill_auto {
+                "停止自动安装技能包"
+            } else {
+                "恢复自动安装技能包"
+            });
+            item.set_enabled(self.busy == 0);
+        }
         // 升级中禁用退出:此刻 exit 会把升级线程杀在 停→换→起 之间,
         // 服务留下停机且再无托盘可救。
         if let Some(q) = &self.quit {
@@ -2302,6 +2391,20 @@ impl ApplicationHandler<Msg> for App {
         match msg {
             Msg::Tick => {}
             Msg::Probes(p) => self.probes = p,
+            Msg::Skills(results) => {
+                self.skill_state = skill_state_of(&results);
+                let conflict = results
+                    .iter()
+                    .any(|(_, r)| r.as_ref().is_ok_and(skill::Outcome::is_conflict));
+                if conflict {
+                    self.service_note = format!("技能包冲突: {}", skill::summary(&results));
+                    self.skill_note_active = true;
+                } else if self.skill_note_active {
+                    self.service_note.clear();
+                    self.skill_note_active = false;
+                }
+                log_line(&format!("skills: {}", skill::summary(&results)));
+            }
             Msg::RegistryChanged => self.reload_registry(),
             Msg::Note(n) => self.note = n,
             Msg::ServiceNote(n) => self.service_note = n,
@@ -2475,6 +2578,47 @@ impl ApplicationHandler<Msg> for App {
                     }
                     _ => {}
                 },
+                "install-skill" => {
+                    if self.busy == 0 {
+                        self.busy = 1;
+                        self.pending = "安装技能包".to_string();
+                        self.apply_note();
+                        self.rebuild_menu();
+                        let proxy = proxy.clone();
+                        std::thread::spawn(move || {
+                            let results = match skill::claude_skills_dir() {
+                                Some(dir) => skill::install_all(&dir, &app_version()),
+                                None => vec![(
+                                    "skills",
+                                    Err("找不到用户目录".to_string()),
+                                )],
+                            };
+                            let _ = proxy.send_event(Msg::Skills(results));
+                            let _ = proxy.send_event(Msg::Busy(0));
+                        });
+                    }
+                }
+                "toggle-skill-auto" => {
+                    let flag = state_dir().join("skill-autoupdate-off");
+                    if flag.is_file() {
+                        match std::fs::remove_file(&flag) {
+                            Ok(()) => {
+                                self.skill_auto = true;
+                                self.service_note = "已恢复自动安装技能包".to_string();
+                            }
+                            Err(e) => self.service_note = format!("恢复自动安装失败: {e}"),
+                        }
+                    } else {
+                        match std::fs::write(&flag, "") {
+                            Ok(()) => {
+                                self.skill_auto = false;
+                                self.service_note = "已停止自动安装技能包".to_string();
+                            }
+                            Err(e) => self.service_note = format!("停止自动安装失败: {e}"),
+                        }
+                    }
+                    self.rebuild_menu();
+                }
                 "quit" => std::process::exit(0), // 仅退托盘;服务是独立进程
                 _ => {}
             }
@@ -2715,9 +2859,33 @@ fn main() {
 
     let icon = tray_icon::Icon::from_rgba(icon_rgba(32, state_color(false, 0)), 32, 32)
         .expect("icon rgba");
+    // Managed skills: installed at startup unless the user opted out; a
+    // conflict (user-edited file) is reported in the menu, never overwritten.
+    let skill_flag = state_dir().join("skill-autoupdate-off");
+    let skill_auto = skill::auto_install_enabled(&skill_flag);
+    let mut skill_state = "未检查".to_string();
+    let mut skill_note = String::new();
+    if skill_auto {
+        if let Some(dir) = skill::claude_skills_dir() {
+            let results = skill::install_all(&dir, &app_version());
+            log_line(&format!("skills: {}", skill::summary(&results)));
+            skill_state = skill_state_of(&results);
+            if results
+                .iter()
+                .any(|(_, r)| r.as_ref().is_ok_and(skill::Outcome::is_conflict))
+            {
+                skill_note = format!("技能包: {}", skill::summary(&results));
+            }
+        } else {
+            log_line("skills: no home directory; skipping the managed skills");
+        }
+    } else {
+        skill_state = "自动安装已停止".to_string();
+    }
+
     // The menu is built from the registry: every instance is an equal
     // submenu; an empty registry offers the legacy-config import.
-    let bundle = build_menu(None);
+    let bundle = build_menu(None, &skill_state, skill_auto);
     let menu = bundle.menu;
     let tray = TrayIconBuilder::new()
         .with_icon(icon)
@@ -2745,10 +2913,15 @@ fn main() {
         quit: Some(bundle.quit),
         import: bundle.import,
         note_item: bundle.note,
-        note_text: String::new(),
+        note_text: skill_note.clone(),
+        install_skill: Some(bundle.install_skill),
+        toggle_skill: Some(bundle.toggle_skill),
+        skill_state,
+        skill_auto,
+        skill_note_active: !skill_note.is_empty(),
         proxy: Some(proxy.clone()),
         running: false,
-        service_note: String::new(),
+        service_note: skill_note,
         pending: String::new(),
         busy: 0,
         state: ST_IDLE,
@@ -2839,6 +3012,38 @@ mod tests {
         assert!(import_gate(Err("no pidfile".into()), false).is_err());
         assert!(import_gate(Ok(()), true).is_err());
         assert!(import_gate(Ok(()), false).is_ok());
+    }
+
+    #[test]
+    fn skill_state_is_one_short_word_for_the_menu() {
+        use skill::Outcome;
+        assert_eq!(skill_state_of(&[]), "未检查");
+        assert_eq!(
+            skill_state_of(&[
+                ("a", Ok(Outcome::UpToDate)),
+                ("b", Ok(Outcome::UpToDate))
+            ]),
+            "已是最新"
+        );
+        assert_eq!(
+            skill_state_of(&[("a", Ok(Outcome::Installed)), ("b", Ok(Outcome::UpToDate))]),
+            "已安装"
+        );
+        assert_eq!(
+            skill_state_of(&[("a", Ok(Outcome::Updated)), ("b", Ok(Outcome::UpToDate))]),
+            "已更新"
+        );
+        assert_eq!(
+            skill_state_of(&[
+                ("a", Ok(Outcome::KeptUserEdit("x".into()))),
+                ("b", Ok(Outcome::UpToDate))
+            ]),
+            "有用户修改"
+        );
+        assert_eq!(
+            skill_state_of(&[("a", Err("boom".into()))]),
+            "安装失败"
+        );
     }
 
     #[test]
