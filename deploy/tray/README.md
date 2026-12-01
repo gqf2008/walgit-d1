@@ -77,7 +77,29 @@
 - 托盘调用 `walgit instance list --format json` 只读 stdout,CLI 的 stderr 警告不会
   再把解析打坏(否则托盘会显示零实例)。
 
+## 托管技能包（Claude Code）
+
+托盘启动时（除非停用）把两个全局技能装到 Claude Code 的技能目录
+（`CLAUDE_CONFIG_DIR/skills`，未设置时为 `~/.claude/skills`，Windows 为
+`%USERPROFILE%\.claude\skills`）：
+
+- `walgit-instances` —— 本机实例配置：注册表格式、`walgit instance` /
+  `walgit service --instance`、`[store]`（S3/R2 endpoint、bucket、凭据位置）、
+  自助注册与常见故障（端口漂移、pidfile、坏注册表、healthz）；
+- `wg` —— 协作命令（collab/principal/ci/mcp/auth）。内容**内嵌**托盘构建里的
+  `skills/wg/SKILL.md`，不另存副本，运行时不依赖仓库检出。
+
+每个 `SKILL.md` 末尾带标记 `<!-- walgit-tray-skill: sha256=…; app=… -->`。
+安装规则：缺失则写；内容相同不动；旧版本且正文与标记一致才更新；用户改过、
+没有标记或是符号链接时**一律不覆盖**，菜单行显示「有用户修改」。托盘只写这两个
+技能目录，不改其他技能、不写任何 settings；技能内容里不含任何凭据。
+
+菜单：`安装/更新技能包 · <状态>` 手动执行一次；`停止自动安装技能包` /
+`恢复自动安装技能包` 切换启动时自动安装（标记文件
+`<状态目录>/skill-autoupdate-off`）。
+
 ## 升级语义
+
 
 自动的只有「检测」:启动 30 秒后、此后每 30 分钟检查一次。macOS App Bundle
 与 Windows 安装目录用已安装 app 版本比对 GitHub latest release(机器上不需要

@@ -6,5 +6,6 @@
 //! while the two binaries retain separate process lifetimes.
 
 pub mod instances;
+pub mod skill;
 pub mod release;
 pub mod upgrade_helper;
