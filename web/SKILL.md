@@ -311,6 +311,17 @@ go through the release pipeline (a pushed `v*` tag fires release.yml); the
 tray detects and installs them. Details: the ops skill (§ Install above) and
 `deploy/tray/README.md`.
 
+**Several hosts on one machine.** `walgit instance add|list|show|remove` keeps
+`~/.walgit/instances.toml` (name, `walgit.toml` path, state dir, declared port,
+bucket label); `walgit service --instance <name> start|stop|status|restart`
+controls exactly that instance, with its own pidfile and `server.log` under the
+instance's state dir. A registry entry only points at a config — it never holds
+or rewrites its content. Without an entry the single `--config` shape above is
+unchanged. `walgit instance list --format json` is the tray's input (the CLI is
+the registry's only parser). Per-instance service control is macOS/Linux only:
+on Windows the Task Scheduler carries one `walgit` task (D48), so
+`--instance` is refused there rather than controlling the same task twice.
+
 **One `walgit` on `PATH`, and it is a symlink.** The installed program is owned
 by the app bundle (macOS), `/usr/bin` (the `.deb`) or `%USERPROFILE%\walgit`
 (Windows), and every tray start makes sure a new shell resolves `walgit`: on Unix

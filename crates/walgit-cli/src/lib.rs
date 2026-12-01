@@ -21,6 +21,7 @@ mod import_direct;
 mod mirror;
 pub mod repo;
 mod serve;
+mod instance_cmd;
 mod service_cmd;
 mod token_cmd;
 #[cfg(test)]
@@ -111,8 +112,18 @@ enum Command {
     /// `restart`. The tray uses this too — there is no separate shell
     /// supervisor.
     Service {
+        /// Operate on a registered instance (`~/.walgit/instances.toml`):
+        /// its config, pidfile and log. Without it the global `--config`
+        /// and `~/.walgit` are used (the single-instance shape).
+        #[arg(long, global = true)]
+        instance: Option<String>,
         #[command(subcommand)]
         action: service_cmd::ServiceAction,
+    },
+    /// Manage the multi-instance registry the tray and `walgit service` read.
+    Instance {
+        #[command(subcommand)]
+        action: instance_cmd::InstanceAction,
     },
     /// Generate a deterministic synthetic repository via `git fast-import`.
     Synth {
@@ -835,6 +846,14 @@ fn edits_the_config_in_place(command: &Command) -> bool {
 fn is_host_read(command: &Command) -> bool {
     matches!(
         command,
+        // The registry commands read `instances.toml`, never a walgit.toml;
+        // `service --instance` loads the instance's own config in its body.
+        Command::Instance { .. }
+            | Command::Service {
+                instance: Some(_),
+                ..
+            }
+            |
         Command::Repo {
                 action: RepoAction::Refs { .. }
                     | RepoAction::Ref { .. }
@@ -869,7 +888,10 @@ async fn dispatch(command: Command, cfg: Config, config_path: std::path::PathBuf
             seed,
         } => synth::run(&out, size, commits, files, seed),
         Command::Serve => serve::run(&cfg, &config_path).await,
-        Command::Service { action } => service_cmd::run(&action, &config_path).await,
+        Command::Service { action, instance } => {
+            service_cmd::run(&action, &config_path, instance.as_deref()).await
+        }
+        Command::Instance { action } => instance_cmd::run(&action),
         Command::Compact {
             repo,
             all,

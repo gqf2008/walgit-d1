@@ -46,6 +46,22 @@ walgit service stop      # 停止
 ```
 服务默认监听 `http://127.0.0.1:8081`，Web UI 在 `http://127.0.0.1:8081/`。
 
+### 2.1.1 多实例（一台机器托管多个服务）
+```bash
+# 每个实例有自己的一份 walgit.toml（各自的 store/bucket、端口与凭据）
+walgit instance add team-a --config ~/.walgit/team-a/walgit.toml --port 8081 --bucket teams-a
+walgit instance add team-b --config ~/.walgit/team-b/walgit.toml --port 8082 --bucket teams-b
+walgit instance list          # 名称、监听地址、bucket 标签、状态目录、config 路径
+walgit service --instance team-a start   # 只动 team-a 的 pidfile 与 server.log
+walgit service --instance team-a status
+walgit service --instance team-b stop
+```
+注册表在 `~/.walgit/instances.toml`；它只记录 config 路径、状态目录、端口与一个
+bucket 标签，**不保存也不改写 config 内容**。每个实例的 pidfile/日志在
+`~/.walgit/instances/<name>/`（可用 `--state-dir` 覆盖）；一个实例停掉不影响另一个。
+托盘会据此为每个实例列出状态与启停项。Windows 上任务计划程序只承载一个任务，
+`service --instance` 会被拒绝（见 `deploy/tray/README.md`）。
+
 ### 2.2 克隆一个仓库
 ```bash
 git clone http://127.0.0.1:8081/<owner>/<repo>.git

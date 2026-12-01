@@ -41,11 +41,10 @@ pub enum ServiceAction {
 /// with `>` instead, which zeroed a *running* server's log.
 const LOG_ROTATE_BYTES: u64 = 32 * 1024 * 1024;
 
-pub async fn run(action: &ServiceAction, config: &Path) -> Result<()> {
-    let config = config.to_path_buf();
+pub async fn run(action: &ServiceAction, config: &Path, instance: Option<&str>) -> Result<()> {
+    let (config, home) = resolve_target(config, instance)?;
     let cfg = Config::load(&config)
         .with_context(|| format!("loading {}", config.display()))?;
-    let home = walgit_config::deploy_home();
     std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
     let log = home.join("server.log");
     let listen = cfg.server.listen.to_string();
@@ -58,6 +57,55 @@ pub async fn run(action: &ServiceAction, config: &Path) -> Result<()> {
             stop(&listen, &home).await?;
             start(&config, &listen, &home, &log).await
         }
+    }
+}
+
+/// Resolve which config and state directory this invocation controls.
+///
+/// Without `--instance` it is the classic single-instance shape: the global
+/// `--config` and `<deploy home>`. With one, the registry names both, so two
+/// instances never share a pidfile, a log or a port. Windows has no pidfiles
+/// (Task Scheduler owns the process, D48) and its task name is single, so
+/// per-instance control is refused there with a clear message rather than
+/// silently controlling the same task twice.
+fn resolve_target(
+    config: &Path,
+    instance: Option<&str>,
+) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+    resolve_target_at(config, instance, None)
+}
+
+/// `registry_override` exists for tests (the real callsite uses the deploy
+/// home); the resolution rules are otherwise identical.
+fn resolve_target_at(
+    config: &Path,
+    instance: Option<&str>,
+    registry_override: Option<&Path>,
+) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+    let Some(name) = instance else {
+        return Ok((config.to_path_buf(), walgit_config::deploy_home()));
+    };
+    #[cfg(windows)]
+    {
+        let _ = name;
+        bail!(
+            "--instance is not implemented on Windows: the Task Scheduler carries one \"walgit\" task; \
+             run each instance through its own scheduled task instead"
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        use walgit_config::instances::InstanceRegistry;
+        let path = registry_override
+            .map_or_else(walgit_config::instances::registry_path, Path::to_path_buf);
+        let reg = InstanceRegistry::load(&path)?;
+        let spec = reg
+            .find(name)
+            .with_context(|| format!("no instance {name:?} in {}", path.display()))?;
+        // Cross-check the declared port against the config before touching
+        // anything: a drifted entry must fail loudly, not probe the wrong host.
+        spec.listen()?;
+        Ok((spec.config.clone(), spec.state_dir()))
     }
 }
 
@@ -1704,5 +1752,64 @@ mod tests {
         assert_eq!(sid, pid, "child must lead its own session");
         let _ = child.kill();
         let _ = child.wait();
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod instance_target_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::resolve_target_at;
+    use std::path::Path;
+
+    fn write_config(dir: &Path, port: u16) -> std::path::PathBuf {
+        let path = dir.join("walgit.toml");
+        let text = format!(
+            "[store]\nbackend = \"memory\"\nmemory_backend_intentional = true\nbucket = \"test\"\n\
+             [server]\nlisten = \"127.0.0.1:{port}\"\n[cache]\ndir = \"{}\"\n",
+            dir.join("cache").display()
+        );
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn write_registry(dir: &Path, config: &Path, state: &Path, port: u16) -> std::path::PathBuf {
+        let path = dir.join("instances.toml");
+        let text = format!(
+            "[[instance]]\nname = \"a\"\nconfig = \"{}\"\nstate_dir = \"{}\"\nport = {port}\n",
+            config.display(),
+            state.display()
+        );
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// One test for the whole environment: `WALGIT_INSTANCES_FILE` is
+    /// process-global, so the cases run in a fixed order.
+    #[test]
+    fn target_resolution_is_registry_driven_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let fallback = dir.path().join("global.toml");
+        // No --instance: the legacy shape is untouched.
+        let (cfg, home) = resolve_target_at(&fallback, None, None).unwrap();
+        assert_eq!(cfg, fallback);
+        assert_eq!(home, walgit_config::deploy_home());
+
+        let config = write_config(dir.path(), 19080);
+        let state = dir.path().join("state");
+        let registry = write_registry(dir.path(), &config, &state, 19080);
+        let (cfg, home) = resolve_target_at(&fallback, Some("a"), Some(&registry)).unwrap();
+        assert_eq!(cfg, config);
+        assert_eq!(home, state);
+
+        let err = resolve_target_at(&fallback, Some("missing"), Some(&registry)).unwrap_err();
+        assert!(format!("{err:#}").contains("missing"), "{err:#}");
+
+        // A declared port that drifted from the config must fail, not probe a
+        // stale address.
+        let drifted = write_registry(dir.path(), &config, &state, 19081);
+        std::fs::write(&registry, std::fs::read_to_string(&drifted).unwrap()).unwrap();
+        let err = resolve_target_at(&fallback, Some("a"), Some(&registry)).unwrap_err();
+        assert!(format!("{err:#}").contains("declares port 19081"), "{err:#}");
     }
 }
