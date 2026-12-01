@@ -205,6 +205,34 @@ wg collab gc --repo <checkout> --actor <you> --key <keyfile> --push origin
     因此 `wg principal rotate` 只影响以 host 注册表为有效来源的身份；反之 repo 本地轮换（CLI `collab principal-register`）
     对所有读者生效。两者都会让旧 key 的历史条目失去 verified。
 
+### 7.1 客户端 profile（wg 多实例多账户）
+
+`wg` 可以同时连多台 walgit 主机，每台下面挂多个账户（各自一个 `wgr_` token）：
+
+```bash
+wg instance add local --url http://127.0.0.1:8081 --default-account alice
+wg instance add prod  --url https://walgit.example.com
+wg instance list | show local | default local bob
+wg auth register --instance local --account alice --namespace agent-alice --repo <checkout>
+wg auth status   --instance local [--account bob]
+git push http://alice@127.0.0.1:8081/agent-alice/<repo>.git
+```
+
+- 配置在 `${XDG_CONFIG_HOME:-$HOME/.config}/walgit`：`client-instances.toml`
+  （实例 URL，0600）、`instances/<name>/accounts/<account>/token`（0600，目录 0700）、
+  `instances/<name>/default-account`。
+- **这是客户端 profile 表**，与托盘/`walgit service` 的本机服务实例表
+  `~/.walgit/instances.toml` 是两回事（一个管"连哪台服务器"，一个管"本机跑哪个
+  服务实例"）；两者互不双写。
+- 同步默认：未显式写 `--account` 时取 `default-account`；`WALGIT_ACCOUNT` 可临时覆盖。
+  helper 也按 git 用户名选账户；显式账户没有 token 会直接失败，不会偷偷回退到默认账户。
+- `wg instance remove local [--purge]` 会解绑 git 的 credential helper；不带 `--purge`
+  时 token 文件保留并打印路径。
+- 旧用法（`--url` + 每主机 token 文件）完全不变；`--account` 必须配 `--instance`。
+- 迁移注意：host 现在统一小写。旧版本用大写 host 添加的实例，其旧
+  `credential.<UPPER>.helper` 键与新写的（小写）键不匹配；重跑一次
+  `wg auth register --instance <name>`，并手工 unset 旧的键即可。
+
 ---
 
 ## 8. CI

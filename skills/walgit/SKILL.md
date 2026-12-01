@@ -236,6 +236,10 @@ wg principal register|rotate --url <host> --principal <p> --key <file>
 wg principal list            --url <host>                     # self-only
 wg principal revoke          --url <host> --principal <p>     # self-only
 wg auth register             --url <host> --invite-code <code> [--repo <checkout>]  # self-service token
+wg instance add <name> --url <host> [--default-account <a>]                     # named hosts
+wg instance remove <name> [--purge]                                             # unbind git / delete tokens
+wg instance quarantine                                                          # move a broken registry aside
+wg auth register             --instance <name> --account <a> --repo <checkout>     # per-account token
 walgit registration list|revoke|cleanup --url <host>        # admin-only; WALGIT_TOKEN in env
 walgit repo delete <owner>/<repo> --url <host> --yes        # admin, irreversible
 ```

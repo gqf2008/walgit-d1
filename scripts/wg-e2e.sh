@@ -46,6 +46,13 @@ have_rust=""; [ -n "$rust_bin" ] && [ -x "$rust_bin" ] && have_rust=1
 # `walgit-server` binary.
 reg_server="${WALGIT_SERVER_BIN:-$rust_bin}"
 have_server=""; [ -n "$reg_server" ] && [ -x "$reg_server" ] && have_server=1
+if [ -n "$have_server" ]; then
+    # QA: name the exact build the server segments run against. The fallback is
+    # a checkout's target/ binary and can be older than this tree; set
+    # WALGIT_SERVER_BIN explicitly when gating a branch.
+    server_version="$("$reg_server" --version 2>/dev/null | head -1 || true)"
+    echo "wg-e2e: server binary ${reg_server} (${server_version:-version unknown})"
+fi
 
 tmp="$(mktemp -d)"
 server_pid=""
@@ -268,6 +275,188 @@ EOF
     )
 else
     echo "wg-e2e: no walgit server binary; skipping the self-service-registration segment"
+fi
+
+step "named instances and accounts: two instances x two accounts, isolation"
+if [ -n "$have_server" ]; then
+    (
+    inst_pid_a=""; inst_pid_b=""
+    trap '[ -n "${inst_pid_a:-}" ] && kill "$inst_pid_a" 2>/dev/null || true; [ -n "${inst_pid_b:-}" ] && kill "$inst_pid_b" 2>/dev/null || true' EXIT
+    inst_home="$tmp/inst-home"
+    mkdir -p "$inst_home/.config" "$tmp/inst-cache-a" "$tmp/inst-cache-b" "$tmp/inst-src"
+    inst_port_a="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+    inst_port_b="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+    for side in a b; do
+        if [ "$side" = a ]; then port="$inst_port_a"; cache="$tmp/inst-cache-a"; else port="$inst_port_b"; cache="$tmp/inst-cache-b"; fi
+        cat > "$tmp/inst-walgit-$side.toml" <<EOF
+[store]
+backend = "memory"
+memory_backend_intentional = true
+bucket = "test"
+
+[server]
+listen = "127.0.0.1:$port"
+public_url = "http://127.0.0.1:$port"
+auto_create_on_push = true
+
+[server.auth]
+mode = "token"
+anonymous_read = true
+
+[[server.auth.tokens]]
+principal = "admin"
+token = "admin-e2e-secret"
+write = true
+admin = true
+
+[server.auth.registration]
+enabled = true
+namespace_prefix = "agent-"
+max_per_ip_per_hour = 50
+cache_ttl = "30s"
+
+[cache]
+dir = "$cache"
+EOF
+        "$reg_server" --config "$tmp/inst-walgit-$side.toml" serve >"$tmp/inst-server-$side.log" 2>&1 &
+        if [ "$side" = a ]; then inst_pid_a=$!; else inst_pid_b=$!; fi
+        for _ in $(seq 1 100); do
+            curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 && break
+            sleep 0.2
+        done
+        curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 \
+            || fail "instance $side server did not come up (see $tmp/inst-server-$side.log)"
+    done
+    inst_base_a="http://127.0.0.1:$inst_port_a"
+    inst_base_b="http://127.0.0.1:$inst_port_b"
+    export HOME="$inst_home"
+    export XDG_CONFIG_HOME="$inst_home/.config"
+    export GIT_CONFIG_GLOBAL="$inst_home/.gitconfig"
+    export GIT_CONFIG_SYSTEM=/dev/null
+    export GIT_TERMINAL_PROMPT=0
+    unset WALGIT_INSTANCE WALGIT_ACCOUNT WALGIT_TOKEN 2>/dev/null || true
+
+    "$W" instance add a --url "$inst_base_a" --default-account alice || fail "instance add a"
+    "$W" instance add b --url "$inst_base_b" --default-account bob || fail "instance add b"
+    if "$W" instance add dup --url "$inst_base_a" >/dev/null 2>&1; then
+        fail "two instances were allowed to share one URL"
+    fi
+    inst_list="$("$W" instance list)"
+    printf '%s' "$inst_list" | grep -q $'^a\t' || fail "instance list misses a: $inst_list"
+    printf '%s' "$inst_list" | grep -q $'^b\t' || fail "instance list misses b: $inst_list"
+
+    ( cd "$tmp/inst-src" && git init -q -b main && git -c user.email=e2e@walgit -c user.name=e2e commit -q --allow-empty -m init ) \
+        || fail "instances: creating the source repo"
+
+    "$W" auth register --instance a --account alice --namespace agent-a-alice --repo "$tmp/inst-src" || fail "register a/alice"
+    "$W" auth register --instance a --account bob   --namespace agent-a-bob   --repo "$tmp/inst-src" || fail "register a/bob"
+    "$W" auth register --instance b --account alice --namespace agent-b-alice --repo "$tmp/inst-src" || fail "register b/alice"
+    "$W" auth register --instance b --account bob   --namespace agent-b-bob   --repo "$tmp/inst-src" || fail "register b/bob"
+
+    inst_root="$inst_home/.config/walgit"
+    for spec in a/alice a/bob b/alice b/bob; do
+        side="${spec%%/*}"; acct="${spec##*/}"
+        [ -s "$inst_root/instances/$side/accounts/$acct/token" ] || fail "missing token for $spec"
+        mode="$(python3 -c "import os,sys;print(oct(os.stat(sys.argv[1]).st_mode & 0o777))" "$inst_root/instances/$side/accounts/$acct/token")"
+        [ "$mode" = "0o600" ] || fail "token for $spec is $mode, not 0600"
+    done
+    [ -x "$inst_root/instances/a/credential-helper" ] || fail "instance a has no credential helper"
+    helper_cfg="$(git config --get "credential.$inst_base_a.helper" || true)"
+    [ "$helper_cfg" = "$inst_root/instances/a/credential-helper" ] \
+        || fail "git does not point at instance a's helper: $helper_cfg"
+
+    # Account selection: the git username picks the account (alice vs bob on
+    # the same instance); no credential is passed on the command line.
+    ( cd "$tmp/inst-src" && git push -q "http://alice@127.0.0.1:$inst_port_a/agent-a-alice/hello.git" HEAD:main ) \
+        || fail "push as a/alice via the account helper"
+    ( cd "$tmp/inst-src" && git push -q "http://bob@127.0.0.1:$inst_port_a/agent-a-bob/hello.git" HEAD:main ) \
+        || fail "push as a/bob via the account helper"
+    ( cd "$tmp/inst-src" && git push -q "http://bob@127.0.0.1:$inst_port_b/agent-b-bob/hello.git" HEAD:main ) \
+        || fail "push as b/bob via the account helper"
+    inst_status="$("$W" auth status --instance a --account alice)"
+    printf '%s' "$inst_status" | grep -q '"namespace": *"agent-a-alice"' \
+        || fail "wg auth status picked the wrong account: $inst_status"
+    inst_again="$( "$W" auth register --instance a --account alice --namespace agent-a-alice 2>&1 )"
+    printf '%s' "$inst_again" | grep -q "already registered" || fail "instance register is not idempotent: $inst_again"
+
+    # WALGIT_ACCOUNT overrides the username-less default without touching git.
+    export WALGIT_ACCOUNT=bob
+    inst_default_status="$("$W" auth status --instance a)"
+    printf '%s' "$inst_default_status" | grep -q '"namespace": *"agent-a-bob"' \
+        || fail "WALGIT_ACCOUNT did not select bob: $inst_default_status"
+    unset WALGIT_ACCOUNT
+    inst_default_status="$("$W" auth status --instance a)"
+    printf '%s' "$inst_default_status" | grep -q '"namespace": *"agent-a-alice"' \
+        || fail "instance a's default account is not alice: $inst_default_status"
+
+    # Instance isolation: a token issued by a is unknown to b (separate
+    # registries and buckets), so b's API rejects it with 401.
+    inst_a_token="$(cat "$inst_root/instances/a/accounts/alice/token")"
+    inst_b_code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $inst_a_token" "$inst_base_b/api/v1/me")"
+    [ "$inst_b_code" = "401" ] || fail "instance b answered $inst_b_code for instance a's token (expected 401)"
+
+    # Registry hygiene: no dot-names (they would nest the TOML), one truth for
+    # the default account (the file, not the registry), 0700 directories.
+    if "$W" instance add a.b --url "http://127.0.0.1:1" >/dev/null 2>&1; then
+        fail "a dotted instance name was accepted (it would nest the registry)"
+    fi
+    "$W" instance add valid-name --url "http://127.0.0.1:1" >/dev/null || fail "instance add valid-name"
+    "$W" instance remove valid-name >/dev/null || fail "instance remove valid-name"
+
+    if grep -q "default_account" "$inst_root/client-instances.toml"; then
+        fail "the registry duplicates the default account (the file is the one truth)"
+    fi
+    dir_mode="$(python3 -c "import os,sys;print(oct(os.stat(sys.argv[1]).st_mode & 0o777))" "$inst_root/instances")"
+    [ "$dir_mode" = "0o700" ] || fail "instances/ is $dir_mode, not 0700"
+    acct_mode="$(python3 -c "import os,sys;print(oct(os.stat(sys.argv[1]).st_mode & 0o777))" "$inst_root/instances/a/accounts")"
+    [ "$acct_mode" = "0o700" ] || fail "instances/a/accounts/ is $acct_mode, not 0700"
+
+    # The helper must refuse a traversal username outright (git percent-decodes
+    # the userinfo, so this is reachable from a URL).
+
+    if trav_out="$(printf 'username=../../b/accounts/bob\n\n' | "$inst_root/instances/a/credential-helper" get 2>&1)"; then
+        fail "the helper answered a traversal username: $trav_out"
+    fi
+    if printf '%s' "$trav_out" | grep -q "$(cat "$inst_root/instances/b/accounts/bob/token")"; then
+        fail "the helper leaked another account's token"
+    fi
+    if printf 'username=nosuchaccount\n\n' | "$inst_root/instances/a/credential-helper" get >/dev/null 2>&1; then
+        fail "the helper fell back to the default account for an explicit unknown one"
+    fi
+
+    # store/erase are symmetric with get: the username selects the account,
+    # traversal is refused, and an explicit unknown account does not fall back.
+    if printf 'username=../../b/accounts/bob\npassword=x\n\n' | "$inst_root/instances/a/credential-helper" store >/dev/null 2>&1; then
+        fail "the helper stored through a traversal username"
+    fi
+    if printf 'username=../../b/accounts/bob\n\n' | "$inst_root/instances/a/credential-helper" erase >/dev/null 2>&1; then
+        fail "the helper erased through a traversal username"
+    fi
+    [ -s "$inst_root/instances/b/accounts/bob/token" ] || fail "a traversal erase removed another instance's token"
+    if printf 'username=bob\n\n' | "$inst_root/instances/a/credential-helper" erase >/dev/null 2>&1; then :; else
+        fail "erase for an explicit account failed"
+    fi
+    if [ -s "$inst_root/instances/a/accounts/bob/token" ]; then
+        fail "erase with username=bob left bob's token"
+    fi
+    [ -s "$inst_root/instances/a/accounts/alice/token" ] || fail "erase removed the default account's token"
+
+    # remove unbinds git and (with --purge) deletes the credentials.
+    ( cd "$tmp/inst-src" && "$W" instance remove b --purge >/dev/null ) || fail "instance remove b"
+    if git config --global --get "credential.$inst_base_b.helper" >/dev/null 2>&1; then
+        fail "git still points at the removed instance's helper"
+    fi
+    if [ -d "$inst_root/instances/b" ]; then
+        fail "instance remove --purge left the account directory"
+    fi
+
+    "$W" instance show a | grep -q "default_account: alice" || fail "instance show a"
+    kill "$inst_pid_a" "$inst_pid_b" 2>/dev/null || true
+    inst_pid_a=""; inst_pid_b=""
+    echo "== named instances OK (a/alice, a/bob, b/alice, b/bob; helper account selection + traversal refusal; cross-instance token rejected; remove unbinds git)"
+    )
+else
+    echo "wg-e2e: no walgit server binary; skipping the named-instances segment"
 fi
 
 step "MCP: fresh reads fail closed, subscriptions wake on a claim TTL lapse, cap, unsubscribe, EOF"
