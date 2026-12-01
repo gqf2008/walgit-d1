@@ -452,6 +452,12 @@ fn pid_is_walgit(pid: u32) -> bool {
 /// The process image we are willing to signal: `walgit` or `walgit-server`
 /// (argv[0] basename). A command line that merely mentions "walgit"
 /// somewhere — an editor, a `tail` — is not a server.
+///
+/// `ps -o command=` prints the full command line, so argv[0] is its first
+/// whitespace-delimited token. A path containing spaces would misparse, but
+/// the server is launched by absolute path and this is a safety guard, not a
+/// command-line parser.
+#[cfg(not(windows))]
 fn argv0_is_walgit(cmdline: &str) -> bool {
     let first = cmdline.split_whitespace().next().unwrap_or("");
     let base = Path::new(first)
@@ -468,10 +474,13 @@ fn argv0_is_walgit(cmdline: &str) -> bool {
 /// explicit fallback, not an accident.
 #[cfg(not(windows))]
 fn credentials_home<'a>(home: &'a Path, deploy: &'a Path) -> &'a Path {
-    if home.join(".r2-credentials").is_file() {
-        home
-    } else {
+    // "Present and non-empty": an empty or comments-only file is not a
+    // credential source, so the deploy-home file still applies — matching the
+    // contract documented in `start`.
+    if credential_env(home).is_empty() {
         deploy
+    } else {
+        home
     }
 }
 
@@ -1834,6 +1843,9 @@ mod service_identity_tests {
         assert!(argv0_is_walgit("walgit-server"));
         assert!(!argv0_is_walgit("vim /tmp/walgit.pid"));
         assert!(!argv0_is_walgit("tail -f /var/log/walgit.log"));
+        assert!(!argv0_is_walgit("sleep 60"));
+        assert!(!argv0_is_walgit("/opt/mywalgit"));
+        assert!(!argv0_is_walgit("/tmp/walgit-log-rotator"));
         assert!(!argv0_is_walgit(""));
     }
 
@@ -1844,6 +1856,12 @@ mod service_identity_tests {
         let deploy = dir.path().join("deploy");
         std::fs::create_dir_all(&local).unwrap();
         std::fs::create_dir_all(&deploy).unwrap();
+        assert_eq!(credentials_home(&local, &deploy), deploy.as_path());
+        // An empty file is not a credential source: the fallback still applies.
+        std::fs::write(local.join(".r2-credentials"), "").unwrap();
+        assert_eq!(credentials_home(&local, &deploy), deploy.as_path());
+        // Comments-only is empty too.
+        std::fs::write(local.join(".r2-credentials"), "# nothing here\n").unwrap();
         assert_eq!(credentials_home(&local, &deploy), deploy.as_path());
         std::fs::write(local.join(".r2-credentials"), "AWS_ACCESS_KEY_ID=x\n").unwrap();
         assert_eq!(credentials_home(&local, &deploy), local.as_path());
