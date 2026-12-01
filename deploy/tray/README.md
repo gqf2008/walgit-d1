@@ -42,13 +42,29 @@
 > 运行时的 activation policy 也设成 `Accessory`,所以裸 `cargo run`(没有
 > Info.plist)同样不弹 Dock 图标。
 
-### 多实例的限制
+### 多实例的语义与限制
 
+- **注册表边界**:`~/.walgit/instances.toml` 管本机**服务实例**(host instance);
+  `wg` 的 `client-instances.toml` 管**远端 profile**(client instance,连哪台服务器/
+  用哪个账户)。两者是不同信任边界,保持分离、不双写;将来只做单向导入。
+- **名字与路径**:实例名 1..=64 个 `[A-Za-z0-9._-]`、首字符字母数字、不能 `.`/`..`;
+  config/state_dir 入库前展开 `~` 并转绝对路径。名字会变成路径,穿越名会被拒绝。
+- **冲突**:两个实例不得共用 config、监听地址或 `[cache]` 目录;`instance add` 时
+  加载两份配置文档核对,`WALGIT__*`/`PORT` 环境覆盖不参与判断。
+- **动作与守卫**:菜单里的启动/停止与全局动词共用同一个 busy 守卫;任何动作在途时
+  全部实例行禁用;状态行每次重建时重新探测(监听 + `/healthz`),不会停在旧状态。
+- **env 与凭据**:`service --instance start` 剔除继承的 `PORT`/`WALGIT__*`,只按实例
+  config 文档运行;对象存储凭据优先 `<state_dir>/.r2-credentials`,否则回退部署目录
+  同名文件。`stop` 发信号前用 `ps` 校验 pid 确实是 walgit 进程,pidfile 不再等于
+  杀任意同用户进程。
+- **删除**:`walgit instance remove <name>` 在实例仍监听时拒绝(先 stop,或 `--force`);
+  注册表写入带锁文件,损坏时 `walgit instance reset` 把文件挪到
+  `.broken-<ts>` 而不是删除。
 - **Windows**:`walgit service --instance` 会被明确拒绝——任务计划程序只承载一个
-  `walgit` 任务(D48);Windows 上做多实例需要每个实例各自的任务(未实现)。
-  托盘的实例菜单仍可读注册表,但启动/停止动作会返回这条错误。
+  `walgit` 任务(D48);托盘里实例的启动/停止行在 Windows 上显示为不支持并禁用。
 - 注册表在托盘启动时读取一次;增删实例后重启托盘生效。
-- 实例的 `walgit.toml` 与凭据由各实例自己管理;托盘只持有路径。
+- 托盘调用 `walgit instance list --format json` 只读 stdout,CLI 的 stderr 警告不会
+  再把解析打坏(否则托盘会显示零实例)。
 
 ## 升级语义
 

@@ -794,7 +794,12 @@ fn run(config: &std::path::Path, command: Command) -> Result<()> {
         .install_default()
         .map_err(|_| anyhow::anyhow!("another rustls crypto provider was already installed"))?;
 
-    let cfg = if is_host_read(&command) && !config.exists() {
+    let cfg = if skips_config(&command) {
+        // Registry commands and `service --instance` must work when the
+        // global walgit.toml is missing or corrupt: that is exactly when an
+        // operator reaches for them.
+        Config::default()
+    } else if is_host_read(&command) && !config.exists() {
         // The `walgit repo` HTTP reads (issue #61) speak to a running host
         // and never touch the bucket or the cache — they owe nothing to a
         // config file. Everything else keeps the fail-closed rule above:
@@ -840,20 +845,26 @@ fn edits_the_config_in_place(command: &Command) -> bool {
     )
 }
 
+/// Commands that never read the global `--config` at all: the registry
+/// commands (they read `instances.toml`) and `service --instance` (it loads
+/// the instance's own config in its body).
+fn skips_config(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Instance { .. }
+            | Command::Service {
+                instance: Some(_),
+                ..
+            }
+    )
+}
+
 /// True only for the `walgit repo` HTTP reads (issue #61): commands that talk
 /// to a running host and never open the bucket or the cache, so a missing
 /// config file must not stop them.
 fn is_host_read(command: &Command) -> bool {
     matches!(
         command,
-        // The registry commands read `instances.toml`, never a walgit.toml;
-        // `service --instance` loads the instance's own config in its body.
-        Command::Instance { .. }
-            | Command::Service {
-                instance: Some(_),
-                ..
-            }
-            |
         Command::Repo {
                 action: RepoAction::Refs { .. }
                     | RepoAction::Ref { .. }

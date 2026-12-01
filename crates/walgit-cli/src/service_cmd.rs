@@ -42,9 +42,18 @@ pub enum ServiceAction {
 const LOG_ROTATE_BYTES: u64 = 32 * 1024 * 1024;
 
 pub async fn run(action: &ServiceAction, config: &Path, instance: Option<&str>) -> Result<()> {
+    let isolated = instance.is_some();
     let (config, home) = resolve_target(config, instance)?;
-    let cfg = Config::load(&config)
-        .with_context(|| format!("loading {}", config.display()))?;
+    // An instance is its config *document*: process-wide `WALGIT__*`/`PORT`
+    // overrides must not silently move a per-instance probe to another port.
+    let cfg = if isolated {
+        let text = std::fs::read_to_string(&config)
+            .with_context(|| format!("reading {}", config.display()))?;
+        Config::parse_document(&text)
+            .with_context(|| format!("loading {}", config.display()))?
+    } else {
+        Config::load(&config).with_context(|| format!("loading {}", config.display()))?
+    };
     std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
     let log = home.join("server.log");
     let listen = cfg.server.listen.to_string();
@@ -52,10 +61,10 @@ pub async fn run(action: &ServiceAction, config: &Path, instance: Option<&str>) 
     match action {
         ServiceAction::Status => status(&listen, &home).await,
         ServiceAction::Stop => stop(&listen, &home).await,
-        ServiceAction::Start => start(&config, &listen, &home, &log).await,
+        ServiceAction::Start => start(&config, &listen, &home, &log, isolated).await,
         ServiceAction::Restart => {
             stop(&listen, &home).await?;
-            start(&config, &listen, &home, &log).await
+            start(&config, &listen, &home, &log, isolated).await
         }
     }
 }
@@ -87,10 +96,9 @@ fn resolve_target_at(
     };
     #[cfg(windows)]
     {
-        let _ = name;
+        let _ = (name, registry_override);
         bail!(
-            "--instance is not implemented on Windows: the Task Scheduler carries one \"walgit\" task; \
-             run each instance through its own scheduled task instead"
+            "--instance is not implemented on Windows: the Task Scheduler carries one \"walgit\" task; run each instance through its own scheduled task instead"
         );
     }
     #[cfg(not(windows))]
@@ -161,6 +169,12 @@ async fn stop(listen: &str, home: &Path) -> Result<()> {
         println!("walgit: not running (stale pidfile) — http://{listen}");
         return Ok(());
     }
+    if !pid_is_walgit(pid) {
+        bail!(
+            "walgit: pid {pid} in {} is not a walgit process; refusing to signal it (delete the pidfile if it is stale)",
+            pidfile.display()
+        );
+    }
     signal(pid, Signal::Term);
     for _ in 0..20 {
         if !process_alive(pid) {
@@ -183,7 +197,7 @@ async fn stop(listen: &str, home: &Path) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-async fn start(config: &Path, listen: &str, home: &Path, log: &Path) -> Result<()> {
+async fn start(config: &Path, listen: &str, home: &Path, log: &Path, isolated: bool) -> Result<()> {
     let pidfile = &pidfile(home);
     if healthy(listen).await {
         match read_pid(pidfile) {
@@ -211,9 +225,25 @@ async fn start(config: &Path, listen: &str, home: &Path, log: &Path) -> Result<(
     cmd.arg("--config").arg(config);
     // The old `run-walgit.sh` used to `source` `<home>/.r2-credentials` before
     // exec'ing the server; the binary does it now, so there is no shell in the
-    // path (the config reaches these keys through `access_key_env`).
-    for (k, v) in credential_env(&walgit_config::deploy_home()) {
+    // path (the config reaches these keys through `access_key_env`). An
+    // instance prefers its own `<state dir>/.r2-credentials` and only falls
+    // back to the deploy home when that file is absent or empty — two
+    // instances with different buckets must not share one S3 key by accident.
+    let mut creds = credential_env(home);
+    if creds.is_empty() {
+        creds = credential_env(&walgit_config::deploy_home());
+    }
+    for (k, v) in creds {
         cmd.env(k, v);
+    }
+    // Instance starts do not inherit process-wide config overrides (`PORT`,
+    // `WALGIT__*`): the server must run what its own config file says.
+    if isolated {
+        for (k, _) in std::env::vars() {
+            if k == "PORT" || k.starts_with("WALGIT__") {
+                cmd.env_remove(k);
+            }
+        }
     }
     cmd.stdin(Stdio::null())
         .stdout(out.try_clone()?)
@@ -408,6 +438,20 @@ fn process_alive(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Is `pid` a walgit server? A pidfile is a hint, not proof: a stale or
+/// attacker-writable pidfile must not turn `service stop` into a kill for an
+/// unrelated process of the same user (I10).
+#[cfg(not(windows))]
+fn pid_is_walgit(pid: u32) -> bool {
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output()
+    else {
+        return false;
+    };
+    out.status.success() && String::from_utf8_lossy(&out.stdout).contains("walgit")
+}
+
 /// `<home>/.r2-credentials` as KEY=VALUE (`export ` tolerated): the object
 /// store credentials the server used to get from a sourced shell script.
 #[cfg(not(windows))]
@@ -484,7 +528,7 @@ async fn status(listen: &str, _home: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-async fn start(config: &Path, listen: &str, home: &Path, log: &Path) -> Result<()> {
+async fn start(config: &Path, listen: &str, home: &Path, log: &Path, _isolated: bool) -> Result<()> {
     // Ask first: spawning blind is what forked a second server and clobbered
     // the pidfile. A healthy port means the job is already done.
     if let Some(v) = healthz_body(listen).await.and_then(|b| version_of(&b)) {

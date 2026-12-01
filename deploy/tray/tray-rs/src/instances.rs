@@ -23,11 +23,12 @@ pub struct Row {
 }
 
 impl Row {
-    /// 运行中 / 已停止 + the address, for the disabled status row.
-    pub fn status_text(&self, open: bool) -> String {
+    /// 运行中 / 已停止 (+ health) for the disabled status row.
+    pub fn status_text(&self, open: bool, healthy: bool) -> String {
         match (&self.listen, &self.error) {
             (_, Some(e)) => format!("{}: 配置不可用 — {e}", self.name),
-            (Some(a), None) if open => format!("{}: 运行中 — {a}", self.name),
+            (Some(a), None) if open && healthy => format!("{}: 运行中 · 健康 — {a}", self.name),
+            (Some(a), None) if open => format!("{}: 运行中 · /healthz 无响应 — {a}", self.name),
             (Some(a), None) => format!("{}: 已停止 — {a}", self.name),
             (None, None) => format!("{}: 地址未知", self.name),
         }
@@ -107,7 +108,7 @@ mod tests {
         assert_eq!(rows[0].listen.as_deref(), Some("127.0.0.1:8080"));
         assert_eq!(rows[1].listen, None);
         assert!(rows[1].error.as_deref().unwrap().contains("bad"));
-        assert!(rows[1].status_text(false).contains("配置不可用"));
+        assert!(rows[1].status_text(false, false).contains("配置不可用"));
     }
 
     #[test]

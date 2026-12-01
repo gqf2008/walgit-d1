@@ -891,7 +891,12 @@ fn deploy_config() -> (String, String, bool) {
 /// 返回 healthz 响应体(含 version 字段);服务不在时 None。
 fn healthz() -> Option<String> {
     let (host, _, _) = deploy_config();
-    let mut stream = TcpStream::connect(&host).ok()?;
+    healthz_at(&host)
+}
+
+/// One `/healthz` probe of a concrete `host:port` (an instance's address).
+fn healthz_at(host: &str) -> Option<String> {
+    let mut stream = TcpStream::connect(host).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     // [::1]:8081 的 IPv6 括号形式:取 ] 前的部分当 Host。
     let hostname = host
@@ -1001,6 +1006,39 @@ fn run(
         ),
         Err(e) => (-1, format!("{e}")),
     }
+}
+
+/// Like [`run`], but returns **stdout only**. Machine-parsed output (the
+/// instance registry JSON) must not be corrupted by a warning the CLI printed
+/// on stderr — a single `[mcp]` deprecation line used to make the tray show
+/// zero instances (I9).
+fn run_stdout(program: &str, args: &[&str]) -> (i32, String) {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match cmd.output() {
+        Ok(o) => (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).to_string(),
+        ),
+        Err(e) => (-1, format!("{e}")),
+    }
+}
+
+/// Per-instance menu rows kept for live refresh (I4/I5): status text, and the
+/// start/stop rows that must be disabled while another action is in flight.
+struct InstanceHandle {
+    name: String,
+    status: MenuItem,
+    start: MenuItem,
+    stop: MenuItem,
+    target: Option<String>,
+    error: Option<String>,
 }
 
 // ---------- macOS reopen 钩子(#200, D63) ----------
@@ -1123,7 +1161,7 @@ fn instance_rows() -> Vec<instances::Row> {
         return Vec::new();
     }
     let bin_s = bin.display().to_string();
-    let (code, out) = run(None, &bin_s, &["instance", "list", "--format", "json"], &[]);
+    let (code, out) = run_stdout(&bin_s, &["instance", "list", "--format", "json"]);
     if code != 0 {
         log_line(&format!("instances: `walgit instance list` failed: {out}"));
         return Vec::new();
@@ -1172,7 +1210,7 @@ fn open_log(path: &str) -> Result<(), String> {
         return Err(format!("日志尚不存在: {path}"));
     }
     #[cfg(target_os = "macos")]
-    let (program, args): (&str, &[&str]) = ("open", &[path]);
+    let (program, args): (&str, &[&str]) = ("open", &["--", path]);
     #[cfg(all(unix, not(target_os = "macos")))]
     let (program, args): (&str, &[&str]) = ("xdg-open", &[path]);
     #[cfg(target_os = "windows")]
@@ -1615,6 +1653,9 @@ struct App {
     /// Registered instances (empty on a legacy single-instance install: the
     /// menu then has no "实例" submenu and behaves exactly as before).
     instances: Vec<instances::Row>,
+    /// Menu rows per instance, refreshed on every rebuild (I4) and disabled
+    /// while any action is in flight (I5).
+    instance_ui: Vec<InstanceHandle>,
     detect_epoch: DetectEpoch,
     next_auto_detect: Option<Instant>,
     /// Deadline of a pending unattended install. Armed when a release is
@@ -1869,6 +1910,36 @@ impl App {
                 self.busy == 0 && self.state != ST_CHECKING && self.state != ST_INSTALLING,
             );
         }
+        // Per-instance rows: refresh the status from live probes (the registry
+        // is read once, but the servers move) and follow the same busy guard
+        // as the global verbs (I4/I5).
+        for h in &self.instance_ui {
+            let (open, healthy) = match &h.target {
+                Some(a) => (addr_open(a), healthz_at(a).is_some()),
+                None => (false, false),
+            };
+            let text = match (&h.target, &h.error) {
+                (_, Some(e)) => format!("{}: 配置不可用 — {e}", h.name),
+                (Some(a), None) if open && healthy => format!("{}: 运行中 · 健康 — {a}", h.name),
+                (Some(a), None) if open => format!("{}: 运行中 · /healthz 无响应 — {a}", h.name),
+                (Some(a), None) => format!("{}: 已停止 — {a}", h.name),
+                (None, None) => format!("{}: 地址未知", h.name),
+            };
+            h.status.set_text(text);
+            #[cfg(target_os = "windows")]
+            {
+                h.start.set_text("启动(Windows 不支持)");
+                h.start.set_enabled(false);
+                h.stop.set_text("停止(Windows 不支持)");
+                h.stop.set_enabled(false);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let enabled = self.busy == 0 && h.target.is_some();
+                h.start.set_enabled(enabled);
+                h.stop.set_enabled(enabled);
+            }
+        }
         // 升级中禁用退出:此刻 exit 会把升级线程杀在 停→换→起 之间,
         // 服务留下停机且再无托盘可救。
         h.quit.set_enabled(self.busy != 2);
@@ -1935,6 +2006,12 @@ impl ApplicationHandler<Msg> for App {
                 continue;
             };
             if let Some((verb, name)) = instances::split_item_id(&id) {
+                // Same in-flight guard as the global verbs: a second start
+                // must not race the first, and an upgrade (busy == 2) must not
+                // be downgraded to a service action (I5).
+                if self.busy != 0 {
+                    continue;
+                }
                 match verb {
                     "log" => {
                         let path = self
@@ -2263,30 +2340,34 @@ fn main() {
     // status / start / stop / log rows. Absent registry = the legacy menu.
     let instance_rows = instance_rows();
     let instance_menu = (!instance_rows.is_empty()).then(|| Submenu::new("实例", true));
+    let mut instance_ui: Vec<InstanceHandle> = Vec::new();
     if let Some(menu_i) = &instance_menu {
         for row in &instance_rows {
-            let open = row
+            let target = row
                 .listen
                 .as_deref()
-                .and_then(instances::probe_target)
-                .is_some_and(|a| addr_open(&a));
+                .and_then(instances::probe_target);
+            let (open, healthy) = match &target {
+                Some(a) => (addr_open(a), healthz_at(a).is_some()),
+                None => (false, false),
+            };
             let sub = Submenu::new(format!("实例 {}", row.name), true);
             let state = MenuItem::with_id(
                 format!("inst-status:{}", row.name),
-                row.status_text(open),
+                row.status_text(open, healthy),
                 false,
                 None,
             );
             let start = MenuItem::with_id(
                 instances::item_id("start", &row.name),
                 "启动",
-                row.listen.is_some(),
+                target.is_some(),
                 None,
             );
             let stop = MenuItem::with_id(
                 instances::item_id("stop", &row.name),
                 "停止",
-                row.listen.is_some(),
+                target.is_some(),
                 None,
             );
             let log = MenuItem::with_id(
@@ -2297,6 +2378,14 @@ fn main() {
             );
             let _ = sub.append_items(&[&state, &start, &stop, &log]);
             let _ = menu_i.append(&sub);
+            instance_ui.push(InstanceHandle {
+                name: row.name.clone(),
+                status: state,
+                start,
+                stop,
+                target,
+                error: row.error.clone(),
+            });
         }
     }
     let _ = menu.append_items(&[&status, &toggle]);
@@ -2353,6 +2442,7 @@ fn main() {
         release: None,
         note: String::new(),
         instances: instance_rows,
+        instance_ui,
         detect_epoch: DetectEpoch::default(),
         next_auto_detect: detect_enabled.then(|| Instant::now() + Duration::from_secs(30)),
         auto_install_at: None,

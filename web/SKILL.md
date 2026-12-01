@@ -311,9 +311,12 @@ go through the release pipeline (a pushed `v*` tag fires release.yml); the
 tray detects and installs them. Details: the ops skill (§ Install above) and
 `deploy/tray/README.md`.
 
-**Several hosts on one machine.** `walgit instance add|list|show|remove` keeps
+**Several hosts on one machine.** `walgit instance add|list|show|remove|reset` keeps
 `~/.walgit/instances.toml` (name, `walgit.toml` path, state dir, declared port,
-bucket label); `walgit service --instance <name> start|stop|status|restart`
+bucket label); `walgit instance add <name> --config-file <path>` (the flag is
+distinct from the global `--config`), and the registry rejects escaping names,
+shared listen addresses or shared cache directories. `walgit service --instance
+<name> start|stop|status|restart`
 controls exactly that instance, with its own pidfile and `server.log` under the
 instance's state dir. A registry entry only points at a config — it never holds
 or rewrites its content. Without an entry the single `--config` shape above is
