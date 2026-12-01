@@ -209,6 +209,10 @@ fn print_json(reg: &InstanceRegistry) -> Result<()> {
         .iter()
         .map(|spec| {
             let listen = spec.listen();
+            let backend = std::fs::read_to_string(&spec.config)
+                .ok()
+                .and_then(|t| walgit_config::Config::parse_document(&t).ok())
+                .map(|c| format!("{:?}", c.store.backend).to_lowercase());
             json!({
                 "name": spec.name,
                 "config": spec.config,
@@ -218,6 +222,7 @@ fn print_json(reg: &InstanceRegistry) -> Result<()> {
                 "port": spec.port,
                 "listen": listen.as_ref().ok().map(ToString::to_string),
                 "bucket": spec.bucket,
+                "backend": backend,
                 "error": listen.err().map(|e| format!("{e:#}")),
             })
         })
