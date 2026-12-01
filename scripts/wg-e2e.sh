@@ -247,6 +247,134 @@ else
     echo "wg-e2e: no walgit server binary; skipping the self-service-registration segment"
 fi
 
+step "named instances and accounts: two instances x two accounts, isolation"
+if [ -n "$have_server" ]; then
+    (
+    inst_pid_a=""; inst_pid_b=""
+    trap '[ -n "${inst_pid_a:-}" ] && kill "$inst_pid_a" 2>/dev/null || true; [ -n "${inst_pid_b:-}" ] && kill "$inst_pid_b" 2>/dev/null || true' EXIT
+    inst_home="$tmp/inst-home"
+    mkdir -p "$inst_home/.config" "$tmp/inst-cache-a" "$tmp/inst-cache-b" "$tmp/inst-src"
+    inst_port_a="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+    inst_port_b="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+    for side in a b; do
+        if [ "$side" = a ]; then port="$inst_port_a"; cache="$tmp/inst-cache-a"; else port="$inst_port_b"; cache="$tmp/inst-cache-b"; fi
+        cat > "$tmp/inst-walgit-$side.toml" <<EOF
+[store]
+backend = "memory"
+memory_backend_intentional = true
+bucket = "test"
+
+[server]
+listen = "127.0.0.1:$port"
+public_url = "http://127.0.0.1:$port"
+auto_create_on_push = true
+
+[server.auth]
+mode = "token"
+anonymous_read = true
+
+[[server.auth.tokens]]
+principal = "admin"
+token = "admin-e2e-secret"
+write = true
+admin = true
+
+[server.auth.registration]
+enabled = true
+namespace_prefix = "agent-"
+max_per_ip_per_hour = 50
+cache_ttl = "30s"
+
+[cache]
+dir = "$cache"
+EOF
+        "$reg_server" --config "$tmp/inst-walgit-$side.toml" serve >"$tmp/inst-server-$side.log" 2>&1 &
+        if [ "$side" = a ]; then inst_pid_a=$!; else inst_pid_b=$!; fi
+        for _ in $(seq 1 100); do
+            curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 && break
+            sleep 0.2
+        done
+        curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 \
+            || fail "instance $side server did not come up (see $tmp/inst-server-$side.log)"
+    done
+    inst_base_a="http://127.0.0.1:$inst_port_a"
+    inst_base_b="http://127.0.0.1:$inst_port_b"
+    export HOME="$inst_home"
+    export XDG_CONFIG_HOME="$inst_home/.config"
+    export GIT_CONFIG_GLOBAL="$inst_home/.gitconfig"
+    export GIT_CONFIG_SYSTEM=/dev/null
+    export GIT_TERMINAL_PROMPT=0
+    unset WALGIT_INSTANCE WALGIT_ACCOUNT WALGIT_TOKEN 2>/dev/null || true
+
+    "$W" instance add a --url "$inst_base_a" --default-account alice || fail "instance add a"
+    "$W" instance add b --url "$inst_base_b" --default-account bob || fail "instance add b"
+    if "$W" instance add dup --url "$inst_base_a" >/dev/null 2>&1; then
+        fail "two instances were allowed to share one URL"
+    fi
+    inst_list="$("$W" instance list)"
+    printf '%s' "$inst_list" | grep -q $'^a\t' || fail "instance list misses a: $inst_list"
+    printf '%s' "$inst_list" | grep -q $'^b\t' || fail "instance list misses b: $inst_list"
+
+    ( cd "$tmp/inst-src" && git init -q -b main && git -c user.email=e2e@walgit -c user.name=e2e commit -q --allow-empty -m init ) \
+        || fail "instances: creating the source repo"
+
+    "$W" auth register --instance a --account alice --namespace agent-a-alice --repo "$tmp/inst-src" || fail "register a/alice"
+    "$W" auth register --instance a --account bob   --namespace agent-a-bob   --repo "$tmp/inst-src" || fail "register a/bob"
+    "$W" auth register --instance b --account alice --namespace agent-b-alice --repo "$tmp/inst-src" || fail "register b/alice"
+    "$W" auth register --instance b --account bob   --namespace agent-b-bob   --repo "$tmp/inst-src" || fail "register b/bob"
+
+    inst_root="$inst_home/.config/walgit"
+    for spec in a/alice a/bob b/alice b/bob; do
+        side="${spec%%/*}"; acct="${spec##*/}"
+        [ -s "$inst_root/instances/$side/accounts/$acct/token" ] || fail "missing token for $spec"
+        mode="$(python3 -c "import os,sys;print(oct(os.stat(sys.argv[1]).st_mode & 0o777))" "$inst_root/instances/$side/accounts/$acct/token")"
+        [ "$mode" = "0o600" ] || fail "token for $spec is $mode, not 0600"
+    done
+    [ -x "$inst_root/instances/a/credential-helper" ] || fail "instance a has no credential helper"
+    helper_cfg="$(git config --get "credential.$inst_base_a.helper" || true)"
+    [ "$helper_cfg" = "$inst_root/instances/a/credential-helper" ] \
+        || fail "git does not point at instance a's helper: $helper_cfg"
+
+    # Account selection: the git username picks the account (alice vs bob on
+    # the same instance); no credential is passed on the command line.
+    ( cd "$tmp/inst-src" && git push -q "http://alice@127.0.0.1:$inst_port_a/agent-a-alice/hello.git" HEAD:main ) \
+        || fail "push as a/alice via the account helper"
+    ( cd "$tmp/inst-src" && git push -q "http://bob@127.0.0.1:$inst_port_a/agent-a-bob/hello.git" HEAD:main ) \
+        || fail "push as a/bob via the account helper"
+    ( cd "$tmp/inst-src" && git push -q "http://bob@127.0.0.1:$inst_port_b/agent-b-bob/hello.git" HEAD:main ) \
+        || fail "push as b/bob via the account helper"
+    inst_status="$("$W" auth status --instance a --account alice)"
+    printf '%s' "$inst_status" | grep -q '"namespace": *"agent-a-alice"' \
+        || fail "wg auth status picked the wrong account: $inst_status"
+    inst_again="$( "$W" auth register --instance a --account alice --namespace agent-a-alice 2>&1 )"
+    printf '%s' "$inst_again" | grep -q "already registered" || fail "instance register is not idempotent: $inst_again"
+
+    # WALGIT_ACCOUNT overrides the username-less default without touching git.
+    export WALGIT_ACCOUNT=bob
+    inst_default_status="$("$W" auth status --instance a)"
+    printf '%s' "$inst_default_status" | grep -q '"namespace": *"agent-a-bob"' \
+        || fail "WALGIT_ACCOUNT did not select bob: $inst_default_status"
+    unset WALGIT_ACCOUNT
+    inst_default_status="$("$W" auth status --instance a)"
+    printf '%s' "$inst_default_status" | grep -q '"namespace": *"agent-a-alice"' \
+        || fail "instance a's default account is not alice: $inst_default_status"
+
+    # Instance isolation: a token issued by a is unknown to b (separate
+    # buckets, separate registries) — the push must fail.
+    inst_a_token="$(cat "$inst_root/instances/a/accounts/alice/token")"
+    if ( cd "$tmp/inst-src" && WALGIT_TOKEN="$inst_a_token" git push -q "http://x@127.0.0.1:$inst_port_b/agent-a-alice/leak.git" HEAD:main ) >/dev/null 2>&1; then
+        fail "an instance-a token pushed into instance b"
+    fi
+
+    "$W" instance show a | grep -q "default_account: alice" || fail "instance show a"
+    kill "$inst_pid_a" "$inst_pid_b" 2>/dev/null || true
+    inst_pid_a=""; inst_pid_b=""
+    echo "== named instances OK (a/alice, a/bob, b/alice, b/bob; helper account selection; cross-instance push refused)"
+    )
+else
+    echo "wg-e2e: no walgit server binary; skipping the named-instances segment"
+fi
+
 step "MCP: fresh reads fail closed, subscriptions wake on a claim TTL lapse, cap, unsubscribe, EOF"
 m_origin="$tmp/mcp-origin.git"; m_a="$tmp/mcp-a"; m_b="$tmp/mcp-b"
 git init -q --bare -b main "$m_origin"

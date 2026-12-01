@@ -116,6 +116,33 @@ wg collab principal-fetch [--remote origin]        # cache the host registry und
 Repo-local registrations (`refs/collab/meta/principals/*`) always override
 the host registry.
 
+### Instances and accounts (several hosts from one machine)
+
+An instance is one server URL plus its auth method; each instance holds any
+number of accounts, each with its own `wgr_` token. Everything lives under
+`${XDG_CONFIG_HOME:-$HOME/.config}/walgit` (token files 0600):
+
+```bash
+wg instance add local --url http://127.0.0.1:8081 --default-account alice
+wg instance add prod  --url https://walgit.example.com --auth oidc
+wg instance list | show local | default local bob | remove local
+
+wg auth register --instance local --account alice --namespace agent-alice --repo <checkout>
+wg auth status   --instance local [--account bob]
+git push http://alice@127.0.0.1:8081/agent-alice/<repo>.git
+```
+
+`wg auth register` installs an account-aware credential helper per instance
+(`instances/<name>/credential-helper`, wired into
+`credential.<url>.helper`): the git username selects `accounts/<name>/token`
+when that account exists, `WALGIT_ACCOUNT` overrides it, otherwise the
+instance default applies. `--instance`/`--account` also work on
+`wg principal …` and the admin registration commands; `WALGIT_INSTANCE` /
+`WALGIT_ACCOUNT` set the context without flags. The legacy `--url` form is
+unchanged (per-host `<config>/git/<host>-token`); `--account` without
+`--instance` is refused. `wg instance remove` drops the registry entry and
+leaves the credential directory in place (delete it to forget the tokens).
+
 ## 6. CI runner (`docs/D1_CI_PROTOCOL.md`)
 
 ```bash
