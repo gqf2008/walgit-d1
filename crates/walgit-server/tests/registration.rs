@@ -480,3 +480,34 @@ async fn rate_limit_answers_429_with_retry_after() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn registered_token_cannot_start_mutating_ops_on_another_owner() -> TestResult {
+    let server = Server::start_with_tweak(tweak).await?;
+    let (status, issued) = register(&server.base_url, json!({})).await?;
+    ensure!(status == StatusCode::CREATED, "register -> {status}: {issued}");
+    let token = issued["token"].as_str().context("token")?.to_string();
+
+    // A repository owned by somebody else, created by the admin.
+    let create = reqwest::Client::new()
+        .put(format!("{}/other/target", server.base_url))
+        .bearer_auth(ADMIN_TOKEN)
+        .send()
+        .await?;
+    ensure!(create.status().is_success(), "admin create -> {}", create.status());
+
+    // The registered token may not run gc/compact/repair/follow on it.
+    let (status, body) = request(
+        &server.base_url,
+        reqwest::Method::POST,
+        "/other/target/api-browser/ops/gc",
+        Some(&token),
+        None,
+    )
+    .await?;
+    ensure!(
+        status == StatusCode::FORBIDDEN,
+        "registered token started a mutating op on another owner: {status}: {body}"
+    );
+    Ok(())
+}
