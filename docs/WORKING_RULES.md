@@ -94,8 +94,8 @@
   foreign red is again unambiguous server evidence.)
   High local load (several agent sessions compiling on one machine; observed
   2026-12-01, not introduced by any branch under test):
-  `walgit_git::tests::…` (`crates/walgit-git/src/lib.rs`, the copy
-  concurrency test) fails with "reader took no samples during the copy" about
+  `walgit_git::copy_into_place_tests::…` (`crates/walgit-git/src/lib.rs:4568`, the
+  copy concurrency test) fails with "reader took no samples during the copy" about
   one run in five under load, and `walgit-server --test registration`'s
   `metrics_are_admin_only` reports "metrics body looks empty" (12/13) in the
   same window; one further 12/13 in that window was not named. Both passed on
