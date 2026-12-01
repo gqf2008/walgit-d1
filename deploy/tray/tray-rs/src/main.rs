@@ -1098,21 +1098,21 @@ fn build_menu(note: Option<&str>) -> MenuBundle {
     let menu = Menu::new();
     let mut handles = Vec::new();
     let mut import = None;
+    let mut note_item = None;
     if let Some(note) = note {
         let item = MenuItem::with_id("tray-note", menu_text(note), false, None);
         let _ = menu.append_items(&[&item, &PredefinedMenuItem::separator()]);
+        note_item = Some(item);
     }
     let rows = instance_rows();
     match rows {
         Err(e) => {
-            let item = MenuItem::with_id(
-                "registry-broken",
-                menu_text(&format!(
-                    "注册表读取失败 — {e}（修复：walgit instance reset）"
-                )),
-                false,
-                None,
-            );
+            let text = if e.contains("missing walgit binary") {
+                format!("找不到 walgit 二进制 — {e}")
+            } else {
+                format!("注册表读取失败 — {e}（修复：walgit instance reset）")
+            };
+            let item = MenuItem::with_id("registry-broken", menu_text(&text), false, None);
             let _ = menu.append(&item);
         }
         Ok(rows) if rows.is_empty() => {
@@ -1155,7 +1155,7 @@ fn build_menu(note: Option<&str>) -> MenuBundle {
                 Some(a) => format!("{} — {}", row.name, a),
                 None => format!("{} — 配置不可用", row.name),
             };
-            let sub = Submenu::new(title, true);
+            let sub = Submenu::new(menu_text(&title), true);
             let status = MenuItem::with_id(
                 format!("inst-status:{}", row.name),
                 row.status_text(false, false),
@@ -1201,6 +1201,7 @@ fn build_menu(note: Option<&str>) -> MenuBundle {
     MenuBundle {
         menu,
         instances: handles,
+        note: note_item,
         import,
         upgrade,
         quit,
@@ -1353,16 +1354,21 @@ fn instance_rows() -> Result<Vec<instances::Row>, String> {
 /// One round of probes for every registered instance — run on the poll and
 /// action threads, never on the UI thread (F10).
 fn probe_rows() -> Vec<instances::Probe> {
-    let Ok(rows) = instance_rows() else {
-        return Vec::new();
-    };
-    rows.into_iter()
+    match instance_rows() {
+        Ok(rows) => probe_rows_of(&rows),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Probes for rows already read (one CLI call per round, not two).
+fn probe_rows_of(rows: &[instances::Row]) -> Vec<instances::Probe> {
+    rows.iter()
         .map(|row| {
             let target = row.listen.as_deref().and_then(instances::probe_target);
             let open = target.as_deref().is_some_and(addr_open);
             let body = target.as_deref().and_then(healthz_at);
             instances::Probe {
-                name: row.name,
+                name: row.name.clone(),
                 open,
                 healthy: body.is_some(),
                 version: body.as_deref().map(version_of).unwrap_or_default(),
@@ -1718,26 +1724,30 @@ fn open_instance_web(row: &instances::Row) -> Result<(), String> {
 /// first registered instance with an address, fall back to the legacy config.
 fn open_preferred_web() {
     // The reopen callback runs on the main thread; the shell/browser launch
-    // must not block it. Prefer a healthy instance, else the first with an
-    // address, else the legacy config.
-    std::thread::spawn(|| {
-        let rows = instance_rows().unwrap_or_default();
-        let healthy = probe_rows();
-        let pick = rows
-            .iter()
-            .find(|r| {
-                healthy
-                    .iter()
-                    .any(|p| p.name == r.name && p.healthy)
-            })
-            .or_else(|| rows.iter().find(|r| r.listen.is_some()));
-        match pick {
-            Some(row) => {
-                let _ = open_instance_web(row);
-            }
-            None => open_web(),
+    // must not block it. The CI selftest (`WALGIT_OPEN_URL_FILE`) needs the
+    // write to happen before it exits, so that seam runs inline.
+    let seam = std::env::var("WALGIT_OPEN_URL_FILE").is_ok_and(|p| !p.is_empty());
+    if seam {
+        open_preferred_web_now();
+    } else {
+        std::thread::spawn(open_preferred_web_now);
+    }
+}
+
+fn open_preferred_web_now() {
+    // One listing for both the rows and their probes.
+    let rows = instance_rows().unwrap_or_default();
+    let probes = probe_rows_of(&rows);
+    let pick = rows
+        .iter()
+        .find(|r| probes.iter().any(|p| p.name == r.name && p.healthy))
+        .or_else(|| rows.iter().find(|r| r.listen.is_some()));
+    match pick {
+        Some(row) => {
+            let _ = open_instance_web(row);
         }
-    });
+        None => open_web(),
+    }
 }
 
 /// Open a URL (three platforms), with the CI seam that records it instead of
@@ -1877,6 +1887,7 @@ enum Msg {
 struct MenuBundle {
     menu: Menu,
     instances: Vec<InstanceHandle>,
+    note: Option<MenuItem>,
     import: Option<MenuItem>,
     upgrade: MenuItem,
     quit: MenuItem,
@@ -1889,6 +1900,11 @@ struct App {
     upgrade: Option<MenuItem>,
     quit: Option<MenuItem>,
     import: Option<MenuItem>,
+    /// The tray-level note row (present only while a note is shown) and its
+    /// current text — failures must be visible *and* must update in place
+    /// when a pending label turns into an error (F1).
+    note_item: Option<MenuItem>,
+    note_text: String,
     proxy: Option<Arc<EventLoopProxy<Msg>>>,
     /// Started or not: the task is `Running` / the process is alive. What the
     /// 启动服务 /停止服务 rows do is fixed; this only drives the status line.
@@ -2104,11 +2120,40 @@ impl App {
         }
     }
 
+    /// Keep the tray note in sync with `pending`/`service_note`: appearing or
+    /// disappearing swaps the menu (the row exists only when needed); a text
+    /// change updates the row in place, so a pending label turning into an
+    /// error is actually shown (F1).
+    fn apply_note(&mut self) {
+        let want = tray_note(&self.pending, &self.service_note);
+        if want.is_some() != self.note_shown {
+            let bundle = build_menu(want.as_deref());
+            if let Some(tray) = &self.tray {
+                tray.set_menu(Some(Box::new(bundle.menu)));
+            }
+            self.instance_ui = bundle.instances;
+            self.import = bundle.import;
+            self.upgrade = Some(bundle.upgrade);
+            self.quit = Some(bundle.quit);
+            self.note_item = bundle.note;
+            self.note_shown = want.is_some();
+            self.note_text = want.clone().unwrap_or_default();
+            return;
+        }
+        if let (Some(item), Some(text)) = (&self.note_item, &want) {
+            if *text != self.note_text {
+                item.set_text(menu_text(text));
+                self.note_text = text.clone();
+            }
+        }
+    }
+
     /// The registry changed (an import finished): rebuild every row and swap
     /// the tray's menu wholesale, so no stale row survives.
     fn reload_registry(&mut self) {
         self.probes.clear();
-        let bundle = build_menu(None);
+        let note = tray_note(&self.pending, &self.service_note);
+        let bundle = build_menu(note.as_deref());
         if let Some(tray) = &self.tray {
             tray.set_menu(Some(Box::new(bundle.menu)));
         }
@@ -2116,6 +2161,9 @@ impl App {
         self.import = bundle.import;
         self.upgrade = Some(bundle.upgrade);
         self.quit = Some(bundle.quit);
+        self.note_item = bundle.note;
+        self.note_shown = note.is_some();
+        self.note_text = note.unwrap_or_default();
     }
 
     fn rebuild_menu(&mut self) {
@@ -2137,7 +2185,8 @@ impl App {
                     }
                 }
             }
-            h.status.set_text(h.row.status_text(open, healthy));
+            h.status
+                .set_text(menu_text(&h.row.status_text(open, healthy)));
             #[cfg(target_os = "windows")]
             {
                 h.toggle.set_text("启动/停止(Windows 不支持)");
@@ -2234,20 +2283,7 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
         }
-        // A note appearing or disappearing changes the menu *layout*, not just
-        // a label: swap it so no stale row lingers.
-        let note = tray_note(&self.pending, &self.service_note);
-        if note.is_some() != self.note_shown {
-            let bundle = build_menu(note.as_deref());
-            if let Some(tray) = &self.tray {
-                tray.set_menu(Some(Box::new(bundle.menu)));
-            }
-            self.instance_ui = bundle.instances;
-            self.import = bundle.import;
-            self.upgrade = Some(bundle.upgrade);
-            self.quit = Some(bundle.quit);
-            self.note_shown = note.is_some();
-        }
+        self.apply_note();
         self.update_icon();
         self.rebuild_menu();
     }
@@ -2346,7 +2382,7 @@ impl ApplicationHandler<Msg> for App {
                             let _ = stop.as_ref().map_err(|e| {
                                 log_line(&format!("import: legacy stop -> {e}"))
                             });
-                            let gate = import_gate(stop, healthz().is_some());
+                            let gate = import_gate(stop, port_open());
                             let mut err = match gate {
                                 Ok(()) => String::new(),
                                 Err(e) => e,
@@ -2661,6 +2697,8 @@ fn main() {
         upgrade: Some(bundle.upgrade),
         quit: Some(bundle.quit),
         import: bundle.import,
+        note_item: bundle.note,
+        note_text: String::new(),
         proxy: Some(proxy.clone()),
         running: false,
         service_note: String::new(),
@@ -2704,6 +2742,11 @@ mod tests {
         assert_eq!(tray_note("", ""), None);
         assert!(tray_note("web 启动", "").unwrap().contains("web 启动"));
         assert!(tray_note("", "web 启动失败: boom").unwrap().contains("启动失败"));
+        // The transition that used to be lost: pending ends, failure begins.
+        let during = tray_note("web 启动", "").unwrap();
+        let after = tray_note("", "web 启动失败: boom").unwrap();
+        assert_ne!(during, after);
+        assert_ne!(tray_note("", ""), after.clone().into());
     }
 
     #[test]

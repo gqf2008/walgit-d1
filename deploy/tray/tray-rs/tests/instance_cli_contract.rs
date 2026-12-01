@@ -135,6 +135,15 @@ fn instance_cli_round_trips_and_feeds_the_tray_parser() {
     assert_eq!(a.listen.as_deref(), Some(format!("127.0.0.1:{port_a}").as_str()));
     assert!(a.error.is_none(), "{:?}", a.error);
     assert!(a.state_dir.ends_with("instances/a"), "{}", a.state_dir);
+    // `backend` is newer than the field's first release: assert it when the
+    // binary under test emits it, so an old WALGIT_BIN does not fail here.
+    let has_backend = serde_json::from_str::<serde_json::Value>(&out)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .is_some_and(|rows| rows.iter().any(|r| r.get("backend").is_some()));
+    if has_backend {
+        assert_eq!(a.backend.as_deref(), Some("memory"), "{out}");
+    }
 
     let (ok, out, err) = walgit(&home, &bin, &["instance", "show", "a"]);
     assert!(ok, "instance show: {err}");
