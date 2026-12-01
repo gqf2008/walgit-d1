@@ -19,6 +19,7 @@ mod compact;
 mod import;
 mod import_direct;
 mod mirror;
+pub mod registration_cmd;
 pub mod repo;
 mod serve;
 mod service_cmd;
@@ -99,6 +100,14 @@ enum Command {
     Repo {
         #[command(subcommand)]
         action: RepoAction,
+    },
+    /// Self-service registration administration (admin-only; docs/REGISTRATION.md):
+    /// list issued tokens, revoke one, reclaim expired records. These operate on
+    /// a running host over HTTP with the same `--url`/`--token` contract as the
+    /// other host-backed commands.
+    Registration {
+        #[command(subcommand)]
+        action: RegistrationAction,
     },
     /// WAL inspection and rewind.
     Wal {
@@ -286,6 +295,28 @@ pub struct Conn {
 }
 
 #[derive(Subcommand)]
+pub enum RegistrationAction {
+    /// List issued self-service tokens (admin).
+    List {
+        #[command(flatten)]
+        conn: Conn,
+    },
+    /// Revoke one token by id — the SHA-256 shown by `list` (admin; the token
+    /// stops authenticating immediately on this host).
+    Revoke {
+        /// Registration id (64 hex characters).
+        id: String,
+        #[command(flatten)]
+        conn: Conn,
+    },
+    /// Delete expired registration records (admin; reclaims bucket objects).
+    Cleanup {
+        #[command(flatten)]
+        conn: Conn,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum RepoAction {
     /// Create a new repository.
     Create {
@@ -301,6 +332,17 @@ pub enum RepoAction {
     Info {
         /// `owner/name`.
         repo: String,
+    },
+    /// Delete a repository on a running host (admin; irreversible). Removes the
+    /// manifest and every object under `repos/<owner>/<name>/`; requires `--yes`.
+    Delete {
+        /// `owner/name`.
+        repo: String,
+        #[command(flatten)]
+        conn: Conn,
+        /// Confirm the irreversible deletion.
+        #[arg(long)]
+        yes: bool,
     },
     /// Per-repo push policy (`policy.json` in the bucket).
     Policy {
@@ -835,8 +877,10 @@ fn edits_the_config_in_place(command: &Command) -> bool {
 fn is_host_read(command: &Command) -> bool {
     matches!(
         command,
-        Command::Repo {
-                action: RepoAction::Refs { .. }
+        Command::Registration { .. }
+            | Command::Repo {
+                action: RepoAction::Delete { .. }
+                    | RepoAction::Refs { .. }
                     | RepoAction::Ref { .. }
                     | RepoAction::MergeBase { .. }
                     | RepoAction::Diff { .. }
@@ -861,6 +905,7 @@ async fn dispatch(command: Command, cfg: Config, config_path: std::path::PathBuf
     match command {
         Command::Config { action } => config_cmd::run(action, &cfg),
         Command::Token { action } => token_cmd::run(action, &cfg, &config_path),
+        Command::Registration { action } => crate::registration_cmd::run(action).await,
         Command::Synth {
             out,
             size,

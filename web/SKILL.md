@@ -356,6 +356,19 @@ the control plane — `ci_status`, and `ci_claim`/`ci_result` entries through
 save flags for a script or a CI job, and each one either signs or pushes, i.e.
 acts over git, not over a private API.
 
+**Self-service registration.** A caller with no credential can obtain a
+short-lived `wgr_` token at `POST /_auth/register`, confined to one owner
+namespace (invite code / window / per-IP limit / TTL; the policy is bucket state
+and an admin can change it at runtime). `wg auth register --url <host>` does the
+whole flow in one command and stores the token where git and `wg` read it.
+The admin-only maintenance surface is
+`walgit registration list|revoke|cleanup --url <host> --token "$WALGIT_TOKEN"`
+and `wg auth list|revoke|cleanup --url <host> --token …`; those tokens cannot
+perform those commands themselves (server-enforced 403). Repository deletion is
+`walgit repo delete <owner/name> --yes` (admin, irreversible; no `--yes` refuses
+before sending). Full protocol, limits, cache windows and audit location:
+`docs/REGISTRATION.md`.
+
 **D69 superseded D68's deprecation stage**: the `collab` / `ci` / `principal`
 command families are gone from the `walgit` binary entirely — they live in the
 standalone **`wg`** client now (a separate Zig binary; `wg --help` is its
