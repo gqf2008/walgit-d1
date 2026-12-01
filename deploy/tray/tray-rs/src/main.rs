@@ -2240,6 +2240,14 @@ impl App {
         }
     }
 
+    /// Any note from outside the installer replaces the menu note and clears
+    /// the "came from the skill installer" flag, so a later clean install
+    /// cannot wipe an unrelated service message (and vice versa).
+    fn set_service_note(&mut self, note: String) {
+        self.service_note = note;
+        self.skill_note_active = false;
+    }
+
     /// Keep the tray note in sync with `pending`/`service_note`: appearing or
     /// disappearing swaps the menu (the row exists only when needed); a text
     /// change updates the row in place, so a pending label turning into an
@@ -2407,7 +2415,7 @@ impl ApplicationHandler<Msg> for App {
             }
             Msg::RegistryChanged => self.reload_registry(),
             Msg::Note(n) => self.note = n,
-            Msg::ServiceNote(n) => self.service_note = n,
+            Msg::ServiceNote(n) => self.set_service_note(n),
             Msg::Busy(b) => {
                 self.busy = b;
                 if b == 0 {
@@ -2458,7 +2466,7 @@ impl ApplicationHandler<Msg> for App {
                             .map(|h| h.row.log.clone())
                             .unwrap_or_default();
                         if let Err(e) = open_log(&path) {
-                            self.service_note = format!("{name}: {e}");
+                            self.set_service_note(format!("{name}: {e}"));
                         }
                     }
                     "web" => {
@@ -2469,7 +2477,7 @@ impl ApplicationHandler<Msg> for App {
                             .map(|h| h.row.clone());
                         if let Some(row) = row {
                             if let Err(e) = open_instance_web(&row) {
-                                self.service_note = format!("{name}: {e}");
+                                self.set_service_note(format!("{name}: {e}"));
                             }
                         }
                     }
@@ -2604,17 +2612,17 @@ impl ApplicationHandler<Msg> for App {
                         match std::fs::remove_file(&flag) {
                             Ok(()) => {
                                 self.skill_auto = true;
-                                self.service_note = "已恢复自动安装技能包".to_string();
+                                self.set_service_note("已恢复自动安装技能包".to_string());
                             }
-                            Err(e) => self.service_note = format!("恢复自动安装失败: {e}"),
+                            Err(e) => self.set_service_note(format!("恢复自动安装失败: {e}")),
                         }
                     } else {
                         match std::fs::write(&flag, "") {
                             Ok(()) => {
                                 self.skill_auto = false;
-                                self.service_note = "已停止自动安装技能包".to_string();
+                                self.set_service_note("已停止自动安装技能包".to_string());
                             }
-                            Err(e) => self.service_note = format!("停止自动安装失败: {e}"),
+                            Err(e) => self.set_service_note(format!("停止自动安装失败: {e}")),
                         }
                     }
                     self.rebuild_menu();

@@ -141,7 +141,11 @@ fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     ));
-    std::fs::write(&tmp, content)?;
+    if let Err(e) = std::fs::write(&tmp, content) {
+        // ENOSPC/EIO must not leave a half file behind next to the real one.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     match std::fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -171,6 +175,11 @@ pub fn install_one(skills_dir: &Path, name: &str, body: &str, app: &str) -> std:
     if let Ok(meta) = std::fs::symlink_metadata(&path) {
         if meta.file_type().is_symlink() {
             return Ok(Outcome::KeptUserEdit("是符号链接".into()));
+        }
+        // A FIFO/device would block `read_to_string` on the tray's startup
+        // thread; only a regular file is something we ever wrote.
+        if !meta.file_type().is_file() {
+            return Ok(Outcome::KeptUserEdit("不是普通文件".into()));
         }
         let text = std::fs::read_to_string(&path)?;
         // Same bytes apart from trailing blank lines: nothing to change.
@@ -402,25 +411,27 @@ mod tests {
 
     #[test]
     fn a_symlinked_skill_directory_is_never_followed() {
-        let root = tmp();
-        let outside = tmp();
-        let dir = root.join("skills");
-        std::fs::create_dir_all(&dir).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, dir.join("wg")).unwrap();
-        #[cfg(not(unix))]
-        return;
-        let out = install_all(&dir, "test-app")
-            .into_iter()
-            .find(|(n, _)| *n == "wg")
-            .unwrap()
-            .1
-            .unwrap();
-        assert!(out.is_conflict(), "{out:?}");
-        assert!(
-            !outside.join("SKILL.md").exists(),
-            "write escaped through the symlink"
-        );
+        for name in SKILLS {
+            let root = tmp();
+            let outside = tmp();
+            let dir = root.join("skills");
+            std::fs::create_dir_all(&dir).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&outside, dir.join(name)).unwrap();
+            #[cfg(not(unix))]
+            return;
+            let out = install_all(&dir, "test-app")
+                .into_iter()
+                .find(|(n, _)| *n == name)
+                .unwrap()
+                .1
+                .unwrap();
+            assert!(out.is_conflict(), "{name}: {out:?}");
+            assert!(
+                !outside.join("SKILL.md").exists(),
+                "{name}: write escaped through the symlink"
+            );
+        }
     }
 
     #[test]
