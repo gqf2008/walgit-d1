@@ -219,8 +219,10 @@ async fn host_principal_put(
     .into_response(&headers))
 }
 
-/// `DELETE /api/v1/principals/{principal}` — revoke. Self only for now; admin
-/// escalation is a policy follow-up.
+/// `DELETE /api/v1/principals/{principal}` — revoke. A principal may delete
+/// itself; an admin may delete any principal, which is the only way to free a
+/// namespace that a self-service registration pinned by registering its key
+/// (`wg auth register --repo`) after that token was revoked or expired.
 async fn host_principal_delete(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -231,7 +233,7 @@ async fn host_principal_delete(
         .require_write(&headers)
         .await
         .map_err(ApiError::from)?;
-    if !auth.anonymous && auth.name != principal {
+    if !auth.anonymous && auth.name != principal && !auth.admin {
         return Err(ApiError::Forbidden);
     }
     if !crate::web::api::ref_segment_ok(&principal) {

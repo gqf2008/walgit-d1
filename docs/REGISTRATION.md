@@ -86,8 +86,19 @@ the host's repository names and activity out of it.
 atomically, so two callers cannot both hold it even while neither has a
 repository or a principal yet. The claim names the token id; revoking the token
 deletes it, and an expired claim is reclaimed by the next probe or by the admin
-cleanup. A second registration for a name that is claimed, already a repository
-owner, or a registered host principal answers `400`.
+cleanup. The existence probe and the claim are separate objects, so two
+callers can both see a free name before either claims it; the `Create` still
+lets exactly one win (the loser answers `400`) — a first-come boundary, not a
+correctness hole. A second registration for a name that is claimed, already a
+repository owner, or a registered host principal answers `400`.
+
+A namespace **stays taken** after revoke or expiry if the registration also
+registered a host principal: `wg auth register --repo` writes the checkout's
+ed25519 key as `host/principals/<namespace>`, and a principal is not deleted
+by revoke/cleanup. Until it is deleted the name answers `400`; an admin can
+delete any principal with `DELETE /api/v1/principals/<namespace>` (a
+self-service token can delete only its own, and after revoke it holds none),
+after which the namespace is claimable again.
 
 **Gate order.** Rate limit → namespace *syntax* (valid owner, prefix,
 reserved) → invite code → existence probe and namespace claim → issue. Syntax
@@ -339,7 +350,7 @@ code. The policy object is read by the new code only; old binaries ignore it.
 * **CLI credentials on the command line.** `--token` is visible in `ps` and
   shell history; prefer `WALGIT_TOKEN` (the flag exists for compatibility).
 * **Invite codes passed as CLI flags are visible too.** `wg auth register
-  --invite <code>` (and the `walgit` equivalent) puts the code in the process
+  --invite-code <code>` puts the code in the process
   argv, readable by other local users through `ps` for as long as the command
   runs, and in shell history. Prefer the environment/credential-file form where
   it exists, or treat the code as rotating material.
@@ -348,8 +359,10 @@ code. The policy object is read by the new code only; old binaries ignore it.
   unbounded `host/auth/audit/` prefix (and the audit listing grows with it).
 * **The host principal registry is readable host-wide.** `GET
   /api/v1/principals` returns every registered principal's name and public key
-  to any authenticated caller (the D1 verification path needs other principals'
-  keys), so a registered token can learn which namespaces exist on the host.
+  to any caller the read policy allows — including anonymous callers when
+  `anonymous_read` is on — because the D1 verification path needs other
+  principals' keys, so a registered token can learn which namespaces exist on
+  the host.
   Keys are public by design; treat namespace names as non-secret.
 
 ## Bootstrap configuration

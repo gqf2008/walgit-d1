@@ -90,7 +90,7 @@ anonymous_read = true             # must be false in oidc mode
 # token_ttl = "24h"                      # 60s .. 90d
 # namespace_prefix = "agent-"            # generated names and requested names must start with it; empty = any owner
 # max_per_ip_per_hour = 5                # per instance, in memory; 429 + Retry-After
-# cache_ttl = "30s"                      # cross-instance revocation window, <= 300s
+# cache_ttl = "30s"                      # cross-instance revocation window, 1s .. 300s
 
 [store]
 backend = "s3"                    # "s3" (AWS, MinIO, rustfs, R2, Ceph, …) | "gcs" | "memory" (tests / deliberate ephemeral use)

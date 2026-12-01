@@ -780,7 +780,7 @@ async fn a_live_namespace_claim_blocks_and_revoke_frees_it() -> TestResult {
 /// serves its own. Run for both `anonymous_read` settings: isolation is about
 /// the credential, not about whether anonymous readers exist.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn every_repo_lane_isolates_a_registered_namespace() -> TestResult {
+async fn every_repo_route_in_the_matrix_isolates_a_registered_namespace() -> TestResult {
     for anonymous_read in [false, true] {
         lane_matrix(anonymous_read).await?;
     }
@@ -1185,6 +1185,76 @@ async fn metrics_are_admin_only() -> TestResult {
     ensure!(
         status == StatusCode::UNAUTHORIZED,
         "anonymous scrape -> {status}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_bound_namespace_is_freed_by_an_admin_principal_delete() -> TestResult {
+    // `wg auth register --repo` binds the checkout key as host/principals/<ns>.
+    // Revoke/cleanup drop the namespace claim but not that principal, so the
+    // name stays taken until an admin deletes the principal.
+    let server = Server::start_with_tweak(tweak).await?;
+    let body = json!({ "namespace": "agent-bound" });
+    let (status, issued) = register(&server.base_url, body.clone()).await?;
+    ensure!(
+        status == StatusCode::CREATED,
+        "register -> {status}: {issued}"
+    );
+    let token = issued["token"].as_str().context("token")?.to_string();
+    let (status, resp) = request(
+        &server.base_url,
+        reqwest::Method::PUT,
+        "/api/v1/principals/agent-bound",
+        Some(&token),
+        Some(json!({ "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" })),
+    )
+    .await?;
+    ensure!(status.is_success(), "principal put -> {status}: {resp}");
+
+    let listed = admin_list_tokens(&server.base_url).await?;
+    let id = listed["tokens"]
+        .as_array()
+        .context("tokens array")?
+        .iter()
+        .find(|t| t["namespace"] == "agent-bound")
+        .and_then(|t| t["id"].as_str())
+        .context("bound token in list")?
+        .to_string();
+    let (status, revoked) = request(
+        &server.base_url,
+        reqwest::Method::DELETE,
+        &format!("/api/v1/registration/tokens/{id}"),
+        Some(ADMIN_TOKEN),
+        None,
+    )
+    .await?;
+    ensure!(status.is_success(), "revoke -> {status}: {revoked}");
+
+    // The claim is gone but the principal still pins the name.
+    let (status, resp) = register(&server.base_url, body.clone()).await?;
+    ensure!(
+        status == StatusCode::BAD_REQUEST,
+        "a key-bound namespace was re-registered after revoke -> {status}: {resp}"
+    );
+
+    // An admin can delete any principal; the name is then free again.
+    let (status, resp) = request(
+        &server.base_url,
+        reqwest::Method::DELETE,
+        "/api/v1/principals/agent-bound",
+        Some(ADMIN_TOKEN),
+        None,
+    )
+    .await?;
+    ensure!(
+        status.is_success(),
+        "admin principal delete -> {status}: {resp}"
+    );
+    let (status, resp) = register(&server.base_url, body).await?;
+    ensure!(
+        status == StatusCode::CREATED,
+        "register after the principal delete -> {status}: {resp}"
     );
     Ok(())
 }

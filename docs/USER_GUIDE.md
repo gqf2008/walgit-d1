@@ -291,7 +291,9 @@ walgit registration cleanup --url http://127.0.0.1:8081
 
 - `list` 显示每个 token 的 id / principal / namespace / 过期时间；
 - `revoke` 立即在该主机生效，其他共桶实例最迟 `cache_ttl`（默认 30s）后生效；
-- `cleanup` 只回收**已过期**的记录（已吊销的记录在吊销时已删除）；
+- `cleanup` 只回收**已过期**的记录（已吊销的记录在吊销时已删除），同时回收这些记录
+  的 namespace claim、无主的 claim，以及超过 30 天保留期的审计对象（审计轮转只在
+  cleanup 运行时发生）；
 - 三个命令都要求 admin principal：自助 token 自身调用会得到 403（服务端强制，
   不是 CLI 隐藏命令）。策略的开关/邀请码/TTL/限额通过
   `PUT /api/v1/registration` 在运行中修改，不需要重启或改配置文件。

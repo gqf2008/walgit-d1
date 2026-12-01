@@ -974,9 +974,12 @@
     `require_read_repo`/`require_write_repo` on every repo lane plus a
     fail-closed check in the repo dispatcher. The namespace is claimed with a
     `Create` on `host/auth/namespaces/<ns>`, so a live registration holds its
-    name even before it pushes, and revoke/expiry releases it. Existence probes
-    run only after the invite gate; a spent lookup budget answers `503`, never
-    `401`.
+    name even before it pushes, and revoke/expiry releases it — except for a
+    principal the registration itself bound (`wg auth register --repo`): that
+    `host/principals/<ns>` object outlives the token by design (D1 needs the
+    key), so the name frees only when the principal is deleted, which an admin
+    may now do for any principal. Existence probes run only after the invite
+    gate; a spent lookup budget answers `503`, never `401`.
   - **One instance, one bucket.** A registration belongs to the instance (and
     therefore the bucket) that issued it. There is no cross-team routing inside
     an instance: isolation between organizations is "one instance + one bucket

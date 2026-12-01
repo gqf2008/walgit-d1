@@ -343,6 +343,7 @@ The full protocol, abuse gates and cache windows are in
 | DELETE | `/api/v1/registration/tokens/{id}` | admin | revoke one token (immediate on this instance; other instances within `cache_ttl`) |
 | POST | `/api/v1/registration/cleanup` | admin | reclaim expired records, their namespace claims, orphaned claims + audit objects past retention |
 | GET | `/api/v1/registration/audit?limit=N` | admin | recent audit objects |
+| GET | `/metrics` | admin | Prometheus exposition (its labels name repositories, so a registered or anonymous caller is refused) |
 
 A `wgr_` token is a `write` principal with `admin = false`: it can push,
 create and read within its namespace and cannot call any admin surface
