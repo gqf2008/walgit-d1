@@ -468,7 +468,8 @@ fn argv0_is_walgit(cmdline: &str) -> bool {
 }
 
 /// Where object-store credentials come from: the instance's own
-/// `<state dir>/.r2-credentials` when it exists, else the deploy home's file.
+/// `<state dir>/.r2-credentials` when it is present and non-empty (at least
+/// one KEY=VALUE line), else the deploy home's file.
 /// An instance that wants different S3 credentials therefore only has to
 /// drop a file next to its pidfile; sharing the deploy-home file is then an
 /// explicit fallback, not an accident.

@@ -75,11 +75,12 @@ bucket 标签，**不保存也不改写 config 内容**。每个实例的 pidfil
   或 `--force`）；`walgit instance reset` 把无法解析的注册表文件挪到
   `instances.toml.broken-<时间戳>`，不删除内容；
 - `service --instance` 启动时剔除进程级 `PORT`/`WALGIT__*` 覆盖，只按实例自己的
-  config 文档运行；对象存储凭据优先取 `<state_dir>/.r2-credentials`，没有才回退
-  部署目录的同名文件；`stop` 在发信号前校验 pid 确实是 walgit 进程。
+  config 文档运行；对象存储凭据优先取 `<state_dir>/.r2-credentials`，文件不存在或为
+  空/仅注释时才回退部署目录的同名文件；`stop` 在发信号前校验 pid 确实是 walgit 进程。
 
-Windows 上任务计划程序只承载一个任务，`service --instance` 会被拒绝（见
-`deploy/tray/README.md`）。
+Windows 上任务计划程序只承载一个任务，`walgit service --instance` 会被明确拒绝（托盘
+里实例的启动/停止行也显示为不支持并禁用）；Windows 的多实例服务控制需要每个实例各自
+的任务，目前未实现。详见 `deploy/tray/README.md`。
 
 ### 2.2 克隆一个仓库
 ```bash
