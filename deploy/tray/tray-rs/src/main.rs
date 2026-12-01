@@ -25,6 +25,7 @@
 
 mod bootstrap;
 mod cli_entry;
+mod instances;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -32,7 +33,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 use walgit_tray::release::{
     self, upgrade_line, ReleaseInfo, ReleaseTarget, ST_AVAILABLE, ST_CHECKING, ST_CHECK_FAILED,
@@ -1111,6 +1112,75 @@ fn install_dock_reopen_hook() {
     std::process::exit(0);
 }
 
+// ---------- 实例(多实例托盘) ----------
+
+/// The registered instances, read through the CLI (the registry's one parser).
+/// A failure is logged and yields no rows: a broken registry must not keep the
+/// tray from starting.
+fn instance_rows() -> Vec<instances::Row> {
+    let bin = walgit_binary();
+    if !bin.is_file() {
+        return Vec::new();
+    }
+    let bin_s = bin.display().to_string();
+    let (code, out) = run(None, &bin_s, &["instance", "list", "--format", "json"], &[]);
+    if code != 0 {
+        log_line(&format!("instances: `walgit instance list` failed: {out}"));
+        return Vec::new();
+    }
+    match instances::parse_rows(&out) {
+        Ok(rows) => {
+            if !rows.is_empty() {
+                log_line(&format!("instances: {} registered", rows.len()));
+            }
+            rows
+        }
+        Err(e) => {
+            log_line(&format!("instances: {e}"));
+            Vec::new()
+        }
+    }
+}
+
+/// Is something listening at `addr`? One instance being down (or unparsable)
+/// is a property of that row, never of the tray.
+fn addr_open(addr: &str) -> bool {
+    addr.parse::<std::net::SocketAddr>()
+        .ok()
+        .and_then(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_millis(300)).ok())
+        .is_some()
+}
+
+/// One instance's service action, through the binary that owns the pidfile
+/// (`walgit service <verb> --instance <name>`).
+fn service_cmd_instance(verb: &str, name: &str) -> Result<(), String> {
+    let bin = walgit_binary();
+    if !bin.is_file() {
+        return Err(format!("missing walgit binary: {}", bin.display()));
+    }
+    let bin_s = bin.display().to_string();
+    let (code, out) = run(None, &bin_s, &["service", verb, "--instance", name], &[]);
+    if code == 0 { Ok(()) } else { Err(out) }
+}
+
+/// Open one instance's server log in the platform's default viewer.
+fn open_log(path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("this instance has no log path".to_string());
+    }
+    if !std::path::Path::new(path).is_file() {
+        return Err(format!("日志尚不存在: {path}"));
+    }
+    #[cfg(target_os = "macos")]
+    let (program, args): (&str, &[&str]) = ("open", &[path]);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let (program, args): (&str, &[&str]) = ("xdg-open", &[path]);
+    #[cfg(target_os = "windows")]
+    let (program, args): (&str, &[&str]) = ("notepad", &[path]);
+    let (code, out) = run(None, program, args, &[]);
+    if code == 0 { Ok(()) } else { Err(out) }
+}
+
 // ---------- 服务控制 ----------
 
 /// macOS **and Windows** use the in-binary service command (D48): on Windows the
@@ -1542,6 +1612,9 @@ struct App {
     available_sha: String,   // 源码升级目标
     release: Option<ReleaseInfo>,
     note: String,
+    /// Registered instances (empty on a legacy single-instance install: the
+    /// menu then has no "实例" submenu and behaves exactly as before).
+    instances: Vec<instances::Row>,
     detect_epoch: DetectEpoch,
     next_auto_detect: Option<Instant>,
     /// Deadline of a pending unattended install. Armed when a release is
@@ -1861,6 +1934,42 @@ impl ApplicationHandler<Msg> for App {
             let Some(proxy) = self.proxy.clone() else {
                 continue;
             };
+            if let Some((verb, name)) = instances::split_item_id(&id) {
+                match verb {
+                    "log" => {
+                        let path = self
+                            .instances
+                            .iter()
+                            .find(|r| r.name == name)
+                            .map(|r| r.log.clone())
+                            .unwrap_or_default();
+                        if let Err(e) = open_log(&path) {
+                            self.service_note = format!("{name}: {e}");
+                        }
+                    }
+                    "start" | "stop" => {
+                        let verb = verb.to_string();
+                        let name = name.to_string();
+                        self.busy = 1;
+                        self.pending = format!("{name} {verb}");
+                        self.rebuild_menu();
+                        let proxy = proxy.clone();
+                        std::thread::spawn(move || {
+                            let r = service_cmd_instance(&verb, &name);
+                            log_line(&format!("instance {name} {verb} -> {r:?}"));
+                            let _ = proxy.send_event(Msg::ServiceNote(match &r {
+                                Ok(()) => String::new(),
+                                Err(e) => format!("{name} {verb} 失败: {e}"),
+                            }));
+                            let _ = proxy.send_event(Msg::Busy(0));
+                            let _ = proxy.send_event(status_probe());
+                        });
+                    }
+                    _ => {}
+                }
+                self.rebuild_menu();
+                continue;
+            }
             match id.as_str() {
                 "toggle" => {
                     if self.busy == 0 {
@@ -2150,9 +2259,51 @@ fn main() {
     let upgrade = MenuItem::with_id("upgrade", "版本 … · 检查更新…", true, None);
     let web = MenuItem::with_id("web", "打开 Web UI", true, None);
     let quit = MenuItem::with_id("quit", "退出托盘(服务保持运行)", true, None);
+    // Instances: one submenu per registered instance, each with its own
+    // status / start / stop / log rows. Absent registry = the legacy menu.
+    let instance_rows = instance_rows();
+    let instance_menu = (!instance_rows.is_empty()).then(|| Submenu::new("实例", true));
+    if let Some(menu_i) = &instance_menu {
+        for row in &instance_rows {
+            let open = row
+                .listen
+                .as_deref()
+                .and_then(instances::probe_target)
+                .is_some_and(|a| addr_open(&a));
+            let sub = Submenu::new(format!("实例 {}", row.name), true);
+            let state = MenuItem::with_id(
+                format!("inst-status:{}", row.name),
+                row.status_text(open),
+                false,
+                None,
+            );
+            let start = MenuItem::with_id(
+                instances::item_id("start", &row.name),
+                "启动",
+                row.listen.is_some(),
+                None,
+            );
+            let stop = MenuItem::with_id(
+                instances::item_id("stop", &row.name),
+                "停止",
+                row.listen.is_some(),
+                None,
+            );
+            let log = MenuItem::with_id(
+                instances::item_id("log", &row.name),
+                "打开日志",
+                !row.log.is_empty(),
+                None,
+            );
+            let _ = sub.append_items(&[&state, &start, &stop, &log]);
+            let _ = menu_i.append(&sub);
+        }
+    }
+    let _ = menu.append_items(&[&status, &toggle]);
+    if let Some(menu_i) = &instance_menu {
+        let _ = menu.append(menu_i);
+    }
     let _ = menu.append_items(&[
-        &status,
-        &toggle,
         &PredefinedMenuItem::separator(),
         &upgrade,
         &PredefinedMenuItem::separator(),
@@ -2201,6 +2352,7 @@ fn main() {
         available_sha: String::new(),
         release: None,
         note: String::new(),
+        instances: instance_rows,
         detect_epoch: DetectEpoch::default(),
         next_auto_detect: detect_enabled.then(|| Instant::now() + Duration::from_secs(30)),
         auto_install_at: None,

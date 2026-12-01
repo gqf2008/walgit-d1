@@ -23,6 +23,13 @@
   → `升级中… · 下载/校验/换装` → 成功回「已是最新」/ 失败保留旧版本
 - **打开 Web UI**:直接打开页面(三平台一致)
 - **退出托盘(服务保持运行)**
+- **实例**:当 `~/.walgit/instances.toml` 里有登记时,菜单出现「实例」子菜单,每个
+  实例一个二级菜单:状态行(运行中/已停止 + 地址,配置坏了就显示原因)、启动、停止、
+  打开日志。动作走 `walgit service <verb> --instance <name>`(pidfile/日志按实例
+  隔离);一个实例不通、配置坏或起不来只影响它自己那一行,托盘照常运行。
+  注册表由 `walgit instance add|list|show|remove` 维护,托盘只读
+  `walgit instance list --format json`,**从不解析或改写实例的 walgit 配置内容**。
+  没有注册表时菜单与旧版完全一致(单实例)。
 
 > macOS 入口(D63,取代 #197 的 Dock 方案):App Bundle 声明 `LSUIElement=true`,
 > 托盘只驻留**菜单栏**,不占 Dock、不进 Cmd+Tab——它就是一个后台 agent。
@@ -34,6 +41,14 @@
 > 服务器,`test.sh` 用 `WALGIT_REOPEN_SELFTEST=1` 直接调那个选择子作为回归门禁。
 > 运行时的 activation policy 也设成 `Accessory`,所以裸 `cargo run`(没有
 > Info.plist)同样不弹 Dock 图标。
+
+### 多实例的限制
+
+- **Windows**:`walgit service --instance` 会被明确拒绝——任务计划程序只承载一个
+  `walgit` 任务(D48);Windows 上做多实例需要每个实例各自的任务(未实现)。
+  托盘的实例菜单仍可读注册表,但启动/停止动作会返回这条错误。
+- 注册表在托盘启动时读取一次;增删实例后重启托盘生效。
+- 实例的 `walgit.toml` 与凭据由各实例自己管理;托盘只持有路径。
 
 ## 升级语义
 
