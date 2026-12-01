@@ -46,7 +46,7 @@ fn registration_cfg(cfg: &mut Config, enabled: bool, cache_ttl: Duration) {
 }
 
 fn tweak(cfg: &mut Config) {
-    registration_cfg(cfg, true, Duration::from_secs(0));
+    registration_cfg(cfg, true, Duration::from_secs(1));
 }
 
 async fn request(
@@ -404,7 +404,8 @@ async fn only_admin_can_revoke_or_clean_up() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn policy_changes_take_effect_without_restart() -> TestResult {
-    let server = Server::start_with_tweak(|c| registration_cfg(c, false, Duration::ZERO)).await?;
+    let server =
+        Server::start_with_tweak(|c| registration_cfg(c, false, Duration::from_secs(1))).await?;
 
     let (status, _) = register(&server.base_url, json!({})).await?;
     ensure!(
@@ -459,7 +460,7 @@ async fn policy_changes_take_effect_without_restart() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rate_limit_answers_429_with_retry_after() -> TestResult {
     let server = Server::start_with_tweak(|c| {
-        registration_cfg(c, true, Duration::ZERO);
+        registration_cfg(c, true, Duration::from_secs(1));
         c.server.auth.registration.max_per_ip_per_hour = 1;
     })
     .await?;
@@ -486,7 +487,10 @@ async fn rate_limit_answers_429_with_retry_after() -> TestResult {
 async fn registered_token_cannot_start_mutating_ops_on_another_owner() -> TestResult {
     let server = Server::start_with_tweak(tweak).await?;
     let (status, issued) = register(&server.base_url, json!({})).await?;
-    ensure!(status == StatusCode::CREATED, "register -> {status}: {issued}");
+    ensure!(
+        status == StatusCode::CREATED,
+        "register -> {status}: {issued}"
+    );
     let token = issued["token"].as_str().context("token")?.to_string();
 
     // A repository owned by somebody else, created by the admin.
@@ -495,7 +499,11 @@ async fn registered_token_cannot_start_mutating_ops_on_another_owner() -> TestRe
         .bearer_auth(ADMIN_TOKEN)
         .send()
         .await?;
-    ensure!(create.status().is_success(), "admin create -> {}", create.status());
+    ensure!(
+        create.status().is_success(),
+        "admin create -> {}",
+        create.status()
+    );
 
     // The registered token may not run gc/compact/repair/follow on it.
     let (status, body) = request(
@@ -516,14 +524,20 @@ async fn registered_token_cannot_start_mutating_ops_on_another_owner() -> TestRe
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn registered_token_reads_only_its_namespace() -> TestResult {
     let server = Server::start_with_tweak(|c| {
-        crate::registration_cfg(c, true, Duration::ZERO);
+        crate::registration_cfg(c, true, Duration::from_secs(1));
         c.server.auth.anonymous_read = false; // private host: reads need a credential
     })
     .await?;
     let (status, issued) = register(&server.base_url, json!({})).await?;
-    ensure!(status == StatusCode::CREATED, "register -> {status}: {issued}");
+    ensure!(
+        status == StatusCode::CREATED,
+        "register -> {status}: {issued}"
+    );
     let token = issued["token"].as_str().context("token")?.to_string();
-    let namespace = issued["namespace"].as_str().context("namespace")?.to_string();
+    let namespace = issued["namespace"]
+        .as_str()
+        .context("namespace")?
+        .to_string();
 
     // Another owner's private repository, created by the admin.
     let create = reqwest::Client::new()
@@ -531,7 +545,11 @@ async fn registered_token_reads_only_its_namespace() -> TestResult {
         .bearer_auth(ADMIN_TOKEN)
         .send()
         .await?;
-    ensure!(create.status().is_success(), "admin create -> {}", create.status());
+    ensure!(
+        create.status().is_success(),
+        "admin create -> {}",
+        create.status()
+    );
 
     // Read (smart HTTP and JSON API) outside the namespace is refused.
     let (status, body) = request(
@@ -542,7 +560,10 @@ async fn registered_token_reads_only_its_namespace() -> TestResult {
         None,
     )
     .await?;
-    ensure!(status == StatusCode::FORBIDDEN, "foreign smart read -> {status}: {body}");
+    ensure!(
+        status == StatusCode::FORBIDDEN,
+        "foreign smart read -> {status}: {body}"
+    );
     let (status, _) = request(
         &server.base_url,
         reqwest::Method::GET,
@@ -551,7 +572,10 @@ async fn registered_token_reads_only_its_namespace() -> TestResult {
         None,
     )
     .await?;
-    ensure!(status == StatusCode::FORBIDDEN, "foreign API read -> {status}");
+    ensure!(
+        status == StatusCode::FORBIDDEN,
+        "foreign API read -> {status}"
+    );
 
     // Own namespace: push auto-creates, clone reads.
     let src = TestRepo::synthetic(1, 1)?;
@@ -603,7 +627,10 @@ async fn registered_token_reads_only_its_namespace() -> TestResult {
         None,
     )
     .await?;
-    ensure!(status == StatusCode::UNAUTHORIZED, "anonymous read -> {status}");
+    ensure!(
+        status == StatusCode::UNAUTHORIZED,
+        "anonymous read -> {status}"
+    );
     Ok(())
 }
 
@@ -637,7 +664,7 @@ async fn registration_rate_limit_works_behind_in_process_tls() -> TestResult {
     cfg.server.auth.registration.enabled = true;
     cfg.server.auth.registration.namespace_prefix = "agent-".into();
     cfg.server.auth.registration.max_per_ip_per_hour = 1;
-    cfg.server.auth.registration.cache_ttl = Duration::ZERO;
+    cfg.server.auth.registration.cache_ttl = Duration::from_secs(1);
     cfg.validate()?;
 
     let store: walgit_store::DynStore = MemoryStore::shared();
@@ -700,5 +727,409 @@ async fn registration_rate_limit_works_behind_in_process_tls() -> TestResult {
     // shutdown future never resolves.
     server_task.abort();
     std::mem::forget(shutdown_tx);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_namespace_claim_blocks_and_revoke_frees_it() -> TestResult {
+    let server = Server::start_with_tweak(tweak).await?;
+    let body = json!({ "namespace": "agent-claimed" });
+    let (status, first) = register(&server.base_url, body.clone()).await?;
+    ensure!(
+        status == StatusCode::CREATED,
+        "first register -> {status}: {first}"
+    );
+
+    // No repository and no principal exist yet: the reservation alone refuses
+    // a second caller (the pre-reservation takeover race).
+    let (status, second) = register(&server.base_url, body.clone()).await?;
+    ensure!(
+        status == StatusCode::BAD_REQUEST,
+        "second claim of a live namespace -> {status}: {second}"
+    );
+
+    // Admin revoke frees the namespace for the next registration.
+    let listed = admin_list_tokens(&server.base_url).await?;
+    let id = listed["tokens"]
+        .as_array()
+        .context("tokens array")?
+        .iter()
+        .find(|t| t["namespace"] == "agent-claimed")
+        .and_then(|t| t["id"].as_str())
+        .context("claiming token in list")?
+        .to_string();
+    let (status, revoked) = request(
+        &server.base_url,
+        reqwest::Method::DELETE,
+        &format!("/api/v1/registration/tokens/{id}"),
+        Some(ADMIN_TOKEN),
+        None,
+    )
+    .await?;
+    ensure!(status.is_success(), "revoke -> {status}: {revoked}");
+
+    let (status, third) = register(&server.base_url, body).await?;
+    ensure!(
+        status == StatusCode::CREATED,
+        "register after revoke -> {status}: {third}"
+    );
+    Ok(())
+}
+
+/// Every repo-scoped lane refuses a registered token outside its namespace and
+/// serves its own. Run for both `anonymous_read` settings: isolation is about
+/// the credential, not about whether anonymous readers exist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_repo_lane_isolates_a_registered_namespace() -> TestResult {
+    for anonymous_read in [false, true] {
+        lane_matrix(anonymous_read).await?;
+    }
+    Ok(())
+}
+
+async fn lane_matrix(anonymous_read: bool) -> TestResult {
+    use base64::Engine as _;
+    use ed25519_dalek::SigningKey;
+    use sha2::{Digest, Sha256};
+    use walgit_wal::collab::{Entry, sign_entry};
+
+    let server = Server::start_with_tweak(move |c| {
+        crate::registration_cfg(c, true, Duration::from_secs(1));
+        c.server.auth.anonymous_read = anonymous_read;
+    })
+    .await?;
+    let (status, issued) = register(&server.base_url, json!({})).await?;
+    ensure!(
+        status == StatusCode::CREATED,
+        "register -> {status}: {issued}"
+    );
+    let token = issued["token"].as_str().context("token")?.to_string();
+    let namespace = issued["namespace"]
+        .as_str()
+        .context("namespace")?
+        .to_string();
+
+    // Own repo: pushed with the registered token (auto-create).
+    let own_src = TestRepo::synthetic(2, 2)?;
+    let out = push(
+        &own_src,
+        &server.repo_url_with_userinfo(&namespace, "mine", "agent", &token),
+    );
+    ensure!(
+        out.status.success(),
+        "own push failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Foreign repo: created and pushed by the admin, so it exists with content.
+    let other_src = TestRepo::synthetic(3, 3)?;
+    let out = push(
+        &other_src,
+        &server.repo_url_with_userinfo("other", "private", "admin", ADMIN_TOKEN),
+    );
+    ensure!(
+        out.status.success(),
+        "admin push failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // A registered token cannot write another owner's repo either.
+    let denied = push(
+        &own_src,
+        &server.repo_url_with_userinfo("other", "private", "agent", &token),
+    );
+    ensure!(
+        !denied.status.success(),
+        "registered token pushed to another owner's repo"
+    );
+
+    let base = &server.base_url;
+    let own = |sub: &str| format!("/{namespace}/mine{sub}");
+    let foreign = |sub: &str| format!("/other/private{sub}");
+
+    // Read lanes: own 2xx, foreign 403 — identical under both anonymous_read
+    // settings (a presented credential is never downgraded to anonymous).
+    let read_lanes = [
+        (
+            "smart read",
+            own(".git/info/refs?service=git-upload-pack"),
+            foreign(".git/info/refs?service=git-upload-pack"),
+        ),
+        (
+            "api refs",
+            own("/api-browser/refs"),
+            foreign("/api-browser/refs"),
+        ),
+        (
+            "repo settings",
+            own("/api-browser/settings"),
+            foreign("/api-browser/settings"),
+        ),
+        (
+            "policy",
+            own("/api-browser/policy"),
+            foreign("/api-browser/policy"),
+        ),
+        ("bundles", own("/bundles/list"), foreign("/bundles/list")),
+        (
+            "tasks",
+            own("/api-browser/tasks"),
+            foreign("/api-browser/tasks"),
+        ),
+        (
+            "ops list",
+            own("/api-browser/ops"),
+            foreign("/api-browser/ops"),
+        ),
+    ];
+    for (lane, own_path, foreign_path) in read_lanes {
+        let (status, body) =
+            request(base, reqwest::Method::GET, &own_path, Some(&token), None).await?;
+        // `bundles` answers 404 on a repo with no bundle objects: the handler
+        // ran, which is what isolation is about.
+        let own_ok = status.is_success() || (lane == "bundles" && status == StatusCode::NOT_FOUND);
+        ensure!(own_ok, "{lane}: own read -> {status}: {body}");
+        let (status, body) = request(
+            base,
+            reqwest::Method::GET,
+            &foreign_path,
+            Some(&token),
+            None,
+        )
+        .await?;
+        ensure!(
+            status == StatusCode::FORBIDDEN,
+            "{lane}: foreign read -> {status}: {body}"
+        );
+    }
+
+    // LFS: upload under own, read back, batch; foreign upload and GET refused.
+    let lfs_bytes = b"registered-lane lfs object";
+    let oid = hex::encode(Sha256::digest(lfs_bytes));
+    let client = reqwest::Client::new();
+    let put = client
+        .put(format!(
+            "{base}{}",
+            own(&format!(".git/info/lfs/objects/{oid}"))
+        ))
+        .bearer_auth(&token)
+        .body(lfs_bytes.to_vec())
+        .send()
+        .await?;
+    ensure!(put.status().is_success(), "own LFS put -> {}", put.status());
+    let get = client
+        .get(format!(
+            "{base}{}",
+            own(&format!(".git/info/lfs/objects/{oid}"))
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await?;
+    ensure!(get.status().is_success(), "own LFS get -> {}", get.status());
+    let put_foreign = client
+        .put(format!(
+            "{base}{}",
+            foreign(&format!(".git/info/lfs/objects/{oid}"))
+        ))
+        .bearer_auth(&token)
+        .body(lfs_bytes.to_vec())
+        .send()
+        .await?;
+    ensure!(
+        put_foreign.status() == StatusCode::FORBIDDEN,
+        "foreign LFS put -> {}",
+        put_foreign.status()
+    );
+    let (status, body) = request(
+        base,
+        reqwest::Method::GET,
+        &foreign(&format!(".git/info/lfs/objects/{oid}")),
+        Some(&token),
+        None,
+    )
+    .await?;
+    ensure!(
+        status == StatusCode::FORBIDDEN,
+        "foreign LFS get -> {status}: {body}"
+    );
+    let batch = json!({
+        "operation": "download",
+        "transfers": ["basic"],
+        "objects": [{ "oid": oid, "size": lfs_bytes.len() }],
+    });
+    let (status, body) = request(
+        base,
+        reqwest::Method::POST,
+        &own(".git/info/lfs/objects/batch"),
+        Some(&token),
+        Some(batch.clone()),
+    )
+    .await?;
+    ensure!(status.is_success(), "own LFS batch -> {status}: {body}");
+    let (status, body) = request(
+        base,
+        reqwest::Method::POST,
+        &foreign(".git/info/lfs/objects/batch"),
+        Some(&token),
+        Some(batch),
+    )
+    .await?;
+    ensure!(
+        status == StatusCode::FORBIDDEN,
+        "foreign LFS batch -> {status}: {body}"
+    );
+
+    // Repo create: own namespace succeeds, another owner is refused.
+    let (status, body) = request(
+        base,
+        reqwest::Method::PUT,
+        &format!("/{namespace}/fresh"),
+        Some(&token),
+        None,
+    )
+    .await?;
+    ensure!(status.is_success(), "own repo create -> {status}: {body}");
+    let (status, body) = request(
+        base,
+        reqwest::Method::PUT,
+        "/other/fresh",
+        Some(&token),
+        None,
+    )
+    .await?;
+    ensure!(
+        status == StatusCode::FORBIDDEN,
+        "foreign repo create -> {status}: {body}"
+    );
+
+    // Collab write: a signed entry is accepted in the own namespace and
+    // refused (before the body matters) in the foreign one.
+    let key = SigningKey::from_bytes(&[9u8; 32]);
+    let public_key =
+        base64::engine::general_purpose::STANDARD.encode(key.verifying_key().to_bytes());
+    let (status, body) = request(
+        base,
+        reqwest::Method::POST,
+        &own("/api-browser/collab/principal"),
+        Some(&token),
+        Some(json!({ "principal": namespace, "public_key": public_key })),
+    )
+    .await?;
+    ensure!(
+        status.is_success(),
+        "own collab principal -> {status}: {body}"
+    );
+    let mut entry = Entry {
+        version: 1,
+        kind: "issue".into(),
+        id: "lane-card".into(),
+        actor: namespace.clone(),
+        ts: 1_760_000_000,
+        parent: String::new(),
+        refs: None,
+        body: json!({ "title": "lane" }),
+        sig: String::new(),
+    };
+    entry.sig = sign_entry(&mut entry, &key);
+    let (status, body) = request(
+        base,
+        reqwest::Method::POST,
+        &own("/api-browser/collab/entries"),
+        Some(&token),
+        Some(json!({ "entry": entry })),
+    )
+    .await?;
+    ensure!(status.is_success(), "own collab entry -> {status}: {body}");
+    let (status, body) = request(
+        base,
+        reqwest::Method::POST,
+        &foreign("/api-browser/collab/entries"),
+        Some(&token),
+        Some(json!({ "entry": "not even an entry" })),
+    )
+    .await?;
+    ensure!(
+        status == StatusCode::FORBIDDEN,
+        "foreign collab write -> {status}: {body}"
+    );
+
+    // The owner listing is filtered to the token's namespace.
+    let (status, owners) = request(
+        base,
+        reqwest::Method::GET,
+        "/api/v1/owners",
+        Some(&token),
+        None,
+    )
+    .await?;
+    ensure!(status == StatusCode::OK, "owners -> {status}: {owners}");
+    let owners = owners.as_array().context("owners array")?;
+    ensure!(
+        owners.iter().any(|o| o == namespace.as_str()),
+        "own owner missing from {owners:?}"
+    );
+    ensure!(
+        !owners.iter().any(|o| o == "other"),
+        "another owner leaked into the listing: {owners:?}"
+    );
+
+    // Anonymous reads follow the host setting; a presented foreign credential
+    // is always refused above, whatever this switch says.
+    let (status, _) = request(
+        base,
+        reqwest::Method::GET,
+        &own(".git/info/refs?service=git-upload-pack"),
+        None,
+        None,
+    )
+    .await?;
+    if anonymous_read {
+        ensure!(status == StatusCode::OK, "anonymous read -> {status}");
+    } else {
+        ensure!(
+            status == StatusCode::UNAUTHORIZED,
+            "anonymous read -> {status}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auth_mode_none_refuses_a_policy_that_enables_registration() -> TestResult {
+    // `Config::validate` refuses `registration.enabled` under mode `none`
+    // (every caller is already admin there). The runtime policy object must
+    // not be a way around that rule.
+    let server = Server::start_with_tweak(|c| {
+        c.server.auth.mode = AuthMode::None;
+        c.server.auth.anonymous_read = true;
+    })
+    .await?;
+    let (status, body) = request(
+        &server.base_url,
+        reqwest::Method::PUT,
+        "/api/v1/registration",
+        None,
+        Some(json!({ "enabled": true })),
+    )
+    .await?;
+    ensure!(
+        status == StatusCode::BAD_REQUEST,
+        "enabling registration under mode none -> {status}: {body}"
+    );
+
+    // A policy edit that does not enable it is still accepted.
+    let (status, body) = request(
+        &server.base_url,
+        reqwest::Method::PUT,
+        "/api/v1/registration",
+        None,
+        Some(json!({ "max_per_ip_per_hour": 9 })),
+    )
+    .await?;
+    ensure!(status.is_success(), "non-enabling edit -> {status}: {body}");
+    ensure!(
+        body["max_per_ip_per_hour"] == 9,
+        "policy edit did not land: {body}"
+    );
     Ok(())
 }

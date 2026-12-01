@@ -766,21 +766,26 @@ impl Authenticator {
     }
 
     /// Verify a self-service token against the bucket-backed registry.
-    /// Store failures are `Unavailable` (503), never `Invalid` (401): a 401
-    /// makes git erase a credential that may still be good.
+    /// Store failures and a spent lookup budget are `Unavailable` (503), never
+    /// `Invalid` (401): a 401 makes git erase a credential that may still be
+    /// good.
     async fn registration_principal(&self, token: &str) -> Result<Principal, AuthError> {
         let Some(registration) = &self.registration else {
             return Err(AuthError::Invalid);
         };
         match registration.lookup(token).await {
-            Ok(Some(record)) => Ok(Principal {
+            Ok(crate::registration::TokenLookup::Found(record)) => Ok(Principal {
                 name: record.principal.clone(),
                 write: true,
                 admin: false,
                 anonymous: false,
                 namespace: Some(record.namespace),
             }),
-            Ok(None) => Err(AuthError::Invalid),
+            Ok(crate::registration::TokenLookup::Unknown) => Err(AuthError::Invalid),
+            Ok(crate::registration::TokenLookup::Suppressed) => {
+                metrics::counter!("walgit_registration_lookup_suppressed_auth_total").increment(1);
+                Err(AuthError::Unavailable)
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "registration lookup failed");
                 Err(AuthError::Unavailable)
@@ -1131,6 +1136,41 @@ mod tests {
     /// Behind the edge (`client-authorization` capability) `Authorization` is the hop's own
     /// credential: with no `X-Walgit-Authorization` there is no client bearer (so the session
     /// cookie gets its turn). Without the capability, `Authorization` is the client's.
+    #[tokio::test]
+    async fn a_spent_lookup_budget_is_503_not_401() {
+        // 503 tells git "retry", 401 tells it to erase the credential. A
+        // suppressed lookup knows neither: it must take the retryable path.
+        let mut cfg = walgit_config::Config::default();
+        cfg.server.auth.mode = walgit_config::AuthMode::Token;
+        cfg.server.auth.registration.enabled = true;
+        let mut spent = crate::registration::RegistrationService::new(
+            walgit_store::memory::MemoryStore::shared(),
+            &cfg,
+        );
+        spent.spend_lookup_budget();
+        let auth = Authenticator::with_registration(&cfg, std::sync::Arc::new(spent));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            AUTHORIZATION,
+            "Bearer wgr_randomUnknownToken".parse().unwrap(),
+        );
+        assert_eq!(
+            auth.authenticate(&headers).await.unwrap_err().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        // With the budget intact the same unknown token is a real 401.
+        let intact = crate::registration::RegistrationService::new(
+            walgit_store::memory::MemoryStore::shared(),
+            &cfg,
+        );
+        let auth = Authenticator::with_registration(&cfg, std::sync::Arc::new(intact));
+        assert_eq!(
+            auth.authenticate(&headers).await.unwrap_err().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
     #[test]
     fn edge_owned_authorization_is_not_the_client() {
         let mut h = HeaderMap::new();

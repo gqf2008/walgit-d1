@@ -335,13 +335,13 @@ The full protocol, abuse gates and cache windows are in
 | method | path | who | answer |
 | --- | --- | --- | --- |
 | GET | `/_auth/register` | open | live policy view (no secrets) |
-| POST | `/_auth/register` | open | `201 {token:"wgr_…",principal,namespace,expires_at}`; `403` closed/invite, `400` namespace, `429` rate limit, `503` bucket |
+| POST | `/_auth/register` | open | `201 {token:"wgr_…",principal,namespace,expires_at}`; `403` closed/invite, `400` invalid/reserved/claimed namespace, `429` rate limit, `503` bucket |
 | GET | `/api/v1/registration` | admin | effective policy + `source` |
 | PUT | `/api/v1/registration` | admin | merge an edit into the bucket policy (runtime; no restart) |
 | DELETE | `/api/v1/registration` | admin | drop the bucket override |
 | GET | `/api/v1/registration/tokens` | admin | issued records (expired included until cleanup) |
 | DELETE | `/api/v1/registration/tokens/{id}` | admin | revoke one token (immediate on this instance; other instances within `cache_ttl`) |
-| POST | `/api/v1/registration/cleanup` | admin | reclaim expired records + audit objects past retention |
+| POST | `/api/v1/registration/cleanup` | admin | reclaim expired records, their namespace claims, orphaned claims + audit objects past retention |
 | GET | `/api/v1/registration/audit?limit=N` | admin | recent audit objects |
 
 A `wgr_` token is a `write` principal with `admin = false`: it can push,

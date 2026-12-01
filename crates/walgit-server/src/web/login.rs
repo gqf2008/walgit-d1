@@ -561,8 +561,8 @@ pub async fn refresh_session(
     resp
 }
 
-/// Only a browser-session principal may mint an access token; a registered
-/// `wgr_` principal (`namespace = Some`) may not.
+/// A principal with a self-service namespace (`wgr_`) may not mint; every
+/// other non-anonymous principal (browser session, static token) may.
 fn may_mint_access_token(p: &crate::auth::Principal) -> bool {
     p.namespace.is_none()
 }

@@ -428,7 +428,7 @@ async fn registration_cli_is_admin_only() -> Result<()> {
     let server = Server::start_with_tweak(|cfg| {
         token_mode_cfg(cfg);
         cfg.server.auth.registration.enabled = true;
-        cfg.server.auth.registration.cache_ttl = std::time::Duration::ZERO;
+        cfg.server.auth.registration.cache_ttl = std::time::Duration::from_secs(1);
         cfg.server.auth.registration.max_per_ip_per_hour = 50;
     })
     .await?;

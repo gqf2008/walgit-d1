@@ -42,6 +42,10 @@ pub const POLICY_KEY: &str = "host/auth/registration.json";
 pub const RECORD_PREFIX: &str = "host/auth/registrations/";
 /// Append-only audit objects (successful actions; failures go to the log).
 pub const AUDIT_PREFIX: &str = "host/auth/audit/";
+/// One reservation per registered namespace. A `Create` on this key wins the
+/// namespace atomically, closing the window in which two callers both pass the
+/// repository/principal probe for the same name and both receive a token.
+pub const NAMESPACE_PREFIX: &str = "host/auth/namespaces/";
 /// Policy cache lifetime. Admin writes invalidate the writer's entry; other
 /// instances observe a policy change within this bound.
 pub const POLICY_CACHE_TTL: Duration = Duration::from_secs(10);
@@ -58,9 +62,14 @@ const RESERVED_NAMESPACES: [&str; 4] = ["anonymous", "anon", "root", "admin"];
 /// Uncached `wgr_` lookups allowed per second per instance. Unknown tokens are
 /// attacker-suppliable and every miss is one bucket GET, so a flood must not
 /// turn the auth path into a bucket amplifier (and must not flush the token
-/// cache). Valid tokens normally hit the cache; under a flood the excess is
-/// treated as invalid until the next second.
+/// cache). Valid tokens normally hit the cache. Excess lookups answer
+/// "suppressed" — a 503, never a 401: the token may still be good, and a 401
+/// would make git erase it.
 const REGISTRATION_LOOKUPS_PER_SEC: u32 = 500;
+/// Capacity of the negative-answer cache. Kept separate from (and smaller
+/// than) the live-token cache so a flood of unknown tokens cannot evict the
+/// records that real clients depend on.
+const NEGATIVE_CACHE_CAPACITY: u64 = 10_000;
 
 pub fn is_registration_token(token: &str) -> bool {
     token.starts_with(TOKEN_PREFIX) && token.len() <= 256
@@ -135,8 +144,8 @@ impl RegistrationPolicy {
         if !(60..=2160 * 3600).contains(&self.token_ttl_secs) {
             return Err("token_ttl_secs must be between 60s and 90d".into());
         }
-        if self.cache_ttl_secs > 300 {
-            return Err("cache_ttl_secs must be <= 300".into());
+        if !(1..=300).contains(&self.cache_ttl_secs) {
+            return Err("cache_ttl_secs must be between 1s and 300s".into());
         }
         if self.max_per_ip_per_hour < 1 {
             return Err("max_per_ip_per_hour must be >= 1".into());
@@ -229,6 +238,17 @@ impl RegistrationRecord {
     }
 }
 
+/// The claim a registration record holds on its namespace. Released by revoke
+/// and by cleanup once expired, so a dead registration never pins a name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NamespaceReservation {
+    pub version: u32,
+    pub namespace: String,
+    pub token_id: String,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RegisterRequest {
@@ -304,6 +324,19 @@ impl From<StoreError> for RegistrationError {
     }
 }
 
+/// Outcome of verifying a presented `wgr_` token.
+#[derive(Debug, Clone)]
+pub enum TokenLookup {
+    /// A live record.
+    Found(RegistrationRecord),
+    /// Unknown, expired, revoked, or registration is disabled.
+    Unknown,
+    /// The per-instance lookup budget is spent and the answer is not known.
+    /// Callers answer 503 (retryable), never 401 (which would erase a
+    /// credential that may still be valid).
+    Suppressed,
+}
+
 #[derive(Debug)]
 pub struct IssuedToken {
     pub token: String,
@@ -345,7 +378,9 @@ pub struct RegistrationService {
     store: DynStore,
     bootstrap: RegistrationPolicy,
     policy_cache: Cache<(), Cached<(Arc<RegistrationPolicy>, &'static str)>>,
-    token_cache: Cache<String, Cached<Option<RegistrationRecord>>>,
+    /// Live records only; unknown answers live in `negative_cache`.
+    token_cache: Cache<String, Cached<RegistrationRecord>>,
+    negative_cache: Cache<String, Instant>,
     rate: DashMap<IpAddr, RateWindow>,
     reserved: Vec<String>,
     /// Lookup-budget limit and window (see [`REGISTRATION_LOOKUPS_PER_SEC`]).
@@ -384,6 +419,9 @@ impl RegistrationService {
             bootstrap: RegistrationPolicy::from_config(&cfg.server.auth.registration),
             policy_cache: Cache::builder().max_capacity(1).build(),
             token_cache: Cache::builder().max_capacity(100_000).build(),
+            negative_cache: Cache::builder()
+                .max_capacity(NEGATIVE_CACHE_CAPACITY)
+                .build(),
             rate: DashMap::new(),
             reserved,
             lookup_max: REGISTRATION_LOOKUPS_PER_SEC,
@@ -413,7 +451,18 @@ impl RegistrationService {
         }
         let value = match self.store.get_bytes(POLICY_KEY).await? {
             Some((_, bytes)) => match serde_json::from_slice::<RegistrationPolicy>(&bytes) {
-                Ok(p) => (Arc::new(p), "bucket"),
+                // A syntactically valid object can still carry an out-of-range
+                // value (an older writer, a hand edit); validate before trust.
+                Ok(p) => match p.validate() {
+                    Ok(()) => (Arc::new(p), "bucket"),
+                    Err(e) => {
+                        tracing::error!(
+                            error = %e,
+                            "registration policy object is invalid; failing closed (registration disabled until an admin fixes it)"
+                        );
+                        (Arc::new(RegistrationPolicy::default()), "bucket(corrupt)")
+                    }
+                },
                 Err(e) => {
                     tracing::error!(
                         error = %e,
@@ -453,30 +502,52 @@ impl RegistrationService {
         self.lookup_count.fetch_add(1, Ordering::Relaxed) < self.lookup_max
     }
 
+    /// Test-only: make the next uncached lookup answer `Suppressed`, so the
+    /// 503-vs-401 distinction can be exercised without 500 real misses.
+    #[cfg(test)]
+    pub(crate) fn spend_lookup_budget(&mut self) {
+        self.lookup_max = 0;
+    }
+
     fn invalidate_policy(&self) {
         self.policy_cache.invalidate(&());
     }
 
     fn invalidate_token(&self, id: &str) {
         self.token_cache.invalidate(id);
+        self.negative_cache.invalidate(id);
     }
 
-    /// Verify a presented `wgr_` token. `Ok(None)` = unknown/expired/disabled.
-    pub async fn lookup(&self, token: &str) -> Result<Option<RegistrationRecord>, StoreError> {
+    /// Verify a presented `wgr_` token. `Unknown` = unknown/expired/disabled;
+    /// `Suppressed` = the lookup budget is spent (caller must answer 503).
+    pub async fn lookup(&self, token: &str) -> Result<TokenLookup, StoreError> {
         let policy = self.policy().await?;
         if !policy.enabled {
-            return Ok(None);
+            return Ok(TokenLookup::Unknown);
         }
         let id = token_id(token);
-        if let Some(cached) = self.token_cache.get(&id)
-            && cached.at.elapsed() < Duration::from_secs(policy.cache_ttl_secs)
+        let ttl = Duration::from_secs(policy.cache_ttl_secs.max(1));
+        if let Some(cached) = self.token_cache.get(&id) {
+            if cached.at.elapsed() < ttl {
+                return Ok(if cached.value.expired(now_secs()) {
+                    TokenLookup::Unknown
+                } else {
+                    TokenLookup::Found(cached.value)
+                });
+            }
+            self.token_cache.invalidate(&id);
+        }
+        if self
+            .negative_cache
+            .get(&id)
+            .is_some_and(|at| at.elapsed() < ttl)
         {
-            return Ok(cached.value.filter(|r| !r.expired(now_secs())));
+            return Ok(TokenLookup::Unknown);
         }
         let now = now_secs();
         if !self.allow_lookup(now) {
             metrics::counter!("walgit_registration_lookup_suppressed_total").increment(1);
-            return Ok(None);
+            return Ok(TokenLookup::Suppressed);
         }
         self.store_lookups.fetch_add(1, Ordering::Relaxed);
         let key = format!("{RECORD_PREFIX}{id}");
@@ -491,14 +562,21 @@ impl RegistrationService {
             },
             None => None,
         };
-        self.token_cache.insert(
-            id,
-            Cached {
-                value: value.clone(),
-                at: Instant::now(),
-            },
-        );
-        Ok(value)
+        if let Some(rec) = value {
+            self.token_cache.insert(
+                id,
+                Cached {
+                    value: rec.clone(),
+                    at: Instant::now(),
+                },
+            );
+            Ok(TokenLookup::Found(rec))
+        } else {
+            // Negative answers have their own bounded cache; inserting one
+            // never evicts a live record.
+            self.negative_cache.insert(id, Instant::now());
+            Ok(TokenLookup::Unknown)
+        }
     }
 
     /// Issue a token. The record write is `Create` on a fresh random key, so
@@ -522,12 +600,14 @@ impl RegistrationService {
         if let Some(ip) = peer {
             self.rate_limit(ip, policy.max_per_ip_per_hour)?;
         }
-        // Validate the namespace BEFORE the invite check: otherwise
-        // (wrong invite + invalid namespace) = 403 while (right invite +
-        // invalid namespace) = 400, an oracle for the invite code.
-        let namespace = self.namespace_for(req.namespace.as_deref(), &policy).await?;
+        // Syntax only before the invite check: an invalid, out-of-prefix or
+        // reserved name is a 400 whatever the invite, and no bucket probe runs
+        // yet — a caller that lacks the invite must not learn whether an owner
+        // exists (the existence probe is the oracle this ordering removes).
+        let requested =
+            Self::requested_namespace(req.namespace.as_deref(), &policy, &self.reserved)?;
         if !policy.invite_matches(req.invite_code.as_deref()) {
-            Self::log_rejected(peer, "invite", Some(&namespace));
+            Self::log_rejected(peer, "invite", requested.as_deref());
             return Err(RegistrationError::Closed(
                 "self-service registration is closed on this host",
             ));
@@ -538,50 +618,15 @@ impl RegistrationService {
             fingerprint
         });
 
-        let mut token = String::new();
-        let mut record = None;
-        for _ in 0..4 {
-            let candidate = format!(
-                "{TOKEN_PREFIX}{}",
-                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
-            );
-            let id = token_id(&candidate);
-            let rec = RegistrationRecord {
-                version: 1,
-                id: id.clone(),
-                principal: namespace.clone(),
-                namespace: namespace.clone(),
-                created_at: now,
-                expires_at: now.saturating_add(policy.token_ttl_secs),
-                invite_fingerprint: invite_fingerprint.clone(),
-            };
-            let body =
-                serde_json::to_vec(&rec).map_err(|e| RegistrationError::Internal(e.to_string()))?;
-            match self
-                .store
-                .put_bytes(&format!("{RECORD_PREFIX}{id}"), body, PutMode::Create)
-                .await
-            {
-                Ok(_) => {
-                    token = candidate;
-                    record = Some(rec);
-                    break;
-                }
-                Err(StoreError::PreconditionFailed { .. }) => {}
-                Err(e) => return Err(RegistrationError::Store(e)),
-            }
-        }
-        let Some(record) = record else {
-            return Err(RegistrationError::Internal(
-                "could not allocate a unique registration token".into(),
-            ));
-        };
+        let (_namespace, token, record) = self
+            .issue_namespace_and_token(requested, &policy, now, invite_fingerprint)
+            .await?;
         // Prime the writer's cache: the token is usable on this instance
         // immediately, without a store round trip on the first push.
         self.token_cache.insert(
             record.id.clone(),
             Cached {
-                value: Some(record.clone()),
+                value: record.clone(),
                 at: Instant::now(),
             },
         );
@@ -608,68 +653,145 @@ impl RegistrationService {
         Ok(IssuedToken { token, record })
     }
 
-    async fn namespace_for(
-        &self,
+    /// A requested namespace after syntax checks only. No store I/O: the
+    /// existence probe must stay behind the invite gate (see `register`).
+    fn requested_namespace(
         requested: Option<&str>,
         policy: &RegistrationPolicy,
-    ) -> Result<String, RegistrationError> {
-        let requested = requested.map(str::trim).filter(|s| !s.is_empty());
-        if let Some(ns) = requested {
-            validate_namespace(ns).map_err(|e| RegistrationError::BadRequest(e.to_string()))?;
-            if !policy.namespace_prefix.is_empty()
-                && !ns.starts_with(policy.namespace_prefix.as_str())
-            {
-                return Err(RegistrationError::BadRequest(format!(
-                    "namespace must start with {:?}",
-                    policy.namespace_prefix
-                )));
-            }
-            if self
-                .reserved
-                .iter()
-                .any(|r| r.eq_ignore_ascii_case(ns))
-            {
-                return Err(RegistrationError::BadRequest(
-                    "namespace is reserved".into(),
-                ));
-            }
-            // Never let a self-service token take over an owner that already
-            // exists (repositories or a registered principal): that would hand
-            // a caller write/read access to somebody else's namespace.
-            if self.owner_exists(ns).await? {
-                return Err(RegistrationError::BadRequest(
-                    "namespace is already in use; omit namespace for a generated one".into(),
-                ));
-            }
-            return Ok(ns.to_string());
+        reserved: &[String],
+    ) -> Result<Option<String>, RegistrationError> {
+        let Some(ns) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        validate_namespace(ns).map_err(|e| RegistrationError::BadRequest(e.to_string()))?;
+        if !policy.namespace_prefix.is_empty() && !ns.starts_with(policy.namespace_prefix.as_str())
+        {
+            return Err(RegistrationError::BadRequest(format!(
+                "namespace must start with {:?}",
+                policy.namespace_prefix
+            )));
         }
+        if reserved.iter().any(|r| r.eq_ignore_ascii_case(ns)) {
+            return Err(RegistrationError::BadRequest(
+                "namespace is reserved".into(),
+            ));
+        }
+        Ok(Some(ns.to_string()))
+    }
 
-        // Generated names are random, but still check: a collision must be
-        // re-rolled, never adopted.
+    /// Existence probe, atomic reservation and record write, in that order.
+    /// A requested name fails loudly when taken; a generated one re-rolls. The
+    /// reservation (`Create` on [`NAMESPACE_PREFIX`]) names the token id, so
+    /// revoke and expiry free exactly this claim.
+    async fn issue_namespace_and_token(
+        &self,
+        requested: Option<String>,
+        policy: &RegistrationPolicy,
+        now: u64,
+        invite_fingerprint: Option<String>,
+    ) -> Result<(String, String, RegistrationRecord), RegistrationError> {
+        let expires_at = now.saturating_add(policy.token_ttl_secs);
         for _ in 0..4 {
-            let namespace = format!(
-                "{}{}",
-                if policy.namespace_prefix.is_empty() {
-                    "agent-"
-                } else {
-                    policy.namespace_prefix.as_str()
-                },
-                hex::encode(rand::random::<[u8; 8]>())
+            let namespace = if let Some(ns) = &requested {
+                if self.owner_exists(ns).await? {
+                    return Err(RegistrationError::BadRequest(
+                        "namespace is already in use; omit namespace for a generated one".into(),
+                    ));
+                }
+                ns.clone()
+            } else {
+                let mut generated = None;
+                for _ in 0..4 {
+                    let ns = format!(
+                        "{}{}",
+                        if policy.namespace_prefix.is_empty() {
+                            "agent-"
+                        } else {
+                            policy.namespace_prefix.as_str()
+                        },
+                        hex::encode(rand::random::<[u8; 8]>())
+                    );
+                    validate_namespace(&ns)
+                        .map_err(|e| RegistrationError::BadRequest(e.to_string()))?;
+                    if !self.owner_exists(&ns).await? {
+                        generated = Some(ns);
+                        break;
+                    }
+                }
+                generated.ok_or_else(|| {
+                    RegistrationError::Internal(
+                        "could not allocate an unused generated namespace".into(),
+                    )
+                })?
+            };
+            let candidate = format!(
+                "{TOKEN_PREFIX}{}",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
             );
-            validate_namespace(&namespace)
-                .map_err(|e| RegistrationError::BadRequest(e.to_string()))?;
-            if !self.owner_exists(&namespace).await? {
-                return Ok(namespace);
+            let id = token_id(&candidate);
+            if !self
+                .reserve_namespace(&namespace, &id, now, expires_at)
+                .await?
+            {
+                if requested.is_some() {
+                    return Err(RegistrationError::BadRequest(
+                        "namespace is already in use; omit namespace for a generated one".into(),
+                    ));
+                }
+                continue;
+            }
+            let rec = RegistrationRecord {
+                version: 1,
+                id: id.clone(),
+                principal: namespace.clone(),
+                namespace: namespace.clone(),
+                created_at: now,
+                expires_at,
+                invite_fingerprint: invite_fingerprint.clone(),
+            };
+            let body =
+                serde_json::to_vec(&rec).map_err(|e| RegistrationError::Internal(e.to_string()))?;
+            match self
+                .store
+                .put_bytes(&format!("{RECORD_PREFIX}{id}"), body, PutMode::Create)
+                .await
+            {
+                Ok(_) => return Ok((namespace, candidate, rec)),
+                // The token id collided with an existing record; free the
+                // reservation that names it and roll a fresh one.
+                Err(StoreError::PreconditionFailed { .. }) => {
+                    self.release_namespace(&namespace, &id).await;
+                }
+                Err(e) => {
+                    self.release_namespace(&namespace, &id).await;
+                    return Err(RegistrationError::Store(e));
+                }
             }
         }
         Err(RegistrationError::Internal(
-            "could not allocate an unused generated namespace".into(),
+            "could not allocate a unique registration token".into(),
         ))
     }
 
-    /// Does this owner already exist as a repository namespace or a registered
-    /// host principal? One prefix probe + one object HEAD; registration only.
+    /// Does this owner already exist — as a live namespace reservation, a
+    /// repository namespace, or a registered host principal? One object HEAD,
+    /// one prefix probe, one object HEAD; registration only. A corrupt
+    /// reservation fails closed (treated as taken).
     async fn owner_exists(&self, namespace: &str) -> Result<bool, RegistrationError> {
+        let key = format!("{NAMESPACE_PREFIX}{namespace}");
+        if let Some((meta, bytes)) = self.store.get_bytes(&key).await? {
+            match serde_json::from_slice::<NamespaceReservation>(&bytes) {
+                Ok(res) if res.expires_at > now_secs() => return Ok(true),
+                // Expired claim: reclaim it and keep probing.
+                Ok(_) => {
+                    let _ = self.store.delete(&key, Some(meta.version)).await;
+                }
+                Err(e) => {
+                    tracing::error!(key = %key, error = %e, "namespace reservation is not valid JSON; treating the name as taken");
+                    return Ok(true);
+                }
+            }
+        }
         let repo_prefix = format!("repos/{namespace}/");
         let mut keys = self.store.list_keys(&repo_prefix, None);
         if keys.next().await.transpose()?.is_some() {
@@ -679,6 +801,85 @@ impl RegistrationService {
             .store
             .exists(&format!("host/principals/{namespace}"))
             .await?)
+    }
+
+    /// Claim `namespace` for `token_id`. `false` = someone else holds a live
+    /// claim. An expired reservation is reclaimed with a version-guarded
+    /// delete, so a crashed registration does not pin the name forever.
+    async fn reserve_namespace(
+        &self,
+        namespace: &str,
+        token_id: &str,
+        now: u64,
+        expires_at: u64,
+    ) -> Result<bool, RegistrationError> {
+        let key = format!("{NAMESPACE_PREFIX}{namespace}");
+        let body = serde_json::to_vec(&NamespaceReservation {
+            version: 1,
+            namespace: namespace.to_string(),
+            token_id: token_id.to_string(),
+            created_at: now,
+            expires_at,
+        })
+        .map_err(|e| RegistrationError::Internal(e.to_string()))?;
+        match self
+            .store
+            .put_bytes(&key, body.clone(), PutMode::Create)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(StoreError::PreconditionFailed { .. }) => {
+                let Some((meta, bytes)) = self.store.get_bytes(&key).await? else {
+                    // Released between the Create and this GET: retry once.
+                    return match self.store.put_bytes(&key, body, PutMode::Create).await {
+                        Ok(_) => Ok(true),
+                        Err(StoreError::PreconditionFailed { .. }) => Ok(false),
+                        Err(e) => Err(RegistrationError::Store(e)),
+                    };
+                };
+                match serde_json::from_slice::<NamespaceReservation>(&bytes) {
+                    Ok(old) if old.expires_at <= now => {
+                        match self.store.delete(&key, Some(meta.version)).await {
+                            Ok(()) | Err(StoreError::NotFound { .. }) => {}
+                            Err(StoreError::PreconditionFailed { .. }) => return Ok(false),
+                            Err(e) => return Err(RegistrationError::Store(e)),
+                        }
+                        match self.store.put_bytes(&key, body, PutMode::Create).await {
+                            Ok(_) => Ok(true),
+                            Err(StoreError::PreconditionFailed { .. }) => Ok(false),
+                            Err(e) => Err(RegistrationError::Store(e)),
+                        }
+                    }
+                    Ok(_) => Ok(false),
+                    // Fail closed: never overwrite a claim we cannot read.
+                    Err(e) => {
+                        tracing::error!(key = %key, error = %e, "namespace reservation is corrupt; refusing to claim");
+                        Ok(false)
+                    }
+                }
+            }
+            Err(e) => Err(RegistrationError::Store(e)),
+        }
+    }
+
+    /// Best-effort release of a reservation this token owns. A failure is
+    /// logged: cleanup's sweep reclaims it once expired.
+    async fn release_namespace(&self, namespace: &str, token_id: &str) {
+        let key = format!("{NAMESPACE_PREFIX}{namespace}");
+        let Ok(Some((meta, bytes))) = self.store.get_bytes(&key).await else {
+            return;
+        };
+        let Ok(res) = serde_json::from_slice::<NamespaceReservation>(&bytes) else {
+            return;
+        };
+        if res.token_id != token_id {
+            return;
+        }
+        if let Err(e) = self.store.delete(&key, Some(meta.version)).await
+            && !matches!(e, StoreError::NotFound { .. })
+        {
+            tracing::warn!(key = %key, error = %e, "could not release namespace reservation");
+        }
     }
 
     /// Revoke by record id (the SHA-256 of the token). Version-guarded delete of
@@ -725,6 +926,9 @@ impl RegistrationService {
             ));
         };
         self.invalidate_token(id);
+        // Free the namespace for reuse, but only if this token still owns the
+        // claim (a later registration may have taken it after expiry).
+        self.release_namespace(&record.namespace, &record.id).await;
         tracing::info!(
             id = %id,
             principal = %record.principal,
@@ -800,8 +1004,35 @@ impl RegistrationService {
             match self.store.delete(&key, Some(meta.version)).await {
                 Ok(()) | Err(StoreError::NotFound { .. }) => {
                     self.invalidate_token(id);
+                    self.release_namespace(&rec.namespace, &rec.id).await;
                     removed += 1;
                 }
+                Err(StoreError::PreconditionFailed { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // Reservations whose record is gone (a crash between the two deletes,
+        // or a record removed out of band) or that have expired are reclaimed
+        // here too; otherwise they would pin a namespace forever.
+        let mut ns_stream = self.store.list_keys(NAMESPACE_PREFIX, None);
+        while let Some(item) = ns_stream.next().await {
+            let key = item?;
+            let Some((meta, bytes)) = self.store.get_bytes(&key).await? else {
+                continue;
+            };
+            let Ok(res) = serde_json::from_slice::<NamespaceReservation>(&bytes) else {
+                tracing::warn!(key = %key, "skipping malformed namespace reservation");
+                continue;
+            };
+            let record_gone = !self
+                .store
+                .exists(&format!("{RECORD_PREFIX}{}", res.token_id))
+                .await?;
+            if res.expires_at > now && !record_gone {
+                continue;
+            }
+            match self.store.delete(&key, Some(meta.version)).await {
+                Ok(()) | Err(StoreError::NotFound { .. }) => removed += 1,
                 Err(StoreError::PreconditionFailed { .. }) => {}
                 Err(e) => return Err(e),
             }
@@ -1067,6 +1298,14 @@ mod tests {
         RegistrationService::new(MemoryStore::shared(), &cfg)
     }
 
+    /// The live record a lookup returned, if it was a positive answer.
+    fn live_record(lookup: TokenLookup) -> Option<RegistrationRecord> {
+        match lookup {
+            TokenLookup::Found(record) => Some(record),
+            TokenLookup::Unknown | TokenLookup::Suppressed => None,
+        }
+    }
+
     fn enabled() -> walgit_config::RegistrationConfig {
         walgit_config::RegistrationConfig {
             enabled: true,
@@ -1083,7 +1322,7 @@ mod tests {
             .expect("register");
         assert!(issued.token.starts_with(TOKEN_PREFIX));
         assert!(issued.record.namespace.starts_with("agent-"));
-        let found = svc.lookup(&issued.token).await.unwrap().expect("found");
+        let found = live_record(svc.lookup(&issued.token).await.unwrap()).expect("found");
         assert_eq!(found.principal, issued.record.principal);
         // The stored object key is the token hash, never the token.
         assert!(
@@ -1098,11 +1337,11 @@ mod tests {
         svc.token_cache.insert(
             expired.id.clone(),
             Cached {
-                value: Some(expired),
+                value: expired,
                 at: Instant::now(),
             },
         );
-        assert!(svc.lookup(&issued.token).await.unwrap().is_none());
+        assert!(live_record(svc.lookup(&issued.token).await.unwrap()).is_none());
     }
 
     #[tokio::test]
@@ -1246,6 +1485,137 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_live_registration_reserves_its_namespace() {
+        let svc = service(enabled());
+        let first = svc
+            .register(
+                RegisterRequest {
+                    namespace: Some("agent-dup".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        // No repository and no principal exist yet: the reservation alone
+        // refuses the second caller (the pre-reservation takeover race).
+        let err = svc
+            .register(
+                RegisterRequest {
+                    namespace: Some("agent-dup".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RegistrationError::BadRequest(_)), "{err:?}");
+
+        let key = format!("{NAMESPACE_PREFIX}agent-dup");
+        let (_, bytes) = svc
+            .store
+            .get_bytes(&key)
+            .await
+            .unwrap()
+            .expect("reservation exists");
+        let res: NamespaceReservation = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(res.token_id, token_id(&first.token));
+
+        // Revoking frees the name for the next registration.
+        svc.revoke(&first.record.id, "admin").await.unwrap();
+        assert!(svc.store.get_bytes(&key).await.unwrap().is_none());
+        svc.register(
+            RegisterRequest {
+                namespace: Some("agent-dup".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_expired_reservation_is_reclaimed() {
+        let svc = service(enabled());
+        let stale = NamespaceReservation {
+            version: 1,
+            namespace: "agent-stale".into(),
+            token_id: "0".repeat(64),
+            created_at: 0,
+            expires_at: 1,
+        };
+        svc.store
+            .put_bytes(
+                &format!("{NAMESPACE_PREFIX}agent-stale"),
+                serde_json::to_vec(&stale).unwrap(),
+                PutMode::Create,
+            )
+            .await
+            .unwrap();
+        // A dead claim must not pin the name: the probe reclaims it.
+        svc.register(
+            RegisterRequest {
+                namespace: Some("agent-stale".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_reservation_fails_closed() {
+        let svc = service(enabled());
+        svc.store
+            .put_bytes(
+                &format!("{NAMESPACE_PREFIX}agent-broken"),
+                "not json",
+                PutMode::Create,
+            )
+            .await
+            .unwrap();
+        let err = svc
+            .register(
+                RegisterRequest {
+                    namespace: Some("agent-broken".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RegistrationError::BadRequest(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn the_owner_probe_runs_only_after_the_invite() {
+        // A caller without the invite must learn nothing about the bucket: a
+        // taken name and a free name are the same Closed refusal.
+        let mut reg = enabled();
+        reg.invite_codes = vec!["letmein".into()];
+        let svc = service(reg);
+        svc.store
+            .put_bytes("repos/agent-taken/app/manifest.pb", "m", PutMode::Create)
+            .await
+            .unwrap();
+        for ns in ["agent-taken", "agent-free"] {
+            let err = svc
+                .register(
+                    RegisterRequest {
+                        namespace: Some(ns.into()),
+                        invite_code: None,
+                    },
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, RegistrationError::Closed(_)), "{ns}: {err:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn trusted_forwarders_are_reserved_namespaces() {
         let mut cfg = walgit_config::Config::default();
         cfg.server.auth.registration = enabled();
@@ -1311,10 +1681,10 @@ mod tests {
             .register(RegisterRequest::default(), None)
             .await
             .unwrap();
-        assert!(svc.lookup(&issued.token).await.unwrap().is_some());
+        assert!(live_record(svc.lookup(&issued.token).await.unwrap()).is_some());
         let revoked = svc.revoke(&issued.record.id, "admin").await.unwrap();
         assert_eq!(revoked.unwrap().principal, issued.record.principal);
-        assert!(svc.lookup(&issued.token).await.unwrap().is_none());
+        assert!(live_record(svc.lookup(&issued.token).await.unwrap()).is_none());
         // A second revoke is a clean "already gone", not an error.
         assert!(
             svc.revoke(&issued.record.id, "admin")
@@ -1369,14 +1739,11 @@ mod tests {
     #[tokio::test]
     async fn two_instances_do_not_lose_each_others_policy_edits() {
         let s1 = service(walgit_config::RegistrationConfig::default());
-        let s2 = RegistrationService::new(
-            s1.store.clone(),
-            &{
-                let mut cfg = walgit_config::Config::default();
-                cfg.server.auth.registration = walgit_config::RegistrationConfig::default();
-                cfg
-            },
-        );
+        let s2 = RegistrationService::new(s1.store.clone(), &{
+            let mut cfg = walgit_config::Config::default();
+            cfg.server.auth.registration = walgit_config::RegistrationConfig::default();
+            cfg
+        });
         // s2 primes its policy cache from the (disabled) bootstrap.
         assert!(!s2.policy().await.unwrap().enabled);
         s1.update_policy(
@@ -1407,7 +1774,10 @@ mod tests {
     #[tokio::test]
     async fn a_corrupt_policy_fails_closed() {
         let svc = service(enabled());
-        let issued = svc.register(RegisterRequest::default(), None).await.unwrap();
+        let issued = svc
+            .register(RegisterRequest::default(), None)
+            .await
+            .unwrap();
         svc.store
             .put_bytes(POLICY_KEY, "{not json", PutMode::Overwrite)
             .await
@@ -1418,7 +1788,7 @@ mod tests {
         let (policy, source) = svc.policy_with_source().await.unwrap();
         assert!(!policy.enabled, "corrupt policy must disable registration");
         assert_eq!(source, "bucket(corrupt)");
-        assert!(svc.lookup(&issued.token).await.unwrap().is_none());
+        assert!(live_record(svc.lookup(&issued.token).await.unwrap()).is_none());
     }
 
     #[tokio::test]
@@ -1462,8 +1832,34 @@ mod tests {
         let now = now_secs();
         svc.lookup_window.store(now, Ordering::Relaxed);
         svc.lookup_count.store(0, Ordering::Relaxed);
-        let _ = svc.lookup("wgr_firstRandomTokenForTheBudgetTest").await;
-        let _ = svc.lookup("wgr_secondRandomTokenForTheBudgetTest").await;
+        let first = svc
+            .lookup("wgr_firstRandomTokenForTheBudgetTest")
+            .await
+            .unwrap();
+        assert!(
+            matches!(first, TokenLookup::Unknown),
+            "an unknown token is Unknown, not Suppressed"
+        );
+        // The negative answer is cached in its own cache, never in the
+        // live-token cache (a flood must not evict real records).
+        assert!(
+            svc.token_cache
+                .get(&token_id("wgr_firstRandomTokenForTheBudgetTest"))
+                .is_none()
+        );
+        assert!(
+            svc.negative_cache
+                .get(&token_id("wgr_firstRandomTokenForTheBudgetTest"))
+                .is_some()
+        );
+        let second = svc
+            .lookup("wgr_secondRandomTokenForTheBudgetTest")
+            .await
+            .unwrap();
+        assert!(
+            matches!(second, TokenLookup::Suppressed),
+            "a spent budget must be distinguishable from an unknown token (503, not 401)"
+        );
         assert_eq!(
             svc.store_lookups.load(Ordering::Relaxed),
             1,
@@ -1502,16 +1898,19 @@ mod tests {
             )
             .await
             .unwrap();
+        // One timestamp for creation and assertion: a millisecond tick between
+        // them would make the test assert on a different key.
+        let now_ms = now_millis();
         svc.store
             .put_bytes(
-                &format!("{AUDIT_PREFIX}{}-0000000000000001.json", now_millis()),
+                &format!("{AUDIT_PREFIX}{now_ms}-0000000000000001.json"),
                 "{}",
                 PutMode::Create,
             )
             .await
             .unwrap();
         assert_eq!(svc.cleanup_expired("admin").await.unwrap(), 2);
-        assert!(svc.lookup(&live.token).await.unwrap().is_some());
+        assert!(live_record(svc.lookup(&live.token).await.unwrap()).is_some());
         assert!(
             !svc.store
                 .exists(&format!("{AUDIT_PREFIX}1-0000000000000000.json"))
@@ -1521,10 +1920,7 @@ mod tests {
         );
         assert!(
             svc.store
-                .exists(&format!(
-                    "{AUDIT_PREFIX}{}-0000000000000001.json",
-                    now_millis()
-                ))
+                .exists(&format!("{AUDIT_PREFIX}{now_ms}-0000000000000001.json"))
                 .await
                 .unwrap(),
             "a recent audit object was deleted"

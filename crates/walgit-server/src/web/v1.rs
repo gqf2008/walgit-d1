@@ -125,7 +125,9 @@ fn host_principal_key(principal: &str) -> String {
 /// immediately on the writer instance and within the TTL everywhere else.
 /// Best effort: a failing store read surfaces as an internal error, never as a
 /// silent "unverified" fallback.
-pub(crate) async fn host_principals_map(st: &AppState) -> Result<HashMap<String, String>, ApiError> {
+pub(crate) async fn host_principals_map(
+    st: &AppState,
+) -> Result<HashMap<String, String>, ApiError> {
     if let Some(hit) = st.caches.host_principals.get(&()) {
         return Ok(hit);
     }
@@ -167,7 +169,10 @@ async fn host_principals(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    st.auth.require_read(&headers).await.map_err(ApiError::from)?;
+    st.auth
+        .require_read(&headers)
+        .await
+        .map_err(ApiError::from)?;
     let map = host_principals_map(&st).await?;
     Ok(json_swr(&map, None).into_response(&headers))
 }
@@ -181,7 +186,11 @@ async fn host_principal_put(
     Path(principal): Path<String>,
     Json(body): Json<HostPrincipalPut>,
 ) -> Result<Response, ApiError> {
-    let auth = st.auth.require_write(&headers).await.map_err(ApiError::from)?;
+    let auth = st
+        .auth
+        .require_write(&headers)
+        .await
+        .map_err(ApiError::from)?;
     if !auth.anonymous && auth.name != principal {
         return Err(ApiError::Forbidden);
     }
@@ -217,7 +226,11 @@ async fn host_principal_delete(
     headers: HeaderMap,
     Path(principal): Path<String>,
 ) -> Result<Response, ApiError> {
-    let auth = st.auth.require_write(&headers).await.map_err(ApiError::from)?;
+    let auth = st
+        .auth
+        .require_write(&headers)
+        .await
+        .map_err(ApiError::from)?;
     if !auth.anonymous && auth.name != principal {
         return Err(ApiError::Forbidden);
     }
@@ -249,7 +262,10 @@ async fn registration_policy_get(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    st.auth.require_admin(&headers).await.map_err(ApiError::from)?;
+    st.auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
     let (policy, source) = st
         .registration
         .policy_with_source()
@@ -264,7 +280,18 @@ async fn registration_policy_put(
     headers: HeaderMap,
     Json(edit): Json<crate::registration::PolicyEdit>,
 ) -> Result<Response, ApiError> {
-    let admin = st.auth.require_admin(&headers).await.map_err(ApiError::from)?;
+    let admin = st
+        .auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
+    // Same rule as `Config::validate`: mode `none` already hands every caller
+    // write, so registering agents there widens nothing and must stay off.
+    if edit.enabled == Some(true) && st.cfg.server.auth.mode == walgit_config::AuthMode::None {
+        return Err(ApiError::BadRequest(
+            "registration.enabled needs auth.mode = token or oidc".into(),
+        ));
+    }
     let policy = st
         .registration
         .update_policy(&edit, &admin.name)
@@ -278,7 +305,11 @@ async fn registration_policy_delete(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let admin = st.auth.require_admin(&headers).await.map_err(ApiError::from)?;
+    let admin = st
+        .auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
     st.registration
         .reset_policy(&admin.name)
         .await
@@ -292,7 +323,10 @@ async fn registration_tokens(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    st.auth.require_admin(&headers).await.map_err(ApiError::from)?;
+    st.auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -321,7 +355,11 @@ async fn registration_revoke(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let admin = st.auth.require_admin(&headers).await.map_err(ApiError::from)?;
+    let admin = st
+        .auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
     match st
         .registration
         .revoke(&id, &admin.name)
@@ -344,7 +382,11 @@ async fn registration_cleanup(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let admin = st.auth.require_admin(&headers).await.map_err(ApiError::from)?;
+    let admin = st
+        .auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
     let removed = st
         .registration
         .cleanup_expired(&admin.name)
@@ -364,7 +406,10 @@ async fn registration_audit(
     headers: HeaderMap,
     Query(query): Query<AuditQuery>,
 ) -> Result<Response, ApiError> {
-    st.auth.require_admin(&headers).await.map_err(ApiError::from)?;
+    st.auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
     let limit = query.limit.unwrap_or(100).clamp(1, 1000);
     let mut keys: Vec<String> = Vec::new();
     let mut stream = st.store.list_keys(crate::registration::AUDIT_PREFIX, None);
@@ -389,8 +434,11 @@ fn registration_error(e: crate::registration::RegistrationError) -> ApiError {
     match e {
         crate::registration::RegistrationError::Closed(_) => ApiError::Forbidden,
         crate::registration::RegistrationError::BadRequest(msg) => ApiError::BadRequest(msg),
-        crate::registration::RegistrationError::RateLimited { retry_after } => {
-            ApiError::ServiceUnavailable(format!("rate limited; retry after {retry_after}s"))
+        // These handlers are admin-only and never take the per-IP registration
+        // rate limit (`register` is the only caller); if one did, it is a bug,
+        // so it must not masquerade as a retryable 503.
+        crate::registration::RegistrationError::RateLimited { .. } => {
+            ApiError::Internal("registration rate limit reached on an admin route".into())
         }
         crate::registration::RegistrationError::Store(e) => ApiError::from(e),
         crate::registration::RegistrationError::Internal(msg) => ApiError::Internal(msg),

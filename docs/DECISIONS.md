@@ -952,3 +952,39 @@
     keeps `repo_*` and `wal_ls`". The rest of D64, D67, D70 and D71 stands:
     in particular, agents are still told one interface family per job — git for
     repository reads, `wg mcp` for collaboration.
+
+- **D73** **Self-service registration is a bucket-backed credential under
+  `host/auth/*`, scoped to one namespace, one instance one bucket (2026-12-01,
+  cc-ai-self-register).** Agents without pre-provisioned credentials can mint a
+  short-lived `wgr_` token over HTTP (`POST /_auth/register`) when the host
+  enables it. The token is not a new auth mode: `token` and `oidc` hosts accept
+  it alongside their existing credentials, and every verification is a direct
+  bucket GET by the token's SHA-256 (never a LIST), with a bounded per-instance
+  cache.
+  - **State is bucket state.** The policy (`host/auth/registration.json`), one
+    immutable record per token (`host/auth/registrations/<sha256>`), the
+    namespace claims (`host/auth/namespaces/<ns>`) and the audit objects
+    (`host/auth/audit/…`) are the source of truth, so a registration, a revoke
+    or a policy change takes effect at runtime — no restart, no config edit —
+    and survives a restart. Admin revocation is version-guarded; the revoking
+    instance is immediate, other instances converge within `cache_ttl_secs`
+    (≤ 300 s, default 30 s).
+  - **One namespace per token, enforced everywhere.** A registered principal
+    reads and writes only repositories whose owner equals its namespace:
+    `require_read_repo`/`require_write_repo` on every repo lane plus a
+    fail-closed check in the repo dispatcher. The namespace is claimed with a
+    `Create` on `host/auth/namespaces/<ns>`, so a live registration holds its
+    name even before it pushes, and revoke/expiry releases it. Existence probes
+    run only after the invite gate; a spent lookup budget answers `503`, never
+    `401`.
+  - **One instance, one bucket.** A registration belongs to the instance (and
+    therefore the bucket) that issued it. There is no cross-team routing inside
+    an instance: isolation between organizations is "one instance + one bucket
+    + its own credentials", which the tray multi-instance manager and `wg`
+    multi-instance profiles carry. Running several instances against one bucket
+    shares the registry (all of them verify all tokens) and is consistent
+    because every decision is a CAS on bucket objects.
+  - **Fail closed.** Corrupt or out-of-range policy objects disable
+    registration; `auth.mode = none` neither enables it in config nor through a
+    runtime policy edit; unknown tokens are `401`, but store failures and a
+    budget-suppressed lookup are `503`.

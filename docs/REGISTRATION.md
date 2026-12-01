@@ -74,19 +74,33 @@ upload-pack/receive-pack, LFS, bundles, the JSON API, ops/tasks). Anonymous
 callers keep the `server.auth.anonymous_read` switch semantics; a registered
 token is not anonymous, so it is scoped even when anonymous reading is on. The
 owner listing (`GET /api/v1/owners`) and the repo list (`GET /`) are filtered to
-the token's namespace. A registered token also cannot mint a long-lived
-`wgt_` access token (`POST /_auth/tokens` → `403`).
+the token's namespace. A registered token also cannot mint a `wgt_` access
+token: `POST /_auth/tokens` answers `403` when issued tokens are enabled
+(`server.auth.session_secret` set), and `501` when they are off — which is the
+usual answer in a pure `token`-mode host.
 
-**Gate order.** Rate limit → namespace validation and ownership check → invite
-code → issue. Namespace errors are checked before the invite so a wrong invite
-with an invalid namespace is `400`, not `403`; there is no invite oracle.
-Every POST counts toward the per-IP limit, including a wrong invite.
+**Namespace claim.** A successful registration writes
+`host/auth/namespaces/<namespace>` with `PutMode::Create`: the name is claimed
+atomically, so two callers cannot both hold it even while neither has a
+repository or a principal yet. The claim names the token id; revoking the token
+deletes it, and an expired claim is reclaimed by the next probe or by the admin
+cleanup. A second registration for a name that is claimed, already a repository
+owner, or a registered host principal answers `400`.
+
+**Gate order.** Rate limit → namespace *syntax* (valid owner, prefix,
+reserved) → invite code → existence probe and namespace claim → issue. Syntax
+is judged before the invite so a wrong invite with an invalid namespace is
+`400`, not `403`; the existence probe runs **after** the invite, so a caller
+without the invite cannot use the endpoint to enumerate owners. Attempts that
+reach `register()` count toward the per-IP limit, including a wrong invite; a
+body that the HTTP layer rejects (not JSON, over 16 KiB) and a call made while
+the window is closed do not.
 
 Failure shapes:
 
 | status | when | body |
 | --- | --- | --- |
-| `400` | malformed body, invalid/reserved namespace, prefix mismatch | reason |
+| `400` | malformed body, invalid/reserved/prefix-mismatched namespace, or a namespace already claimed by a live registration, a repository owner, or a host principal | reason |
 | `403` | registration disabled, outside the window, or **invite required/rejected** (deliberately one answer — no gate oracle) | `self-service registration is closed on this host` |
 | `429` | per-IP limit reached; `Retry-After` in seconds | reason |
 | `503` | the bucket is unavailable (retryable) | reason |
@@ -145,7 +159,8 @@ list to replace them. The merged policy is validated before anything is written
 | --- | --- |
 | `host/auth/registration.json` | the live policy (admin override; JSON) |
 | `host/auth/registrations/<sha256(token)>` | one immutable record: id, principal, namespace, `created_at`, `expires_at`, invite fingerprint |
-| `host/auth/audit/<millis>-<rand>.json` | successful register / revoke / cleanup / policy change; the admin cleanup reclaims objects older than 30 days, so the audit prefix is bounded |
+| `host/auth/namespaces/<namespace>` | the live claim on a namespace: token id, `created_at`, `expires_at` |
+| `host/auth/audit/<millis>-<rand>.json` | successful register / revoke / cleanup / policy change; the admin cleanup reclaims objects older than 30 days, so the audit prefix is bounded **whenever an admin runs cleanup** (nothing rotates it automatically) |
 
 The plaintext token is **never stored**: the object key is its SHA-256, which is
 also the `id` used by the admin API. Losing the bucket does not leak usable
@@ -166,10 +181,14 @@ recover. Policy edits and `reset` are version-guarded CAS operations; an edit
 reads the bytes and version in one GET, so two instances editing different
 fields keep both changes.
 
-`cache_ttl_secs` is capped at 300 s. The auth hot path is one cached lookup by
+`cache_ttl_secs` is between 1 s and 300 s (config and runtime policy alike: 0
+would disable the cache entirely). The auth hot path is one cached lookup by
 token hash: a bucket `GET` only on a cache miss. It never lists the prefix.
-Failures to read the bucket surface as `503`/`Unavailable` (never as a `401`,
-which would make git erase a possibly-good credential).
+Live records and negative ("no such token") answers use separate caches, so a
+flood of unknown tokens cannot evict the records real clients depend on.
+Failures to read the bucket, and a lookup budget that is spent, surface as
+`503`/`Unavailable` (never as a `401`, which would make git erase a
+possibly-good credential).
 
 Atomicity:
 
@@ -196,17 +215,22 @@ Atomicity:
    touch another owner's repositories or host settings. The requested namespace
    must honour `namespace_prefix`, so the default `agent-` keeps machine
    accounts visibly separate from human/org owners. A **requested** namespace
-   that already exists (any repository under that owner, or a registered host
-   principal) is refused: a self-service token cannot take over an existing
-   owner. Generated names are random and re-rolled on collision. With an empty
-   `namespace_prefix`, a generated name still starts with `agent-`; a
+   that is already claimed by a live registration, exists as a repository owner,
+   or is a registered host principal is refused: a self-service token cannot
+   take over an existing or freshly claimed owner (the claim is a `Create` on
+   `host/auth/namespaces/<namespace>`, so even the window before the first push
+   is covered). Generated names are random and re-rolled on collision. With an
+   empty `namespace_prefix`, a generated name still starts with `agent-`; a
    client-requested name may be any valid owner.
 5. **Short TTL.** Default 24 h (`token_ttl_secs`); an issued token must be
    renewed by registering again. Expired records are rejected on every lookup
    and reclaimed by the admin cleanup.
 6. **Per-IP rate limit.** Default 5 registration attempts per hour per instance,
-   in memory; `429` + `Retry-After`. Every POST counts, including a wrong
-   invite, so an invite code cannot be brute-forced without touching the limit.
+   in memory; `429` + `Retry-After`. Every attempt that reaches the handler
+   counts, including a wrong invite, so an invite code cannot be brute-forced
+   without touching the limit. (Two shapes never count: a body the HTTP layer
+   rejects with `400` before `register()` runs, and a call answered `403`
+   because registration is closed — neither does bucket work.)
    IPv6 callers are aggregated to their `/64` (an IPv4-mapped address is keyed
    as IPv4), so rotating the interface identifier does not reset the budget.
 7. **Random names.** With no `namespace` request, the server generates
@@ -215,10 +239,11 @@ Atomicity:
 8. **Bounded unauthenticated lookups.** A random `wgr_` token is
    attacker-suppliable; an uncached miss would otherwise be one bucket GET.
    Each instance caps uncached token lookups at 500/s (a fixed budget): beyond
-   it, tokens are treated as invalid until the next second, without a bucket
-   read. Valid tokens normally hit the cache; the trade-off is that a flood can
-   briefly throttle legitimate cold lookups. The suppression is counted in
-   `walgit_registration_lookup_suppressed_total`.
+   it, the lookup is answered `503` (retryable) until the next second, without
+   a bucket read — deliberately **not** `401`, which would make git erase a
+   credential that may still be good. Valid tokens normally hit the cache; the
+   trade-off is that a flood can briefly throttle legitimate cold lookups. The
+   suppression is counted in `walgit_registration_lookup_suppressed_total`.
 
 Not implemented (deliberate): ed25519 challenge–response as a registration
 gate. `wg auth register` *does* register the caller's ed25519 public key as its
@@ -283,10 +308,11 @@ code. The policy object is read by the new code only; old binaries ignore it.
 * **Cross-instance revoke is bounded by `cache_ttl_secs`** (default 30 s, max
   300 s). The revoking instance is immediate; the window is the price of not
   reading the bucket on every request.
-* **Client-chosen namespaces are first-come-first-served.** Two callers asking
-  for the same namespace share it. The default random name and the invite code
-  are the intended shape; a host that lets strangers choose names accepts that
-  squatters may take an unused name first.
+* **Client-chosen namespaces are first-come-first-served, but exclusive.** The
+  first caller to claim a name holds it until the token is revoked or expires;
+  a squatter can still take an unused name first, which is why the default
+  random name and the invite code are the intended shape. A registration that
+  is never used still pins its name for the token TTL.
 * **Audit is best effort for the bucket copy.** A successful action is logged
   even when the audit object write fails; the structured server log (stderr) is
   the second copy.
@@ -310,6 +336,14 @@ code. The policy object is read by the new code only; old binaries ignore it.
   `dispatch_route`, not for a new router mounted elsewhere).
 * **CLI credentials on the command line.** `--token` is visible in `ps` and
   shell history; prefer `WALGIT_TOKEN` (the flag exists for compatibility).
+* **Invite codes passed as CLI flags are visible too.** `wg auth register
+  --invite <code>` (and the `walgit` equivalent) puts the code in the process
+  argv, readable by other local users through `ps` for as long as the command
+  runs, and in shell history. Prefer the environment/credential-file form where
+  it exists, or treat the code as rotating material.
+* **Audit rotation is admin-driven.** Objects older than 30 days are reclaimed
+  only when an admin runs the cleanup; a host that never runs it keeps an
+  unbounded `host/auth/audit/` prefix (and the audit listing grows with it).
 
 ## Bootstrap configuration
 
@@ -322,7 +356,7 @@ closes_at = 0
 token_ttl = "24h"            # 60s .. 90d
 namespace_prefix = "agent-"  # empty = any valid owner
 max_per_ip_per_hour = 5
-cache_ttl = "30s"            # cross-instance revocation window, <= 300s
+cache_ttl = "30s"            # cross-instance revocation window, 1s .. 300s
 ```
 
 These are **bootstrap defaults**: once an admin writes
