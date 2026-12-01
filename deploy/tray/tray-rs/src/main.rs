@@ -1033,12 +1033,10 @@ fn run_stdout(program: &str, args: &[&str]) -> (i32, String) {
 /// Per-instance menu rows kept for live refresh (I4/I5): status text, and the
 /// start/stop rows that must be disabled while another action is in flight.
 struct InstanceHandle {
-    name: String,
+    row: instances::Row,
     status: MenuItem,
     start: MenuItem,
     stop: MenuItem,
-    target: Option<String>,
-    error: Option<String>,
 }
 
 // ---------- macOS reopen 钩子(#200, D63) ----------
@@ -1650,9 +1648,6 @@ struct App {
     available_sha: String,   // 源码升级目标
     release: Option<ReleaseInfo>,
     note: String,
-    /// Registered instances (empty on a legacy single-instance install: the
-    /// menu then has no "实例" submenu and behaves exactly as before).
-    instances: Vec<instances::Row>,
     /// Menu rows per instance, refreshed on every rebuild (I4) and disabled
     /// while any action is in flight (I5).
     instance_ui: Vec<InstanceHandle>,
@@ -1914,18 +1909,12 @@ impl App {
         // is read once, but the servers move) and follow the same busy guard
         // as the global verbs (I4/I5).
         for h in &self.instance_ui {
-            let (open, healthy) = match &h.target {
+            let target = h.row.listen.as_deref().and_then(instances::probe_target);
+            let (open, healthy) = match &target {
                 Some(a) => (addr_open(a), healthz_at(a).is_some()),
                 None => (false, false),
             };
-            let text = match (&h.target, &h.error) {
-                (_, Some(e)) => format!("{}: 配置不可用 — {e}", h.name),
-                (Some(a), None) if open && healthy => format!("{}: 运行中 · 健康 — {a}", h.name),
-                (Some(a), None) if open => format!("{}: 运行中 · /healthz 无响应 — {a}", h.name),
-                (Some(a), None) => format!("{}: 已停止 — {a}", h.name),
-                (None, None) => format!("{}: 地址未知", h.name),
-            };
-            h.status.set_text(text);
+            h.status.set_text(h.row.status_text(open, healthy));
             #[cfg(target_os = "windows")]
             {
                 h.start.set_text("启动(Windows 不支持)");
@@ -1935,7 +1924,7 @@ impl App {
             }
             #[cfg(not(target_os = "windows"))]
             {
-                let enabled = self.busy == 0 && h.target.is_some();
+                let enabled = self.busy == 0 && h.row.listen.is_some();
                 h.start.set_enabled(enabled);
                 h.stop.set_enabled(enabled);
             }
@@ -2015,10 +2004,10 @@ impl ApplicationHandler<Msg> for App {
                 match verb {
                     "log" => {
                         let path = self
-                            .instances
+                            .instance_ui
                             .iter()
-                            .find(|r| r.name == name)
-                            .map(|r| r.log.clone())
+                            .find(|h| h.row.name == name)
+                            .map(|h| h.row.log.clone())
                             .unwrap_or_default();
                         if let Err(e) = open_log(&path) {
                             self.service_note = format!("{name}: {e}");
@@ -2379,12 +2368,10 @@ fn main() {
             let _ = sub.append_items(&[&state, &start, &stop, &log]);
             let _ = menu_i.append(&sub);
             instance_ui.push(InstanceHandle {
-                name: row.name.clone(),
+                row: row.clone(),
                 status: state,
                 start,
                 stop,
-                target,
-                error: row.error.clone(),
             });
         }
     }
@@ -2441,7 +2428,6 @@ fn main() {
         available_sha: String::new(),
         release: None,
         note: String::new(),
-        instances: instance_rows,
         instance_ui,
         detect_epoch: DetectEpoch::default(),
         next_auto_detect: detect_enabled.then(|| Instant::now() + Duration::from_secs(30)),

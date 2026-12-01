@@ -229,11 +229,8 @@ async fn start(config: &Path, listen: &str, home: &Path, log: &Path, isolated: b
     // instance prefers its own `<state dir>/.r2-credentials` and only falls
     // back to the deploy home when that file is absent or empty — two
     // instances with different buckets must not share one S3 key by accident.
-    let mut creds = credential_env(home);
-    if creds.is_empty() {
-        creds = credential_env(&walgit_config::deploy_home());
-    }
-    for (k, v) in creds {
+    let deploy = walgit_config::deploy_home();
+    for (k, v) in credential_env(credentials_home(home, &deploy)) {
         cmd.env(k, v);
     }
     // Instance starts do not inherit process-wide config overrides (`PORT`,
@@ -449,7 +446,33 @@ fn pid_is_walgit(pid: u32) -> bool {
     else {
         return false;
     };
-    out.status.success() && String::from_utf8_lossy(&out.stdout).contains("walgit")
+    out.status.success() && argv0_is_walgit(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The process image we are willing to signal: `walgit` or `walgit-server`
+/// (argv[0] basename). A command line that merely mentions "walgit"
+/// somewhere — an editor, a `tail` — is not a server.
+fn argv0_is_walgit(cmdline: &str) -> bool {
+    let first = cmdline.split_whitespace().next().unwrap_or("");
+    let base = Path::new(first)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    base == "walgit" || base == "walgit-server"
+}
+
+/// Where object-store credentials come from: the instance's own
+/// `<state dir>/.r2-credentials` when it exists, else the deploy home's file.
+/// An instance that wants different S3 credentials therefore only has to
+/// drop a file next to its pidfile; sharing the deploy-home file is then an
+/// explicit fallback, not an accident.
+#[cfg(not(windows))]
+fn credentials_home<'a>(home: &'a Path, deploy: &'a Path) -> &'a Path {
+    if home.join(".r2-credentials").is_file() {
+        home
+    } else {
+        deploy
+    }
 }
 
 /// `<home>/.r2-credentials` as KEY=VALUE (`export ` tolerated): the object
@@ -1796,6 +1819,34 @@ mod tests {
         assert_eq!(sid, pid, "child must lead its own session");
         let _ = child.kill();
         let _ = child.wait();
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod service_identity_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::{argv0_is_walgit, credentials_home};
+
+    #[test]
+    fn only_a_walgit_image_is_signalable() {
+        assert!(argv0_is_walgit("/usr/local/bin/walgit serve --config x"));
+        assert!(argv0_is_walgit("walgit-server"));
+        assert!(!argv0_is_walgit("vim /tmp/walgit.pid"));
+        assert!(!argv0_is_walgit("tail -f /var/log/walgit.log"));
+        assert!(!argv0_is_walgit(""));
+    }
+
+    #[test]
+    fn an_instance_prefers_its_own_credentials_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("instance");
+        let deploy = dir.path().join("deploy");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&deploy).unwrap();
+        assert_eq!(credentials_home(&local, &deploy), deploy.as_path());
+        std::fs::write(local.join(".r2-credentials"), "AWS_ACCESS_KEY_ID=x\n").unwrap();
+        assert_eq!(credentials_home(&local, &deploy), local.as_path());
     }
 }
 
