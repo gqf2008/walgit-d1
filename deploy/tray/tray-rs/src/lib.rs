@@ -5,5 +5,6 @@
 //! updater orchestration in this library gives the tray and helper one contract
 //! while the two binaries retain separate process lifetimes.
 
+pub mod instances;
 pub mod release;
 pub mod upgrade_helper;

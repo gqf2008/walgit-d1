@@ -25,7 +25,7 @@
 
 mod bootstrap;
 mod cli_entry;
-mod instances;
+use walgit_tray::instances;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

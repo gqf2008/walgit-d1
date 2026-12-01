@@ -112,6 +112,26 @@ mod tests {
     }
 
     #[test]
+    fn the_status_line_distinguishes_running_from_healthy() {
+        let row = Row {
+            name: "a".into(),
+            listen: Some("127.0.0.1:8080".into()),
+            state_dir: "/s".into(),
+            log: "/s/server.log".into(),
+            bucket: None,
+            error: None,
+        };
+        assert!(row.status_text(false, false).contains("已停止"));
+        assert!(row.status_text(true, false).contains("/healthz 无响应"));
+        assert!(row.status_text(true, true).contains("健康"));
+        let broken = Row {
+            error: Some("bad".into()),
+            ..row
+        };
+        assert!(broken.status_text(true, true).contains("配置不可用"));
+    }
+
+    #[test]
     fn item_ids_round_trip() {
         let id = item_id("start", "local");
         assert_eq!(id, "inst:start:local");
