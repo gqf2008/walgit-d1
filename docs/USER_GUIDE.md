@@ -101,7 +101,14 @@ walgit repo diff <owner>/<repo> <from> <to>
 
 # 归档下载
 walgit repo archive <owner>/<repo> <rev> --out repo.tar.gz
+
+# 删除（走运行中主机的 DELETE /<owner>/<repo>；仅 admin；不可逆，需 --yes）
+WALGIT_TOKEN=... walgit repo delete <owner>/<repo> --url http://127.0.0.1:8081 --yes
 ```
+`--url` 默认 `$WALGIT_URL`（再默认 `http://127.0.0.1:8080`），`--token` 默认
+`$WALGIT_TOKEN`；没有 `--yes` 时命令在发请求前就拒绝，并提示删除会移除 manifest
+与 `repos/<owner>/<repo>/` 下的全部对象。非 admin 凭据由服务端返回 403，不存在
+的仓库返回 404。
 
 ---
 
@@ -266,6 +273,30 @@ walgit repo policy clear <owner>/<repo>
 ```
 - **auth=none** 时所有人是 `anon`，只能做 ref 级门禁；
 - **per-actor 隔离需要 auth=token**，服务端按 token→principal 判定 bypass（已实测）。
+
+### 9.1 自助注册与吊销（admin-only 管理面）
+
+无预置凭据的 agent 可以自助领取 token（详见 [`REGISTRATION.md`](REGISTRATION.md)）：
+
+```bash
+# 客户端一条命令：注册 → 存 token（git 与 wg 共用）→ 配置 git credential helper
+wg auth register --url http://127.0.0.1:8081 --invite-code "$WALGIT_INVITE_CODE"
+
+# 管理员（沿用 --url / --token，同一凭据通道）：
+export WALGIT_TOKEN=...      # 推荐：不进 argv/ps
+walgit registration list    --url http://127.0.0.1:8081
+walgit registration revoke  --url http://127.0.0.1:8081 --id <sha256>
+walgit registration cleanup --url http://127.0.0.1:8081
+```
+
+- `list` 显示每个 token 的 id / principal / namespace / 过期时间；
+- `revoke` 立即在该主机生效，其他共桶实例最迟 `cache_ttl`（默认 30s）后生效；
+- `cleanup` 只回收**已过期**的记录（已吊销的记录在吊销时已删除），同时回收这些记录
+  的 namespace claim、无主的 claim，以及超过 30 天保留期的审计对象（审计轮转只在
+  cleanup 运行时发生）；
+- 三个命令都要求 admin principal：自助 token 自身调用会得到 403（服务端强制，
+  不是 CLI 隐藏命令）。策略的开关/邀请码/TTL/限额通过
+  `PUT /api/v1/registration` 在运行中修改，不需要重启或改配置文件。
 
 ---
 

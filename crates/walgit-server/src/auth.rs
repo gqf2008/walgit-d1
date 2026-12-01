@@ -64,6 +64,10 @@ pub struct Principal {
     /// Independent of `write` (push and repository creation).
     pub admin: bool,
     pub anonymous: bool,
+    /// `Some(namespace)` for a self-service registered token: writes are
+    /// confined to repositories whose owner equals this namespace. `None`
+    /// for config tokens, OIDC identities and anonymous readers.
+    pub namespace: Option<String>,
 }
 
 impl Principal {
@@ -73,7 +77,22 @@ impl Principal {
             write: false,
             admin: false,
             anonymous: true,
+            namespace: None,
         }
+    }
+
+    /// May this principal touch repositories owned by `owner`? A registered
+    /// principal is confined to its namespace for **reads and writes**; every
+    /// other credential keeps the historical host-wide access.
+    pub fn may_access_repo(&self, owner: &str) -> bool {
+        // Repository owners are case-sensitive; the confinement follows them
+        // exactly so `agent-x` cannot reach `Agent-X`'s repositories.
+        self.namespace.as_deref().is_none_or(|ns| ns == owner)
+    }
+
+    /// Historical name used by write paths; identical rule.
+    pub fn can_write_repo(&self, owner: &str) -> bool {
+        self.may_access_repo(owner)
     }
 }
 
@@ -384,6 +403,8 @@ pub struct Authenticator {
     access_token_ttl: Duration,
     oauth_client_id: Option<String>,
     oauth_client_secret: Option<String>,
+    /// Self-service token lookup; `None` in unit tests built without a store.
+    registration: Option<Arc<crate::registration::RegistrationService>>,
 }
 
 impl Authenticator {
@@ -393,19 +414,34 @@ impl Authenticator {
             issuer: cfg.server.auth.issuer.trim_end_matches('/').to_string(),
             discovery: Mutex::new(None),
         });
-        Self::build(cfg, source.clone(), Some(source))
+        Self::build(cfg, source.clone(), Some(source), None)
+    }
+
+    /// The production shape: static/OIDC credentials plus self-service tokens
+    /// verified through the bucket-backed [`crate::registration::RegistrationService`].
+    pub fn with_registration(
+        cfg: &walgit_config::Config,
+        registration: Arc<crate::registration::RegistrationService>,
+    ) -> Arc<Self> {
+        let source = Arc::new(HttpOidcSource {
+            client: reqwest::Client::new(),
+            issuer: cfg.server.auth.issuer.trim_end_matches('/').to_string(),
+            discovery: Mutex::new(None),
+        });
+        Self::build(cfg, source.clone(), Some(source), Some(registration))
     }
 
     /// Construct an authenticator with an injectable JWKS source (tests: no network; the
     /// browser sign-in endpoints are unavailable).
     pub fn with_key_source(cfg: &walgit_config::Config, keys: Arc<dyn JwksSource>) -> Arc<Self> {
-        Self::build(cfg, keys, None)
+        Self::build(cfg, keys, None, None)
     }
 
     fn build(
         cfg: &walgit_config::Config,
         keys: Arc<dyn JwksSource>,
         discovery: Option<Arc<HttpOidcSource>>,
+        registration: Option<Arc<crate::registration::RegistrationService>>,
     ) -> Arc<Self> {
         let auth = &cfg.server.auth;
         let oauth_client_id = auth.oauth_client_id.clone().filter(|s| !s.is_empty());
@@ -461,6 +497,7 @@ impl Authenticator {
             access_token_ttl: auth.access_token_ttl,
             oauth_client_id,
             oauth_client_secret: auth.oauth_client_secret.clone().filter(|s| !s.is_empty()),
+            registration,
         })
     }
 
@@ -648,6 +685,7 @@ impl Authenticator {
                 write: caller.write,
                 admin: self.is_admin(forwarded),
                 anonymous: false,
+                namespace: None,
             });
         }
         Ok(caller)
@@ -661,6 +699,7 @@ impl Authenticator {
                 write: st.write,
                 admin: st.admin,
                 anonymous: false,
+                namespace: None,
             }));
         }
         if tok.starts_with(ACCESS_TOKEN_PREFIX) {
@@ -679,14 +718,24 @@ impl Authenticator {
                 write: true,
                 admin: true,
                 anonymous: false,
+                namespace: None,
             }),
             AuthMode::Token => {
                 let presented =
                     bearer_token(headers).or_else(|| basic_credentials(headers).map(|(_, p)| p));
                 match presented {
-                    Some(tok) => self
-                        .opaque_token_principal(&tok)
-                        .unwrap_or(Err(AuthError::Invalid)),
+                    // Static and issued tokens keep precedence: an operator's
+                    // existing `wgr_…`-looking static token must not be
+                    // reinterpreted as a self-service registration.
+                    Some(tok) => {
+                        if let Some(r) = self.opaque_token_principal(&tok) {
+                            r
+                        } else if crate::registration::is_registration_token(&tok) {
+                            self.registration_principal(&tok).await
+                        } else {
+                            Err(AuthError::Invalid)
+                        }
+                    }
                     None => Ok(Principal::anonymous()),
                 }
             }
@@ -695,16 +744,51 @@ impl Authenticator {
                     if let Some(r) = self.opaque_token_principal(&tok) {
                         return r;
                     }
+                    if crate::registration::is_registration_token(&tok) {
+                        return self.registration_principal(&tok).await;
+                    }
                     return self.verify_id_token(&tok, &[]).await;
                 }
                 if let Some((_, pass)) = basic_credentials(headers) {
-                    return self
-                        .opaque_token_principal(&pass)
-                        .unwrap_or(Err(AuthError::Invalid));
+                    if let Some(r) = self.opaque_token_principal(&pass) {
+                        return r;
+                    }
+                    if crate::registration::is_registration_token(&pass) {
+                        return self.registration_principal(&pass).await;
+                    }
+                    return Err(AuthError::Invalid);
                 }
                 // No credentials at all → a browser session cookie may carry identity.
                 self.authenticate_cookie(headers)
                     .ok_or(AuthError::Unauthorized)
+            }
+        }
+    }
+
+    /// Verify a self-service token against the bucket-backed registry.
+    /// Store failures and a spent lookup budget are `Unavailable` (503), never
+    /// `Invalid` (401): a 401 makes git erase a credential that may still be
+    /// good.
+    async fn registration_principal(&self, token: &str) -> Result<Principal, AuthError> {
+        let Some(registration) = &self.registration else {
+            return Err(AuthError::Invalid);
+        };
+        match registration.lookup(token).await {
+            Ok(crate::registration::TokenLookup::Found(record)) => Ok(Principal {
+                name: record.principal.clone(),
+                write: true,
+                admin: false,
+                anonymous: false,
+                namespace: Some(record.namespace),
+            }),
+            Ok(crate::registration::TokenLookup::Unknown) => Err(AuthError::Invalid),
+            Ok(crate::registration::TokenLookup::Suppressed) => {
+                metrics::counter!("walgit_registration_lookup_suppressed_auth_total").increment(1);
+                Err(AuthError::Unavailable)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "registration lookup failed");
+                Err(AuthError::Unavailable)
             }
         }
     }
@@ -720,6 +804,38 @@ impl Authenticator {
             // stays a real 403. (The why — git's Basic-only retry — is §1.3's
             // to tell, issue #79.)
             Err(AuthError::Unauthorized)
+        } else {
+            Err(AuthError::Forbidden)
+        }
+    }
+
+    /// `require_write` plus the namespace confinement of self-service tokens:
+    /// a registered principal may only create/push repositories it owns.
+    pub async fn require_write_repo(
+        &self,
+        headers: &HeaderMap,
+        owner: &str,
+    ) -> Result<Principal, AuthError> {
+        let p = self.require_write(headers).await?;
+        if p.can_write_repo(owner) {
+            Ok(p)
+        } else {
+            Err(AuthError::Forbidden)
+        }
+    }
+
+    /// `require_read` plus the namespace confinement of self-service tokens:
+    /// when anonymous reading is off (or on), a registered token may only read
+    /// repositories in its own namespace. Anonymous callers keep the
+    /// `anonymous_read` switch semantics.
+    pub async fn require_read_repo(
+        &self,
+        headers: &HeaderMap,
+        owner: &str,
+    ) -> Result<Principal, AuthError> {
+        let p = self.require_read(headers).await?;
+        if p.may_access_repo(owner) {
+            Ok(p)
         } else {
             Err(AuthError::Forbidden)
         }
@@ -837,6 +953,7 @@ impl Authenticator {
             write,
             admin: self.is_admin(email),
             anonymous: false,
+            namespace: None,
         })
     }
 }
@@ -1019,6 +1136,41 @@ mod tests {
     /// Behind the edge (`client-authorization` capability) `Authorization` is the hop's own
     /// credential: with no `X-Walgit-Authorization` there is no client bearer (so the session
     /// cookie gets its turn). Without the capability, `Authorization` is the client's.
+    #[tokio::test]
+    async fn a_spent_lookup_budget_is_503_not_401() {
+        // 503 tells git "retry", 401 tells it to erase the credential. A
+        // suppressed lookup knows neither: it must take the retryable path.
+        let mut cfg = walgit_config::Config::default();
+        cfg.server.auth.mode = walgit_config::AuthMode::Token;
+        cfg.server.auth.registration.enabled = true;
+        let mut spent = crate::registration::RegistrationService::new(
+            walgit_store::memory::MemoryStore::shared(),
+            &cfg,
+        );
+        spent.spend_lookup_budget();
+        let auth = Authenticator::with_registration(&cfg, std::sync::Arc::new(spent));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            AUTHORIZATION,
+            "Bearer wgr_randomUnknownToken".parse().unwrap(),
+        );
+        assert_eq!(
+            auth.authenticate(&headers).await.unwrap_err().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        // With the budget intact the same unknown token is a real 401.
+        let intact = crate::registration::RegistrationService::new(
+            walgit_store::memory::MemoryStore::shared(),
+            &cfg,
+        );
+        let auth = Authenticator::with_registration(&cfg, std::sync::Arc::new(intact));
+        assert_eq!(
+            auth.authenticate(&headers).await.unwrap_err().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
     #[test]
     fn edge_owned_authorization_is_not_the_client() {
         let mut h = HeaderMap::new();

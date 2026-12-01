@@ -40,9 +40,11 @@ pub async fn info_refs(
     // Auth: read for upload-pack, write for receive-pack advertisement.
     let is_receive = service_param == "git-receive-pack";
     let auth_result = if is_receive {
-        st.auth.require_write(headers).await
+        st.auth.require_write_repo(headers, route.id.owner()).await
     } else {
-        st.auth.require_read(headers).await
+        st.auth
+            .require_read_repo(headers, route.id.owner())
+            .await
     };
     if let Err(e) = auth_result {
         // Git clients do not display 401/403 bodies, but they do print a pkt-line `ERR` message
@@ -339,7 +341,7 @@ pub async fn upload_pack(
     body: Body,
 ) -> Result<Response, ApiError> {
     st.auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(|e| ApiError::from(e).git_lane())?;
 
@@ -839,7 +841,7 @@ async fn narrated_fetch(
     let repo = route.id.to_string();
     let who = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .ok()
         .map_or_else(|| "anonymous".into(), |p| p.name);
@@ -1135,7 +1137,7 @@ pub async fn receive_pack(
 ) -> Result<Response, ApiError> {
     let principal = st
         .auth
-        .require_write(headers)
+        .require_write_repo(headers, route.id.owner())
         .await
         .map_err(|e| ApiError::from(e).git_lane())?;
     if let Some(msg) = push_url_must_be_git(st, route, headers) {
@@ -1997,7 +1999,12 @@ async fn bundle_fallback_allowed(
     headers: &HeaderMap,
     route: &RepoRoute,
 ) -> Option<String> {
-    let who = st.auth.require_read(headers).await.ok()?.name;
+    let who = st
+        .auth
+        .require_read_repo(headers, route.id.owner())
+        .await
+        .ok()?
+        .name;
     if who.is_empty() || who == "anonymous" {
         return None;
     }

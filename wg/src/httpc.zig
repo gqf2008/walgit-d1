@@ -19,7 +19,7 @@ pub const Response = struct {
     body: []const u8,
 };
 
-pub const Method = enum { GET, PUT, DELETE, HEAD };
+pub const Method = enum { GET, POST, PUT, DELETE, HEAD };
 
 pub const RequestOptions = struct {
     /// A PEM file pinning extra CA roots (git's `http.<url>.sslCAInfo`,
@@ -50,6 +50,7 @@ pub fn request_opts(alloc: std.mem.Allocator, io: Io, method: Method, url: []con
     defer aw.deinit();
     const m: std.http.Method = switch (method) {
         .GET => .GET,
+        .POST => .POST,
         .PUT => .PUT,
         .DELETE => .DELETE,
         .HEAD => .HEAD,

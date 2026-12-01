@@ -48,6 +48,12 @@
   `access_token_ttl`; rotating the secret revokes all), and the HMAC **session cookie** set by `/_auth/login` →
   issuer → `/_auth/callback`. Static `tokens` work in `oidc` mode too (robots). Every path ends in the same
   allowlist and `write_domains`.
+- **Self-service registration** (`docs/REGISTRATION.md`, D73) adds a credential shape without adding an auth
+  mode: a `wgr_…` token is a bucket-backed record (`host/auth/registrations/<sha256(token)>`) verified with a
+  direct GET by key, cached per instance (policy 10 s, record ≤ 300 s), and scoped to one namespace on every
+  repository lane. The live state — policy, records, namespace claims, audit — lives under `host/auth/*` in the
+  instance's bucket; an instance and its bucket are 1:1, so a registration belongs to the instance that issued
+  it, and isolation between organizations is separate instances, not routing inside one.
 - Open at the application (no credential): `/healthz`, `/readyz`, `/repos.js`, `/repos.mjs`, `/SKILL.md`
   (D42, the AI-agent guide), `/_auth/*` (the
   sign-in flow itself) and **`/services/public/*`** (data-free; today `install.sh`, `ca.pem` and the shipped
