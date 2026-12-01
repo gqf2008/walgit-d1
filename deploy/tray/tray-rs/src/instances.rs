@@ -61,7 +61,8 @@ pub fn parse_rows(json: &str) -> Result<Vec<Row>, String> {
     Ok(rows)
 }
 
-/// The menu id that addresses `verb` on `name` (`start`/`stop`/`log`).
+/// The menu id that addresses `verb` on `name`
+/// (`toggle`/`start`/`stop`/`web`/`log`).
 pub fn item_id(verb: &str, name: &str) -> String {
     format!("inst:{verb}:{name}")
 }
@@ -71,7 +72,7 @@ pub fn split_item_id(id: &str) -> Option<(&str, &str)> {
     let rest = id.strip_prefix("inst:")?;
     let (verb, name) = rest.split_once(':')?;
     match verb {
-        "start" | "stop" | "log" if !name.is_empty() => Some((verb, name)),
+        "toggle" | "start" | "stop" | "web" | "log" if !name.is_empty() => Some((verb, name)),
         _ => None,
     }
 }
@@ -136,6 +137,8 @@ mod tests {
         let id = item_id("start", "local");
         assert_eq!(id, "inst:start:local");
         assert_eq!(split_item_id(&id), Some(("start", "local")));
+        assert_eq!(split_item_id("inst:toggle:local"), Some(("toggle", "local")));
+        assert_eq!(split_item_id("inst:web:local"), Some(("web", "local")));
         assert_eq!(split_item_id("inst:stop:a-b_c"), Some(("stop", "a-b_c")));
         assert_eq!(split_item_id("inst:delete:x"), None);
         assert_eq!(split_item_id("inst:start:"), None);

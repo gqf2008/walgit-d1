@@ -13,23 +13,34 @@
 
 ## 菜单(三平台一致)
 
-- **状态行**:`walgit 服务:运行中 · <版本>`(5 秒轮询 /healthz)
-- **启动 / 停止服务**:统一走程序二进制里的 `walgit service start|stop|status|restart`
-  （存活判断、起停、pidfile、日志轮转都在**二进制**里）。程序来自 App
-  Bundle / 安装目录；`~/.walgit` 只放配置、cache、keys、日志和 pidfile。
-- **版本升级状态行**(abb 式状态机):
+菜单就是**实例列表**：每个实例一个子菜单，所有实例一律平等——没有“全局服务”行，
+也没有哪个实例被当作默认实例。
+
+- **实例子菜单**，标题 `名称 — 127.0.0.1:<端口>`：
+  - 状态行（只读）：`运行中 · 健康` / `运行中 · /healthz 无响应` / `已停止`；
+    配置读不出来时显示原因。
+  - **一个动词行**：按实时状态显示「启动」或「停止」；点击时再以端口探测决定动作，
+    标签与动作不会不一致。
+  - **打开 Web UI**：打开该实例自己的 `http://<listen>/`（通配监听映射到回环）。
+  - **打开日志**：打开该实例的 `server.log`。
+  动作统一走 `walgit service <verb> --instance <name>`（pidfile/日志按实例隔离）；
+  一个实例配置坏、起不来或不通只影响它自己那一行。
+- **空注册表**：
+  - 存在旧式单实例配置（`<state dir>/walgit.toml`）时显示「导入默认配置为实例…」：
+    先停旧单实例服务，再 `walgit instance add default --config-file …` 并以实例方式启动；
+    之后 `default` 就是一个普通实例，与其它实例平级。
+  - 否则显示“未登记实例 — `walgit instance add …`”。
+- **版本/升级行**（托盘级，与实例无关，abb 式状态机）：
   `版本 <version> · 检查更新…` → `正在检查更新…` → `已是最新 ✓(点击重查)`
   → `⬆️ 下载并升级到 v<version>(当前 <version>)` 或 `⬆️ 从源码升级到 <sha>`
   → `升级中… · 下载/校验/换装` → 成功回「已是最新」/ 失败保留旧版本
-- **打开 Web UI**:直接打开页面(三平台一致)
 - **退出托盘(服务保持运行)**
-- **实例**:当 `~/.walgit/instances.toml` 里有登记时,菜单出现「实例」子菜单,每个
-  实例一个二级菜单:状态行(运行中/已停止 + 地址,配置坏了就显示原因)、启动、停止、
-  打开日志。动作走 `walgit service <verb> --instance <name>`(pidfile/日志按实例
-  隔离);一个实例不通、配置坏或起不来只影响它自己那一行,托盘照常运行。
-  注册表由 `walgit instance add|list|show|remove` 维护,托盘只读
-  `walgit instance list --format json`,**从不解析或改写实例的 walgit 配置内容**。
-  没有注册表时菜单与旧版完全一致(单实例)。
+- **Windows**：实例的启动/停止行显示“不支持”并禁用——任务计划程序只承载一个
+  `walgit` 任务(D48)，Windows 的多实例需要每个实例各自的任务（未实现）。
+
+注册表由 `walgit instance add|list|show|remove` 维护；托盘只读
+`walgit instance list --format json`，**从不解析或改写实例的 walgit 配置内容**。
+菜单在托盘启动时读取注册表；通过“导入”改变注册表后会立即重建菜单。
 
 > macOS 入口(D63,取代 #197 的 Dock 方案):App Bundle 声明 `LSUIElement=true`,
 > 托盘只驻留**菜单栏**,不占 Dock、不进 Cmd+Tab——它就是一个后台 agent。
@@ -51,8 +62,8 @@
   config/state_dir 入库前展开 `~` 并转绝对路径。名字会变成路径,穿越名会被拒绝。
 - **冲突**:两个实例不得共用 config、监听地址或 `[cache]` 目录;`instance add` 时
   加载两份配置文档核对,`WALGIT__*`/`PORT` 环境覆盖不参与判断。
-- **动作与守卫**:菜单里的启动/停止与全局动词共用同一个 busy 守卫;任何动作在途时
-  全部实例行禁用;状态行每次重建时重新探测(监听 + `/healthz`),不会停在旧状态。
+- **动作与守卫**:任何动作在途时全部实例行禁用(同一个 busy 守卫);状态行每次重建时
+  重新探测(监听 + `/healthz`),不会停在旧状态。
 - **env 与凭据**:`service --instance start` 剔除继承的 `PORT`/`WALGIT__*`,只按实例
   config 文档运行;对象存储凭据优先 `<state_dir>/.r2-credentials`,否则回退部署目录
   同名文件。`stop` 发信号前用 `ps` 校验 pid 确实是 walgit 进程,pidfile 不再等于

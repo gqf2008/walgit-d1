@@ -929,17 +929,6 @@ fn port_open() -> bool {
     TcpStream::connect(&target).is_ok()
 }
 
-/// One probe of both facts — the poller and every service action use this, so the
-/// two are always read together and never inferred from each other.
-fn status_probe() -> Msg {
-    let body = healthz();
-    Msg::Status {
-        running: port_open(),
-        healthy: body.is_some(),
-        version: body.as_deref().map(version_of).unwrap_or_default(),
-    }
-}
-
 /// 从 healthz 响应体提取 `version` 字段(与 release-install.sh 的
 /// `health_version` 同口径)。用 JSON 解析而不是字符串包含:v0.5.1 不能匹配
 /// v0.5.10,排版带空格(手写/再序列化过的 JSON)也要能读。
@@ -1035,8 +1024,93 @@ fn run_stdout(program: &str, args: &[&str]) -> (i32, String) {
 struct InstanceHandle {
     row: instances::Row,
     status: MenuItem,
-    start: MenuItem,
-    stop: MenuItem,
+    /// One verb row, labelled with the action a click will take (启动/停止),
+    /// decided from a live probe on every rebuild.
+    toggle: MenuItem,
+    web: MenuItem,
+    log: MenuItem,
+}
+
+/// Build the whole menu from the registry. Every instance is a submenu with
+/// the same four rows; no instance is privileged. An empty registry offers to
+/// import the legacy single-instance config (`<state dir>/walgit.toml`) once,
+/// or says how to register one.
+fn build_menu() -> MenuBundle {
+    let menu = Menu::new();
+    let rows = instance_rows();
+    let mut handles = Vec::new();
+    let mut import = None;
+    if rows.is_empty() {
+        let legacy = state_dir().join("walgit.toml");
+        let item = if legacy.is_file() {
+            MenuItem::with_id("import-default", "导入默认配置为实例…", true, None)
+        } else {
+            MenuItem::with_id(
+                "no-instances",
+                "未登记实例 — walgit instance add <name> --config-file <toml>",
+                false,
+                None,
+            )
+        };
+        let _ = menu.append(&item);
+        if legacy.is_file() {
+            import = Some(item);
+        }
+    } else {
+        for row in rows {
+            let title = match &row.listen {
+                Some(a) => format!("{} — {}", row.name, a),
+                None => format!("{} — 配置不可用", row.name),
+            };
+            let sub = Submenu::new(title, true);
+            let status = MenuItem::with_id(
+                format!("inst-status:{}", row.name),
+                row.status_text(false, false),
+                false,
+                None,
+            );
+            let toggle = MenuItem::with_id(
+                instances::item_id("toggle", &row.name),
+                "启动",
+                true,
+                None,
+            );
+            let web = MenuItem::with_id(
+                instances::item_id("web", &row.name),
+                "打开 Web UI",
+                row.listen.is_some(),
+                None,
+            );
+            let log = MenuItem::with_id(
+                instances::item_id("log", &row.name),
+                "打开日志",
+                !row.log.is_empty(),
+                None,
+            );
+            let _ = sub.append_items(&[&status, &toggle, &web, &log]);
+            let _ = menu.append(&sub);
+            handles.push(InstanceHandle {
+                row,
+                status,
+                toggle,
+                web,
+                log,
+            });
+        }
+    }
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let upgrade = MenuItem::with_id("upgrade", "版本 … · 检查更新…", true, None);
+    let _ = menu.append(&upgrade);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let quit = MenuItem::with_id("quit", "退出托盘(服务保持运行)", true, None);
+    let _ = menu.append(&quit);
+    MenuBundle {
+        menu,
+        instances: handles,
+        import,
+        upgrade,
+        quit,
+    }
 }
 
 // ---------- macOS reopen 钩子(#200, D63) ----------
@@ -1072,7 +1146,7 @@ fn install_dock_reopen_hook() {
         _has_visible_windows: Bool,
     ) -> Bool {
         log_line("reopen: opening the Web UI");
-        open_web();
+        open_preferred_web();
         Bool::NO
     }
 
@@ -1196,6 +1270,20 @@ fn service_cmd_instance(verb: &str, name: &str) -> Result<(), String> {
     }
     let bin_s = bin.display().to_string();
     let (code, out) = run(None, &bin_s, &["service", verb, "--instance", name], &[]);
+    if code == 0 { Ok(()) } else { Err(out) }
+}
+
+/// The legacy single-instance action, used only by the one-time import (stop
+/// the old server before its config becomes an instance).
+fn service_cmd_legacy(verb: &str) -> Result<(), String> {
+    let bin = walgit_binary();
+    if !bin.is_file() {
+        return Err(format!("missing walgit binary: {}", bin.display()));
+    }
+    let cfg = state_dir().join("walgit.toml");
+    let bin_s = bin.display().to_string();
+    let cfg_s = cfg.display().to_string();
+    let (code, out) = run(None, &bin_s, &["service", verb, "--config", &cfg_s], &[]);
     if code == 0 { Ok(()) } else { Err(out) }
 }
 
@@ -1474,9 +1562,9 @@ fn upgrade_pipeline(report: &dyn Fn(String)) -> Result<String, String> {
 /// spawn 立即返回、无控制台、不经 shell——cmd 的 start 经 Rust 参数转义后
 /// 引号全灭,实测会挂起事件循环线程 2 分钟以上)。
 fn open_web() {
-    log_line("web: opening page");
-    // 与探活同源的地址(#73):用户改 walgit.toml 的 listen 后,打开的页面
-    // 仍是同一个服务。
+    // Legacy single-instance URL (the default config), for the case where no
+    // instance is registered.
+    log_line("web: opening the default instance's page");
     let (host, _, _) = deploy_config();
     // 通配监听(0.0.0.0/::)浏览器开不出地址——回环替换,只取端口(#115 审查)。
     let (hostname, port) = host
@@ -1491,6 +1579,35 @@ fn open_web() {
     } else {
         format!("http://{hostname}:{port}/")
     };
+    open_url(&url);
+}
+
+/// One instance's page: its own listen address, wildcard mapped to loopback.
+fn open_instance_web(row: &instances::Row) -> Result<(), String> {
+    let target = row
+        .listen
+        .as_deref()
+        .and_then(instances::probe_target)
+        .ok_or_else(|| "this instance has no usable address".to_string())?;
+    let url = format!("http://{target}/");
+    log_line(&format!("web: opening instance {} at {url}", row.name));
+    open_url(&url);
+    Ok(())
+}
+
+/// The macOS reopen hook (`open -a walgit-tray`) and nothing else: prefer the
+/// first registered instance with an address, fall back to the legacy config.
+fn open_preferred_web() {
+    if let Some(row) = instance_rows().iter().find(|r| r.listen.is_some()) {
+        let _ = open_instance_web(row);
+    } else {
+        open_web();
+    }
+}
+
+/// Open a URL (three platforms), with the CI seam that records it instead of
+/// launching a browser (`WALGIT_OPEN_URL_FILE`).
+fn open_url(url: &str) {
     // Test seam (#200): with `WALGIT_OPEN_URL_FILE` set, record the URL instead
     // of launching a browser. The reopen regression asserts *this* — a log line
     // alone would stay green if the action were dropped — and CI never pops a
@@ -1601,15 +1718,9 @@ fn icon_rgba(size: usize, color: [u8; 3]) -> Vec<u8> {
 
 #[derive(Debug, Clone)]
 enum Msg {
-    /// **Two independent facts**: is the service started (`running`), and does it
-    /// answer `/healthz` (`healthy`). The menu's verbs follow `running`; `healthy`
-    /// is a diagnostic. Treating one as the other is what made a healthy-looking
-    /// tray show the wrong verb.
-    Status {
-        running: bool,
-        healthy: bool,
-        version: String,
-    },
+    /// Periodic refresh: every menu rebuild re-probes each instance, so this
+    /// only has to wake the event loop.
+    Tick,
     Note(String),
     /// Last service-action failure (empty clears it). A failed 启动 must not look
     /// like a no-op, which is exactly what "exit 0, nothing happens" looked like.
@@ -1617,18 +1728,29 @@ enum Msg {
     Busy(u8),
     UpgradeFinished { ok: bool },
     Detected { generation: u64, detected: Detected },
+    /// The instance registry changed (an import finished): reload the rows and
+    /// replace the whole menu.
+    RegistryChanged,
 }
 
-struct MenuHandles {
-    status: MenuItem,
-    toggle: MenuItem,
+/// Everything the tray builds from the registry at one moment. Rebuilt from
+/// scratch when the registry changes (an import), so the menu never shows a
+/// row for an instance that no longer exists.
+struct MenuBundle {
+    menu: Menu,
+    instances: Vec<InstanceHandle>,
+    import: Option<MenuItem>,
     upgrade: MenuItem,
     quit: MenuItem,
 }
 
 struct App {
     tray: Option<TrayIcon>,
-    items: Option<MenuHandles>,
+    /// Handles into the *current* menu (replaced wholesale on a registry
+    /// change).
+    upgrade: Option<MenuItem>,
+    quit: Option<MenuItem>,
+    import: Option<MenuItem>,
     proxy: Option<Arc<EventLoopProxy<Msg>>>,
     /// Started or not: the task is `Running` / the process is alive. What the
     /// 启动服务 /停止服务 rows do is fixed; this only drives the status line.
@@ -1802,7 +1924,7 @@ impl App {
                 std::process::exit(0);
             }
             let _ = proxy.send_event(Msg::UpgradeFinished { ok: r.is_ok() });
-            let _ = proxy.send_event(status_probe());
+            let _ = proxy.send_event(Msg::Tick);
             log_line(&format!("upgrade -> {r:?}"));
         });
     }
@@ -1843,95 +1965,93 @@ impl App {
         }
     }
 
+    /// The registry changed (an import finished): rebuild every row and swap
+    /// the tray's menu wholesale, so no stale row survives.
+    fn reload_registry(&mut self) {
+        let bundle = build_menu();
+        if let Some(tray) = &self.tray {
+            tray.set_menu(Some(Box::new(bundle.menu)));
+        }
+        self.instance_ui = bundle.instances;
+        self.import = bundle.import;
+        self.upgrade = Some(bundle.upgrade);
+        self.quit = Some(bundle.quit);
+    }
+
     fn rebuild_menu(&mut self) {
-        let Some(h) = &self.items else { return };
-        let running = self.running;
-        // 运行层警示(#73):**有意选择**的 memory 后端数据不落盘——状态行显式
-        // 标注,不再只靠配置文件注释。未配置态(无 intentional 标志)由 D43
-        // 向导接管,不显示「数据不落盘」(那态连数据都没有)。
-        let (_, backend, intentional) = deploy_config();
-        let backend_note = if backend == "memory" && intentional {
-            " · 内存后端(数据不落盘)"
-        } else {
-            ""
-        };
-        // **运行态与健康分开说**: the verbs below follow `running` (is it
-        // started), while `/healthz` answering is a diagnostic printed here — a
-        // started-but-unresponsive service is 运行中 · 无响应, not 已停止.
-        let state = if running && self.healthy {
-            format!("运行中 · 健康 {}", self.current_version())
-        } else if running {
-            "运行中 · /healthz 无响应".to_string()
-        } else {
-            "已停止".to_string()
-        };
-        let mut tail = String::new();
-        if !self.pending.is_empty() {
-            tail.push_str(&format!(" · {}…", self.pending));
-        }
-        if !self.service_note.is_empty() {
-            tail.push_str(&format!(" · {}", self.service_note));
-        }
-        h.status
-            .set_text(format!("walgit 服务:{state}{backend_note}{tail}"));
-        // One row, labelled with the **next action**. The verb is decided from live
-        // liveness at click time (see the handler), never from this cached label
-        // and never from the item's id, so label and action always agree and the
-        // row cannot offer a no-op: a running service reads 停止服务 and stops, a
-        // stopped one reads 启动服务 and starts. No 「切换中…」 text either — the row
-        // keeps saying what it will do while a call is in flight.
-        h.toggle.set_text(if running { "停止服务" } else { "启动服务" });
-        // Disabled for the whole in-flight window (`busy == 1`) and while an
-        // upgrade owns the lifecycle (`busy == 2`): repeating the click would
-        // race the first call and leave the label and the real state disagreeing.
-        h.toggle.set_enabled(self.busy == 0);
-        // 升级通道:macOS/Windows 装好的 Release 不需要源码仓库;
-        // 开发机与 Linux 走源码仓库(#73:都没有时菜单禁点并指路)。
-        let can_upgrade = release_channel() || has_source_repo() || self.release.is_some();
-        if !can_upgrade {
-            h.upgrade
-                .set_text(format!("版本 {}(经安装器升级)", self.current_version()));
-            h.upgrade.set_enabled(false);
-        } else {
-            h.upgrade.set_text(upgrade_line(
-                self.state,
-                &self.current_version(),
-                &self.service_line(),
-                self.release.as_ref(),
-                &self.available_sha,
-                &self.note,
-            ));
-            h.upgrade.set_enabled(
-                self.busy == 0 && self.state != ST_CHECKING && self.state != ST_INSTALLING,
-            );
-        }
-        // Per-instance rows: refresh the status from live probes (the registry
-        // is read once, but the servers move) and follow the same busy guard
-        // as the global verbs (I4/I5).
+        // Every rebuild re-probes each instance: the registry is read once, but
+        // the servers move. The icon aggregates the outcome; each row gets its
+        // own status and verb.
+        let mut any_open = false;
+        let mut any_healthy = false;
+        let mut version = String::new();
         for h in &self.instance_ui {
             let target = h.row.listen.as_deref().and_then(instances::probe_target);
-            let (open, healthy) = match &target {
-                Some(a) => (addr_open(a), healthz_at(a).is_some()),
-                None => (false, false),
-            };
+            let open = target.as_deref().is_some_and(addr_open);
+            let body = target.as_deref().and_then(healthz_at);
+            let healthy = body.is_some();
+            any_open |= open;
+            any_healthy |= healthy;
+            if version.is_empty() {
+                if let Some(b) = &body {
+                    version = version_of(b);
+                }
+            }
             h.status.set_text(h.row.status_text(open, healthy));
             #[cfg(target_os = "windows")]
             {
-                h.start.set_text("启动(Windows 不支持)");
-                h.start.set_enabled(false);
-                h.stop.set_text("停止(Windows 不支持)");
-                h.stop.set_enabled(false);
+                h.toggle.set_text("启动/停止(Windows 不支持)");
+                h.toggle.set_enabled(false);
             }
             #[cfg(not(target_os = "windows"))]
             {
-                let enabled = self.busy == 0 && h.row.listen.is_some();
-                h.start.set_enabled(enabled);
-                h.stop.set_enabled(enabled);
+                // One row, labelled with the next action; the handler decides
+                // the verb from a live probe, so label and action cannot drift.
+                h.toggle.set_text(if open { "停止" } else { "启动" });
+                h.toggle.set_enabled(self.busy == 0 && target.is_some());
             }
+            h.web.set_enabled(self.busy == 0 && target.is_some());
+            h.log.set_enabled(!h.row.log.is_empty());
+        }
+        if self.instance_ui.is_empty() {
+            // No registry: the icon still reflects the legacy default instance.
+            any_open = port_open();
+            any_healthy = healthz().is_some();
+        }
+        self.running = any_open;
+        self.healthy = any_healthy;
+        if !version.is_empty() {
+            self.service_version = version;
+        }
+        // 升级通道:macOS/Windows 装好的 Release 不需要源码仓库;
+        // 开发机与 Linux 走源码仓库(#73:都没有时菜单禁点并指路)。
+        if let Some(h) = &self.upgrade {
+            let can_upgrade = release_channel() || has_source_repo() || self.release.is_some();
+            if !can_upgrade {
+                h.set_text(format!("版本 {}(经安装器升级)", self.current_version()));
+                h.set_enabled(false);
+            } else {
+                h.set_text(upgrade_line(
+                    self.state,
+                    &self.current_version(),
+                    &self.service_line(),
+                    self.release.as_ref(),
+                    &self.available_sha,
+                    &self.note,
+                ));
+                h.set_enabled(
+                    self.busy == 0 && self.state != ST_CHECKING && self.state != ST_INSTALLING,
+                );
+            }
+        }
+        if let Some(item) = &self.import {
+            item.set_enabled(self.busy == 0);
         }
         // 升级中禁用退出:此刻 exit 会把升级线程杀在 停→换→起 之间,
         // 服务留下停机且再无托盘可救。
-        h.quit.set_enabled(self.busy != 2);
+        if let Some(q) = &self.quit {
+            q.set_enabled(self.busy != 2);
+        }
     }
 }
 
@@ -1948,17 +2068,8 @@ impl ApplicationHandler<Msg> for App {
 
     fn user_event(&mut self, _loop: &ActiveEventLoop, msg: Msg) {
         match msg {
-            Msg::Status {
-                running,
-                healthy,
-                version,
-            } => {
-                self.running = running;
-                self.healthy = healthy;
-                if healthy {
-                    self.service_version = version;
-                }
-            }
+            Msg::Tick => {}
+            Msg::RegistryChanged => self.reload_registry(),
             Msg::Note(n) => self.note = n,
             Msg::ServiceNote(n) => self.service_note = n,
             Msg::Busy(b) => {
@@ -2013,23 +2124,50 @@ impl ApplicationHandler<Msg> for App {
                             self.service_note = format!("{name}: {e}");
                         }
                     }
-                    "start" | "stop" => {
-                        let verb = verb.to_string();
-                        let name = name.to_string();
-                        self.busy = 1;
-                        self.pending = format!("{name} {verb}");
-                        self.rebuild_menu();
-                        let proxy = proxy.clone();
-                        std::thread::spawn(move || {
-                            let r = service_cmd_instance(&verb, &name);
-                            log_line(&format!("instance {name} {verb} -> {r:?}"));
-                            let _ = proxy.send_event(Msg::ServiceNote(match &r {
-                                Ok(()) => String::new(),
-                                Err(e) => format!("{name} {verb} 失败: {e}"),
-                            }));
-                            let _ = proxy.send_event(Msg::Busy(0));
-                            let _ = proxy.send_event(status_probe());
-                        });
+                    "web" => {
+                        let row = self
+                            .instance_ui
+                            .iter()
+                            .find(|h| h.row.name == name)
+                            .map(|h| h.row.clone());
+                        if let Some(row) = row {
+                            if let Err(e) = open_instance_web(&row) {
+                                self.service_note = format!("{name}: {e}");
+                            }
+                        }
+                    }
+                    "toggle" => {
+                        // The verb comes from a live probe, never from the
+                        // label's memory of it: a running instance stops, a
+                        // stopped one starts.
+                        let row = self
+                            .instance_ui
+                            .iter()
+                            .find(|h| h.row.name == name)
+                            .map(|h| h.row.clone());
+                        if let Some(row) = row {
+                            let target = row.listen.as_deref().and_then(instances::probe_target);
+                            let verb = if target.as_deref().is_some_and(addr_open) {
+                                "stop"
+                            } else {
+                                "start"
+                            };
+                            let name = name.to_string();
+                            self.busy = 1;
+                            self.pending = format!("{name} {verb}");
+                            self.rebuild_menu();
+                            let proxy = proxy.clone();
+                            std::thread::spawn(move || {
+                                let r = service_cmd_instance(verb, &name);
+                                log_line(&format!("instance {name} {verb} -> {r:?}"));
+                                let _ = proxy.send_event(Msg::ServiceNote(match &r {
+                                    Ok(()) => String::new(),
+                                    Err(e) => format!("{name} {verb} 失败: {e}"),
+                                }));
+                                let _ = proxy.send_event(Msg::Busy(0));
+                                let _ = proxy.send_event(Msg::Tick);
+                            });
+                        }
                     }
                     _ => {}
                 }
@@ -2037,33 +2175,44 @@ impl ApplicationHandler<Msg> for App {
                 continue;
             }
             match id.as_str() {
-                "toggle" => {
+                "import-default" => {
                     if self.busy == 0 {
-                        // Read the state **now**, not the label's memory of it — that
-                        // is the whole fix. The old code took the verb from the
-                        // item's id, which was hardcoded `"stop"`, so every click ran
-                        // `service stop`, including the clicks on 「启动服务」.
-                        let verb = if port_open() { "stop" } else { "start" };
                         self.busy = 1;
-                        self.pending = if verb == "start" {
-                            "启动中".to_string()
-                        } else {
-                            "停止中".to_string()
-                        };
+                        self.pending = "导入默认配置".to_string();
                         self.rebuild_menu();
+                        let proxy = proxy.clone();
                         std::thread::spawn(move || {
-                            let r = if verb == "start" {
-                                service_start()
+                            // Stop the legacy single-instance server first (it
+                            // holds the port the instance will bind), then
+                            // register the config as an ordinary instance and
+                            // start it under the instance controller.
+                            if let Err(e) = service_cmd_legacy("stop") {
+                                log_line(&format!("import: legacy stop -> {e:?}"));
+                            }
+                            let cfg = state_dir().join("walgit.toml");
+                            let bin = walgit_binary();
+                            let bin_s = bin.display().to_string();
+                            let cfg_s = cfg.display().to_string();
+                            let mut err = String::new();
+                            let (code, out) = run(
+                                None,
+                                &bin_s,
+                                &["instance", "add", "default", "--config-file", &cfg_s],
+                                &[],
+                            );
+                            if code != 0 {
+                                err = out;
+                            } else if let Err(e) = service_cmd_instance("start", "default") {
+                                err = e;
+                            }
+                            log_line(&format!("import default -> {err:?}"));
+                            let _ = proxy.send_event(Msg::ServiceNote(if err.is_empty() {
+                                String::new()
                             } else {
-                                service_stop()
-                            };
-                            log_line(&format!("{verb} -> {r:?}"));
-                            let _ = proxy.send_event(Msg::ServiceNote(match &r {
-                                Ok(()) => String::new(),
-                                Err(e) => format!("{verb} 失败: {e}"),
+                                format!("导入失败: {err}")
                             }));
+                            let _ = proxy.send_event(Msg::RegistryChanged);
                             let _ = proxy.send_event(Msg::Busy(0));
-                            let _ = proxy.send_event(status_probe());
                         });
                     }
                 }
@@ -2076,7 +2225,6 @@ impl ApplicationHandler<Msg> for App {
                     }
                     _ => {}
                 },
-                "web" => open_web(),
                 "quit" => std::process::exit(0), // 仅退托盘;服务是独立进程
                 _ => {}
             }
@@ -2317,77 +2465,10 @@ fn main() {
 
     let icon = tray_icon::Icon::from_rgba(icon_rgba(32, state_color(false, 0)), 32, 32)
         .expect("icon rgba");
-    let menu = Menu::new();
-    let status = MenuItem::with_id("status", "walgit 服务:检查中…", false, None);
-    // One row; `rebuild_menu` rewrites its text from the live state, and the id is
-    // deliberately verb-less so nothing can pick a verb out of it again.
-    let toggle = MenuItem::with_id("toggle", "启动服务", true, None);
-    let upgrade = MenuItem::with_id("upgrade", "版本 … · 检查更新…", true, None);
-    let web = MenuItem::with_id("web", "打开 Web UI", true, None);
-    let quit = MenuItem::with_id("quit", "退出托盘(服务保持运行)", true, None);
-    // Instances: one submenu per registered instance, each with its own
-    // status / start / stop / log rows. Absent registry = the legacy menu.
-    let instance_rows = instance_rows();
-    let instance_menu = (!instance_rows.is_empty()).then(|| Submenu::new("实例", true));
-    let mut instance_ui: Vec<InstanceHandle> = Vec::new();
-    if let Some(menu_i) = &instance_menu {
-        for row in &instance_rows {
-            let target = row
-                .listen
-                .as_deref()
-                .and_then(instances::probe_target);
-            let (open, healthy) = match &target {
-                Some(a) => (addr_open(a), healthz_at(a).is_some()),
-                None => (false, false),
-            };
-            let sub = Submenu::new(format!("实例 {}", row.name), true);
-            let state = MenuItem::with_id(
-                format!("inst-status:{}", row.name),
-                row.status_text(open, healthy),
-                false,
-                None,
-            );
-            let start = MenuItem::with_id(
-                instances::item_id("start", &row.name),
-                "启动",
-                target.is_some(),
-                None,
-            );
-            let stop = MenuItem::with_id(
-                instances::item_id("stop", &row.name),
-                "停止",
-                target.is_some(),
-                None,
-            );
-            let log = MenuItem::with_id(
-                instances::item_id("log", &row.name),
-                "打开日志",
-                !row.log.is_empty(),
-                None,
-            );
-            let _ = sub.append_items(&[&state, &start, &stop, &log]);
-            let _ = menu_i.append(&sub);
-            instance_ui.push(InstanceHandle {
-                row: row.clone(),
-                status: state,
-                start,
-                stop,
-            });
-        }
-    }
-    let _ = menu.append_items(&[&status, &toggle]);
-    if let Some(menu_i) = &instance_menu {
-        let _ = menu.append(menu_i);
-    }
-    let _ = menu.append_items(&[
-        &PredefinedMenuItem::separator(),
-        &upgrade,
-        &PredefinedMenuItem::separator(),
-        &web,
-        &PredefinedMenuItem::separator(),
-        &quit,
-    ]);
-
+    // The menu is built from the registry: every instance is an equal
+    // submenu; an empty registry offers the legacy-config import.
+    let bundle = build_menu();
+    let menu = bundle.menu;
     let tray = TrayIconBuilder::new()
         .with_icon(icon)
         .with_menu(Box::new(menu))
@@ -2410,15 +2491,12 @@ fn main() {
     }
     let mut app = App {
         tray: Some(tray),
-        items: Some(MenuHandles {
-            status,
-            toggle,
-            upgrade,
-            quit,
-        }),
+        upgrade: Some(bundle.upgrade),
+        quit: Some(bundle.quit),
+        import: bundle.import,
         proxy: Some(proxy.clone()),
-        running: port_open(),
-        healthy: healthz().is_some(),
+        running: false,
+        healthy: false,
         service_note: String::new(),
         pending: String::new(),
         busy: 0,
@@ -2428,17 +2506,18 @@ fn main() {
         available_sha: String::new(),
         release: None,
         note: String::new(),
-        instance_ui,
+        instance_ui: bundle.instances,
         detect_epoch: DetectEpoch::default(),
         next_auto_detect: detect_enabled.then(|| Instant::now() + Duration::from_secs(30)),
         auto_install_at: None,
     };
     app.rebuild_menu();
 
-    // 状态轮询线程(5s):运行态(端口) + 健康(/healthz) + 服务版本
+    // Poll thread (5 s): rebuild_menu re-probes every instance and the icon;
+    // the message only wakes the event loop.
     let poll_proxy = proxy;
     std::thread::spawn(move || loop {
-        let _ = poll_proxy.send_event(status_probe());
+        let _ = poll_proxy.send_event(Msg::Tick);
         std::thread::sleep(Duration::from_secs(5));
     });
 
