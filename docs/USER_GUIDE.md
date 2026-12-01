@@ -46,6 +46,10 @@ walgit service stop      # 停止
 ```
 服务默认监听 `http://127.0.0.1:8081`，Web UI 在 `http://127.0.0.1:8081/`。
 
+`walgit service status`（含 `--instance`）在 macOS/Linux 上未运行时会返回非零退出码
+（既有语义，单实例与多实例一致）；Windows 由任务计划程序承载，未运行时 `status`
+仍返回成功并以文本告知。脚本按平台使用退出码，或 `|| true` 后读输出。
+
 ### 2.1.1 多实例（一台机器托管多个服务）
 ```bash
 # 每个实例有自己的一份 walgit.toml（各自的 store/bucket、端口与凭据）

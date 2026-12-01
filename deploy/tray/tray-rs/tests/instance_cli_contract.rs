@@ -11,9 +11,8 @@ use std::process::Command;
 
 fn walgit_bin() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("WALGIT_BIN") {
-        let p = PathBuf::from(p);
-        if p.is_file() {
-            return Some(p);
+        if !p.is_empty() && Path::new(&p).is_file() {
+            return Some(PathBuf::from(p));
         }
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3)?;
@@ -85,9 +84,29 @@ fn walgit(home: &Path, bin: &Path, args: &[&str]) -> (bool, String, String) {
 #[test]
 fn instance_cli_round_trips_and_feeds_the_tray_parser() {
     let Some(bin) = walgit_bin() else {
+        // The macOS CI lane builds the binary and sets WALGIT_BIN; a missing
+        // one there is a broken lane, not a reason to silently skip. Other CI
+        // lanes only build the tray, so they skip.
+        if std::env::var_os("GITHUB_ACTIONS").is_some() && cfg!(target_os = "macos") {
+            panic!(
+                "no walgit binary for the instance contract test on the macOS lane;                  build it (`cargo build --bin walgit`) and set WALGIT_BIN"
+            );
+        }
         eprintln!("skipping instance CLI contract test: no walgit binary (set WALGIT_BIN)");
         return;
     };
+    // An explicitly named binary must exist and be usable — never a silent
+    // skip onto a stale checkout's build.
+    if let Ok(path) = std::env::var("WALGIT_BIN") {
+        if !path.is_empty() {
+            let out = Command::new(&path).arg("--help").output().expect("run WALGIT_BIN");
+            assert!(
+                out.status.success(),
+                "WALGIT_BIN={path} is not a usable walgit binary: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
     let tmp = TempHome::new();
     let home = tmp.0.join("home");
     let port_a = free_port();
