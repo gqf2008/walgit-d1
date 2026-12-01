@@ -1031,34 +1031,127 @@ struct InstanceHandle {
     log: MenuItem,
 }
 
+/// The tray-level note row: what is happening / what failed, in one line.
+/// Empty when idle (no row at all — the menu is unchanged).
+fn tray_note(pending: &str, service_note: &str) -> Option<String> {
+    if !pending.is_empty() {
+        return Some(sanitize_note(&format!("{pending}…")));
+    }
+    if !service_note.is_empty() {
+        return Some(sanitize_note(service_note));
+    }
+    None
+}
+
+/// Notes can carry CLI output: strip control characters, collapse whitespace
+/// and cap the length so one failure cannot swallow the menu (F9).
+fn sanitize_note(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_space = false;
+    for ch in raw.chars() {
+        let ch = if ch.is_control() { ' ' } else { ch };
+        if ch == ' ' {
+            if last_space {
+                continue;
+            }
+            last_space = true;
+        } else {
+            last_space = false;
+        }
+        out.push(ch);
+        if out.chars().count() >= 200 {
+            out.push('…');
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Windows menus treat `&` as a mnemonic; dynamic text must escape it.
+fn menu_text(s: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        return s.replace('&', "&&");
+    }
+    #[cfg(not(target_os = "windows"))]
+    s.to_string()
+}
+
+/// The import is only safe when the legacy server is really gone before the
+/// instance claims the port; otherwise the instance would "start" on top of a
+/// process it cannot stop (F2).
+fn import_gate(stop: Result<(), String>, port_still_open: bool) -> Result<(), String> {
+    if let Err(e) = stop {
+        return Err(format!("停止旧服务失败: {e}"));
+    }
+    if port_still_open {
+        return Err("旧服务仍在监听；先手动停止它再导入".to_string());
+    }
+    Ok(())
+}
+
 /// Build the whole menu from the registry. Every instance is a submenu with
 /// the same four rows; no instance is privileged. An empty registry offers to
 /// import the legacy single-instance config (`<state dir>/walgit.toml`) once,
 /// or says how to register one.
-fn build_menu() -> MenuBundle {
+fn build_menu(note: Option<&str>) -> MenuBundle {
     let menu = Menu::new();
-    let rows = instance_rows();
     let mut handles = Vec::new();
     let mut import = None;
-    if rows.is_empty() {
-        let legacy = state_dir().join("walgit.toml");
-        let item = if legacy.is_file() {
-            MenuItem::with_id("import-default", "导入默认配置为实例…", true, None)
-        } else {
-            MenuItem::with_id(
-                "no-instances",
-                "未登记实例 — walgit instance add <name> --config-file <toml>",
+    if let Some(note) = note {
+        let item = MenuItem::with_id("tray-note", menu_text(note), false, None);
+        let _ = menu.append_items(&[&item, &PredefinedMenuItem::separator()]);
+    }
+    let rows = instance_rows();
+    match rows {
+        Err(e) => {
+            let item = MenuItem::with_id(
+                "registry-broken",
+                menu_text(&format!(
+                    "注册表读取失败 — {e}（修复：walgit instance reset）"
+                )),
                 false,
                 None,
-            )
-        };
-        let _ = menu.append(&item);
-        if legacy.is_file() {
-            import = Some(item);
+            );
+            let _ = menu.append(&item);
         }
-    } else {
+        Ok(rows) if rows.is_empty() => {
+            #[cfg(not(target_os = "windows"))]
+            {
+                let legacy = state_dir().join("walgit.toml");
+                let item = if legacy.is_file() {
+                    MenuItem::with_id("import-default", "导入默认配置为实例…", true, None)
+                } else {
+                    MenuItem::with_id(
+                        "no-instances",
+                        "未登记实例 — walgit instance add <name> --config-file <toml>",
+                        false,
+                        None,
+                    )
+                };
+                let _ = menu.append(&item);
+                if legacy.is_file() {
+                    import = Some(item);
+                }
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let item = MenuItem::with_id(
+                    "no-instances",
+                    "未登记实例 — Windows 暂不支持按实例启停",
+                    false,
+                    None,
+                );
+                let _ = menu.append(&item);
+            }
+        }
+        Ok(rows) => {
         for row in rows {
-            let title = match &row.listen {
+            let title = match row
+                .listen
+                .as_deref()
+                .and_then(instances::probe_target)
+            {
                 Some(a) => format!("{} — {}", row.name, a),
                 None => format!("{} — 配置不可用", row.name),
             };
@@ -1096,6 +1189,7 @@ fn build_menu() -> MenuBundle {
                 web,
                 log,
             });
+        }
         }
     }
     let _ = menu.append(&PredefinedMenuItem::separator());
@@ -1227,29 +1321,54 @@ fn install_dock_reopen_hook() {
 /// The registered instances, read through the CLI (the registry's one parser).
 /// A failure is logged and yields no rows: a broken registry must not keep the
 /// tray from starting.
-fn instance_rows() -> Vec<instances::Row> {
+/// The registry, through the CLI. `Err` is a *broken* registry (not an empty
+/// one): the menu says so and points at `walgit instance reset`, instead of
+/// pretending nothing is registered (F6).
+fn instance_rows() -> Result<Vec<instances::Row>, String> {
     let bin = walgit_binary();
     if !bin.is_file() {
-        return Vec::new();
+        return Err(format!("missing walgit binary: {}", bin.display()));
     }
     let bin_s = bin.display().to_string();
     let (code, out) = run_stdout(&bin_s, &["instance", "list", "--format", "json"]);
     if code != 0 {
-        log_line(&format!("instances: `walgit instance list` failed: {out}"));
-        return Vec::new();
+        let msg = out.trim().to_string();
+        log_line(&format!("instances: `walgit instance list` failed: {msg}"));
+        return Err(msg);
     }
     match instances::parse_rows(&out) {
         Ok(rows) => {
             if !rows.is_empty() {
                 log_line(&format!("instances: {} registered", rows.len()));
             }
-            rows
+            Ok(rows)
         }
         Err(e) => {
             log_line(&format!("instances: {e}"));
-            Vec::new()
+            Err(e)
         }
     }
+}
+
+/// One round of probes for every registered instance — run on the poll and
+/// action threads, never on the UI thread (F10).
+fn probe_rows() -> Vec<instances::Probe> {
+    let Ok(rows) = instance_rows() else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .map(|row| {
+            let target = row.listen.as_deref().and_then(instances::probe_target);
+            let open = target.as_deref().is_some_and(addr_open);
+            let body = target.as_deref().and_then(healthz_at);
+            instances::Probe {
+                name: row.name,
+                open,
+                healthy: body.is_some(),
+                version: body.as_deref().map(version_of).unwrap_or_default(),
+            }
+        })
+        .collect()
 }
 
 /// Is something listening at `addr`? One instance being down (or unparsable)
@@ -1598,11 +1717,27 @@ fn open_instance_web(row: &instances::Row) -> Result<(), String> {
 /// The macOS reopen hook (`open -a walgit-tray`) and nothing else: prefer the
 /// first registered instance with an address, fall back to the legacy config.
 fn open_preferred_web() {
-    if let Some(row) = instance_rows().iter().find(|r| r.listen.is_some()) {
-        let _ = open_instance_web(row);
-    } else {
-        open_web();
-    }
+    // The reopen callback runs on the main thread; the shell/browser launch
+    // must not block it. Prefer a healthy instance, else the first with an
+    // address, else the legacy config.
+    std::thread::spawn(|| {
+        let rows = instance_rows().unwrap_or_default();
+        let healthy = probe_rows();
+        let pick = rows
+            .iter()
+            .find(|r| {
+                healthy
+                    .iter()
+                    .any(|p| p.name == r.name && p.healthy)
+            })
+            .or_else(|| rows.iter().find(|r| r.listen.is_some()));
+        match pick {
+            Some(row) => {
+                let _ = open_instance_web(row);
+            }
+            None => open_web(),
+        }
+    });
 }
 
 /// Open a URL (three platforms), with the CI seam that records it instead of
@@ -1731,6 +1866,9 @@ enum Msg {
     /// The instance registry changed (an import finished): reload the rows and
     /// replace the whole menu.
     RegistryChanged,
+    /// Probe results from the poll/action thread; the UI thread never blocks on
+    /// sockets of its own (F10).
+    Probes(Vec<instances::Probe>),
 }
 
 /// Everything the tray builds from the registry at one moment. Rebuilt from
@@ -1755,8 +1893,6 @@ struct App {
     /// Started or not: the task is `Running` / the process is alive. What the
     /// 启动服务 /停止服务 rows do is fixed; this only drives the status line.
     running: bool,
-    /// `/healthz` answered: a diagnostic shown next to `running`, never a verb.
-    healthy: bool,
     /// Last service-action failure, shown in the status line until the next one
     /// succeeds (a failed start must not look like a no-op).
     service_note: String,
@@ -1773,6 +1909,9 @@ struct App {
     /// Menu rows per instance, refreshed on every rebuild (I4) and disabled
     /// while any action is in flight (I5).
     instance_ui: Vec<InstanceHandle>,
+    probes: Vec<instances::Probe>,
+    /// Whether the tray-level note row is currently shown (menu layout swap).
+    note_shown: bool,
     detect_epoch: DetectEpoch,
     next_auto_detect: Option<Instant>,
     /// Deadline of a pending unattended install. Armed when a release is
@@ -1968,7 +2107,8 @@ impl App {
     /// The registry changed (an import finished): rebuild every row and swap
     /// the tray's menu wholesale, so no stale row survives.
     fn reload_registry(&mut self) {
-        let bundle = build_menu();
+        self.probes.clear();
+        let bundle = build_menu(None);
         if let Some(tray) = &self.tray {
             tray.set_menu(Some(Box::new(bundle.menu)));
         }
@@ -1979,22 +2119,22 @@ impl App {
     }
 
     fn rebuild_menu(&mut self) {
-        // Every rebuild re-probes each instance: the registry is read once, but
-        // the servers move. The icon aggregates the outcome; each row gets its
-        // own status and verb.
+        // Probe results arrive from the poll/action threads; the UI thread only
+        // renders them (F10). The icon aggregates the outcome; each row gets
+        // its own status and verb.
         let mut any_open = false;
-        let mut any_healthy = false;
         let mut version = String::new();
         for h in &self.instance_ui {
             let target = h.row.listen.as_deref().and_then(instances::probe_target);
-            let open = target.as_deref().is_some_and(addr_open);
-            let body = target.as_deref().and_then(healthz_at);
-            let healthy = body.is_some();
+            let probe = self.probes.iter().find(|p| p.name == h.row.name);
+            let open = probe.is_some_and(|p| p.open);
+            let healthy = probe.is_some_and(|p| p.healthy);
             any_open |= open;
-            any_healthy |= healthy;
             if version.is_empty() {
-                if let Some(b) = &body {
-                    version = version_of(b);
+                if let Some(p) = probe {
+                    if p.healthy && !p.version.is_empty() {
+                        version = p.version.clone();
+                    }
                 }
             }
             h.status.set_text(h.row.status_text(open, healthy));
@@ -2016,10 +2156,8 @@ impl App {
         if self.instance_ui.is_empty() {
             // No registry: the icon still reflects the legacy default instance.
             any_open = port_open();
-            any_healthy = healthz().is_some();
         }
         self.running = any_open;
-        self.healthy = any_healthy;
         if !version.is_empty() {
             self.service_version = version;
         }
@@ -2069,6 +2207,7 @@ impl ApplicationHandler<Msg> for App {
     fn user_event(&mut self, _loop: &ActiveEventLoop, msg: Msg) {
         match msg {
             Msg::Tick => {}
+            Msg::Probes(p) => self.probes = p,
             Msg::RegistryChanged => self.reload_registry(),
             Msg::Note(n) => self.note = n,
             Msg::ServiceNote(n) => self.service_note = n,
@@ -2094,6 +2233,20 @@ impl ApplicationHandler<Msg> for App {
                     self.arm_auto_install();
                 }
             }
+        }
+        // A note appearing or disappearing changes the menu *layout*, not just
+        // a label: swap it so no stale row lingers.
+        let note = tray_note(&self.pending, &self.service_note);
+        if note.is_some() != self.note_shown {
+            let bundle = build_menu(note.as_deref());
+            if let Some(tray) = &self.tray {
+                tray.set_menu(Some(Box::new(bundle.menu)));
+            }
+            self.instance_ui = bundle.instances;
+            self.import = bundle.import;
+            self.upgrade = Some(bundle.upgrade);
+            self.quit = Some(bundle.quit);
+            self.note_shown = note.is_some();
         }
         self.update_icon();
         self.rebuild_menu();
@@ -2165,7 +2318,7 @@ impl ApplicationHandler<Msg> for App {
                                     Err(e) => format!("{name} {verb} 失败: {e}"),
                                 }));
                                 let _ = proxy.send_event(Msg::Busy(0));
-                                let _ = proxy.send_event(Msg::Tick);
+                                let _ = proxy.send_event(Msg::Probes(probe_rows()));
                             });
                         }
                     }
@@ -2182,28 +2335,41 @@ impl ApplicationHandler<Msg> for App {
                         self.rebuild_menu();
                         let proxy = proxy.clone();
                         std::thread::spawn(move || {
-                            // Stop the legacy single-instance server first (it
-                            // holds the port the instance will bind), then
-                            // register the config as an ordinary instance and
-                            // start it under the instance controller.
-                            if let Err(e) = service_cmd_legacy("stop") {
-                                log_line(&format!("import: legacy stop -> {e:?}"));
-                            }
+                            // Stop the legacy single-instance server, prove the
+                            // port is free, then register the config as an
+                            // ordinary instance and start it under the instance
+                            // controller. A stop failure aborts: registering on
+                            // top of a server we cannot stop would leave a
+                            // "healthy" row the tray can never stop.
                             let cfg = state_dir().join("walgit.toml");
-                            let bin = walgit_binary();
-                            let bin_s = bin.display().to_string();
-                            let cfg_s = cfg.display().to_string();
-                            let mut err = String::new();
-                            let (code, out) = run(
-                                None,
-                                &bin_s,
-                                &["instance", "add", "default", "--config-file", &cfg_s],
-                                &[],
-                            );
-                            if code != 0 {
-                                err = out;
-                            } else if let Err(e) = service_cmd_instance("start", "default") {
-                                err = e;
+                            let stop = service_cmd_legacy("stop");
+                            let _ = stop.as_ref().map_err(|e| {
+                                log_line(&format!("import: legacy stop -> {e}"))
+                            });
+                            let gate = import_gate(stop, healthz().is_some());
+                            let mut err = match gate {
+                                Ok(()) => String::new(),
+                                Err(e) => e,
+                            };
+                            if err.is_empty() {
+                                let bin = walgit_binary();
+                                let bin_s = bin.display().to_string();
+                                let cfg_s = cfg.display().to_string();
+                                let (code, out) = run(
+                                    None,
+                                    &bin_s,
+                                    &["instance", "add", "default", "--config-file", &cfg_s],
+                                    &[],
+                                );
+                                if code != 0 {
+                                    // Roll the old server back: the user asked
+                                    // for an import, not for downtime.
+                                    let restore = service_cmd_legacy("start");
+                                    log_line(&format!("import: rollback start -> {restore:?}"));
+                                    err = format!("{out}（已尝试恢复旧服务）");
+                                } else if let Err(e) = service_cmd_instance("start", "default") {
+                                    err = e;
+                                }
                             }
                             log_line(&format!("import default -> {err:?}"));
                             let _ = proxy.send_event(Msg::ServiceNote(if err.is_empty() {
@@ -2213,6 +2379,7 @@ impl ApplicationHandler<Msg> for App {
                             }));
                             let _ = proxy.send_event(Msg::RegistryChanged);
                             let _ = proxy.send_event(Msg::Busy(0));
+                            let _ = proxy.send_event(Msg::Probes(probe_rows()));
                         });
                     }
                 }
@@ -2467,7 +2634,7 @@ fn main() {
         .expect("icon rgba");
     // The menu is built from the registry: every instance is an equal
     // submenu; an empty registry offers the legacy-config import.
-    let bundle = build_menu();
+    let bundle = build_menu(None);
     let menu = bundle.menu;
     let tray = TrayIconBuilder::new()
         .with_icon(icon)
@@ -2496,7 +2663,6 @@ fn main() {
         import: bundle.import,
         proxy: Some(proxy.clone()),
         running: false,
-        healthy: false,
         service_note: String::new(),
         pending: String::new(),
         busy: 0,
@@ -2507,6 +2673,8 @@ fn main() {
         release: None,
         note: String::new(),
         instance_ui: bundle.instances,
+        probes: Vec::new(),
+        note_shown: false,
         detect_epoch: DetectEpoch::default(),
         next_auto_detect: detect_enabled.then(|| Instant::now() + Duration::from_secs(30)),
         auto_install_at: None,
@@ -2517,7 +2685,7 @@ fn main() {
     // the message only wakes the event loop.
     let poll_proxy = proxy;
     std::thread::spawn(move || loop {
-        let _ = poll_proxy.send_event(Msg::Tick);
+        let _ = poll_proxy.send_event(Msg::Probes(probe_rows()));
         std::thread::sleep(Duration::from_secs(5));
     });
 
@@ -2530,6 +2698,37 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_note_is_visible_while_busy_and_after_a_failure() {
+        assert_eq!(tray_note("", ""), None);
+        assert!(tray_note("web 启动", "").unwrap().contains("web 启动"));
+        assert!(tray_note("", "web 启动失败: boom").unwrap().contains("启动失败"));
+    }
+
+    #[test]
+    fn notes_are_sanitised_and_bounded() {
+        let long = format!("a\u{7} b{}", "x".repeat(500));
+        let out = sanitize_note(&long);
+        assert!(!out.contains('\u{7}'));
+        assert!(out.chars().count() <= 201, "{}", out.chars().count());
+    }
+
+    #[test]
+    fn the_import_gate_refuses_a_server_it_cannot_stop() {
+        assert!(import_gate(Err("no pidfile".into()), false).is_err());
+        assert!(import_gate(Ok(()), true).is_err());
+        assert!(import_gate(Ok(()), false).is_ok());
+    }
+
+    #[test]
+    fn dynamic_menu_text_escapes_windows_mnemonics() {
+        let text = "a&b";
+        #[cfg(target_os = "windows")]
+        assert_eq!(menu_text(text), "a&&b");
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(menu_text(text), "a&b");
+    }
 
     /// Unattended install is Windows + release-install only, and the env knob
     /// both pins (`0`) and forces (`1`) it.
