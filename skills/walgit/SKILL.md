@@ -29,6 +29,10 @@ walgit service start     # idempotent; prints "already running (pid …)" or "st
 walgit service status    # state + /healthz + port
 walgit service stop
 walgit service restart
+walgit instance add local --config-file ~/.walgit/local/walgit.toml --port 8081 --bucket teams-acme
+walgit instance list [--format json]     # the tray reads this
+walgit instance reset                     # a broken registry: move it aside
+walgit service --instance local start    # its own pidfile + server.log (macOS/Linux)
 ```
 
 The `walgit` CLI is a symlink to the installed binary (app bundle / install dir); user state lives in

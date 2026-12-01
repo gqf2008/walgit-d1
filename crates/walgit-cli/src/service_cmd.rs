@@ -41,11 +41,19 @@ pub enum ServiceAction {
 /// with `>` instead, which zeroed a *running* server's log.
 const LOG_ROTATE_BYTES: u64 = 32 * 1024 * 1024;
 
-pub async fn run(action: &ServiceAction, config: &Path) -> Result<()> {
-    let config = config.to_path_buf();
-    let cfg = Config::load(&config)
-        .with_context(|| format!("loading {}", config.display()))?;
-    let home = walgit_config::deploy_home();
+pub async fn run(action: &ServiceAction, config: &Path, instance: Option<&str>) -> Result<()> {
+    let isolated = instance.is_some();
+    let (config, home) = resolve_target(config, instance)?;
+    // An instance is its config *document*: process-wide `WALGIT__*`/`PORT`
+    // overrides must not silently move a per-instance probe to another port.
+    let cfg = if isolated {
+        let text = std::fs::read_to_string(&config)
+            .with_context(|| format!("reading {}", config.display()))?;
+        Config::parse_document(&text)
+            .with_context(|| format!("loading {}", config.display()))?
+    } else {
+        Config::load(&config).with_context(|| format!("loading {}", config.display()))?
+    };
     std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
     let log = home.join("server.log");
     let listen = cfg.server.listen.to_string();
@@ -53,11 +61,59 @@ pub async fn run(action: &ServiceAction, config: &Path) -> Result<()> {
     match action {
         ServiceAction::Status => status(&listen, &home).await,
         ServiceAction::Stop => stop(&listen, &home).await,
-        ServiceAction::Start => start(&config, &listen, &home, &log).await,
+        ServiceAction::Start => start(&config, &listen, &home, &log, isolated).await,
         ServiceAction::Restart => {
             stop(&listen, &home).await?;
-            start(&config, &listen, &home, &log).await
+            start(&config, &listen, &home, &log, isolated).await
         }
+    }
+}
+
+/// Resolve which config and state directory this invocation controls.
+///
+/// Without `--instance` it is the classic single-instance shape: the global
+/// `--config` and `<deploy home>`. With one, the registry names both, so two
+/// instances never share a pidfile, a log or a port. Windows has no pidfiles
+/// (Task Scheduler owns the process, D48) and its task name is single, so
+/// per-instance control is refused there with a clear message rather than
+/// silently controlling the same task twice.
+fn resolve_target(
+    config: &Path,
+    instance: Option<&str>,
+) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+    resolve_target_at(config, instance, None)
+}
+
+/// `registry_override` exists for tests (the real callsite uses the deploy
+/// home); the resolution rules are otherwise identical.
+fn resolve_target_at(
+    config: &Path,
+    instance: Option<&str>,
+    registry_override: Option<&Path>,
+) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+    let Some(name) = instance else {
+        return Ok((config.to_path_buf(), walgit_config::deploy_home()));
+    };
+    #[cfg(windows)]
+    {
+        let _ = (name, registry_override);
+        bail!(
+            "--instance is not implemented on Windows: the Task Scheduler carries one \"walgit\" task; run each instance through its own scheduled task instead"
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        use walgit_config::instances::InstanceRegistry;
+        let path = registry_override
+            .map_or_else(walgit_config::instances::registry_path, Path::to_path_buf);
+        let reg = InstanceRegistry::load(&path)?;
+        let spec = reg
+            .find(name)
+            .with_context(|| format!("no instance {name:?} in {}", path.display()))?;
+        // Cross-check the declared port against the config before touching
+        // anything: a drifted entry must fail loudly, not probe the wrong host.
+        spec.listen()?;
+        Ok((spec.config.clone(), spec.state_dir()))
     }
 }
 
@@ -113,6 +169,12 @@ async fn stop(listen: &str, home: &Path) -> Result<()> {
         println!("walgit: not running (stale pidfile) — http://{listen}");
         return Ok(());
     }
+    if !pid_is_walgit(pid) {
+        bail!(
+            "walgit: pid {pid} in {} is not a walgit process; refusing to signal it (delete the pidfile if it is stale)",
+            pidfile.display()
+        );
+    }
     signal(pid, Signal::Term);
     for _ in 0..20 {
         if !process_alive(pid) {
@@ -135,7 +197,7 @@ async fn stop(listen: &str, home: &Path) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-async fn start(config: &Path, listen: &str, home: &Path, log: &Path) -> Result<()> {
+async fn start(config: &Path, listen: &str, home: &Path, log: &Path, isolated: bool) -> Result<()> {
     let pidfile = &pidfile(home);
     if healthy(listen).await {
         match read_pid(pidfile) {
@@ -163,9 +225,25 @@ async fn start(config: &Path, listen: &str, home: &Path, log: &Path) -> Result<(
     cmd.arg("--config").arg(config);
     // The old `run-walgit.sh` used to `source` `<home>/.r2-credentials` before
     // exec'ing the server; the binary does it now, so there is no shell in the
-    // path (the config reaches these keys through `access_key_env`).
-    for (k, v) in credential_env(&walgit_config::deploy_home()) {
+    // path (the config reaches these keys through `access_key_env`). An
+    // instance prefers its own `<state dir>/.r2-credentials` and only falls
+    // back to the deploy home when that file is absent or empty — two
+    // instances with different buckets must not share one S3 key by accident.
+    let mut creds = credential_env(home);
+    if creds.is_empty() {
+        creds = credential_env(&walgit_config::deploy_home());
+    }
+    for (k, v) in creds {
         cmd.env(k, v);
+    }
+    // Instance starts do not inherit process-wide config overrides (`PORT`,
+    // `WALGIT__*`): the server must run what its own config file says.
+    if isolated {
+        for (k, _) in std::env::vars() {
+            if k == "PORT" || k.starts_with("WALGIT__") {
+                cmd.env_remove(k);
+            }
+        }
     }
     cmd.stdin(Stdio::null())
         .stdout(out.try_clone()?)
@@ -360,6 +438,20 @@ fn process_alive(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Is `pid` a walgit server? A pidfile is a hint, not proof: a stale or
+/// attacker-writable pidfile must not turn `service stop` into a kill for an
+/// unrelated process of the same user (I10).
+#[cfg(not(windows))]
+fn pid_is_walgit(pid: u32) -> bool {
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output()
+    else {
+        return false;
+    };
+    out.status.success() && String::from_utf8_lossy(&out.stdout).contains("walgit")
+}
+
 /// `<home>/.r2-credentials` as KEY=VALUE (`export ` tolerated): the object
 /// store credentials the server used to get from a sourced shell script.
 #[cfg(not(windows))]
@@ -436,7 +528,7 @@ async fn status(listen: &str, _home: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-async fn start(config: &Path, listen: &str, home: &Path, log: &Path) -> Result<()> {
+async fn start(config: &Path, listen: &str, home: &Path, log: &Path, _isolated: bool) -> Result<()> {
     // Ask first: spawning blind is what forked a second server and clobbered
     // the pidfile. A healthy port means the job is already done.
     if let Some(v) = healthz_body(listen).await.and_then(|b| version_of(&b)) {
@@ -1704,5 +1796,64 @@ mod tests {
         assert_eq!(sid, pid, "child must lead its own session");
         let _ = child.kill();
         let _ = child.wait();
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod instance_target_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::resolve_target_at;
+    use std::path::Path;
+
+    fn write_config(dir: &Path, port: u16) -> std::path::PathBuf {
+        let path = dir.join("walgit.toml");
+        let text = format!(
+            "[store]\nbackend = \"memory\"\nmemory_backend_intentional = true\nbucket = \"test\"\n\
+             [server]\nlisten = \"127.0.0.1:{port}\"\n[cache]\ndir = \"{}\"\n",
+            dir.join("cache").display()
+        );
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn write_registry(dir: &Path, config: &Path, state: &Path, port: u16) -> std::path::PathBuf {
+        let path = dir.join("instances.toml");
+        let text = format!(
+            "[[instance]]\nname = \"a\"\nconfig = \"{}\"\nstate_dir = \"{}\"\nport = {port}\n",
+            config.display(),
+            state.display()
+        );
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// One test for the whole environment: `WALGIT_INSTANCES_FILE` is
+    /// process-global, so the cases run in a fixed order.
+    #[test]
+    fn target_resolution_is_registry_driven_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let fallback = dir.path().join("global.toml");
+        // No --instance: the legacy shape is untouched.
+        let (cfg, home) = resolve_target_at(&fallback, None, None).unwrap();
+        assert_eq!(cfg, fallback);
+        assert_eq!(home, walgit_config::deploy_home());
+
+        let config = write_config(dir.path(), 19080);
+        let state = dir.path().join("state");
+        let registry = write_registry(dir.path(), &config, &state, 19080);
+        let (cfg, home) = resolve_target_at(&fallback, Some("a"), Some(&registry)).unwrap();
+        assert_eq!(cfg, config);
+        assert_eq!(home, state);
+
+        let err = resolve_target_at(&fallback, Some("missing"), Some(&registry)).unwrap_err();
+        assert!(format!("{err:#}").contains("missing"), "{err:#}");
+
+        // A declared port that drifted from the config must fail, not probe a
+        // stale address.
+        let drifted = write_registry(dir.path(), &config, &state, 19081);
+        std::fs::write(&registry, std::fs::read_to_string(&drifted).unwrap()).unwrap();
+        let err = resolve_target_at(&fallback, Some("a"), Some(&registry)).unwrap_err();
+        assert!(format!("{err:#}").contains("declares port 19081"), "{err:#}");
     }
 }

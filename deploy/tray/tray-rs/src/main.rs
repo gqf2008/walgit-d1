@@ -25,6 +25,7 @@
 
 mod bootstrap;
 mod cli_entry;
+use walgit_tray::instances;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -32,7 +33,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 use walgit_tray::release::{
     self, upgrade_line, ReleaseInfo, ReleaseTarget, ST_AVAILABLE, ST_CHECKING, ST_CHECK_FAILED,
@@ -890,7 +891,12 @@ fn deploy_config() -> (String, String, bool) {
 /// 返回 healthz 响应体(含 version 字段);服务不在时 None。
 fn healthz() -> Option<String> {
     let (host, _, _) = deploy_config();
-    let mut stream = TcpStream::connect(&host).ok()?;
+    healthz_at(&host)
+}
+
+/// One `/healthz` probe of a concrete `host:port` (an instance's address).
+fn healthz_at(host: &str) -> Option<String> {
+    let mut stream = TcpStream::connect(host).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     // [::1]:8081 的 IPv6 括号形式:取 ] 前的部分当 Host。
     let hostname = host
@@ -1002,6 +1008,39 @@ fn run(
     }
 }
 
+/// Like [`run`], but returns **stdout only**. Machine-parsed output (the
+/// instance registry JSON) must not be corrupted by a warning the CLI printed
+/// on stderr — a single `[mcp]` deprecation line used to make the tray show
+/// zero instances (I9).
+fn run_stdout(program: &str, args: &[&str]) -> (i32, String) {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match cmd.output() {
+        Ok(o) => (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).to_string(),
+        ),
+        Err(e) => (-1, format!("{e}")),
+    }
+}
+
+/// Per-instance menu rows kept for live refresh (I4/I5): status text, and the
+/// start/stop rows that must be disabled while another action is in flight.
+struct InstanceHandle {
+    name: String,
+    status: MenuItem,
+    start: MenuItem,
+    stop: MenuItem,
+    target: Option<String>,
+    error: Option<String>,
+}
+
 // ---------- macOS reopen 钩子(#200, D63) ----------
 
 /// `open -a walgit-tray`（Dock 图标已按 D63 移除）→ 打开 Web UI。
@@ -1109,6 +1148,75 @@ fn install_dock_reopen_hook() {
     };
     println!("reopen-selftest handled={}", handled.as_bool());
     std::process::exit(0);
+}
+
+// ---------- 实例(多实例托盘) ----------
+
+/// The registered instances, read through the CLI (the registry's one parser).
+/// A failure is logged and yields no rows: a broken registry must not keep the
+/// tray from starting.
+fn instance_rows() -> Vec<instances::Row> {
+    let bin = walgit_binary();
+    if !bin.is_file() {
+        return Vec::new();
+    }
+    let bin_s = bin.display().to_string();
+    let (code, out) = run_stdout(&bin_s, &["instance", "list", "--format", "json"]);
+    if code != 0 {
+        log_line(&format!("instances: `walgit instance list` failed: {out}"));
+        return Vec::new();
+    }
+    match instances::parse_rows(&out) {
+        Ok(rows) => {
+            if !rows.is_empty() {
+                log_line(&format!("instances: {} registered", rows.len()));
+            }
+            rows
+        }
+        Err(e) => {
+            log_line(&format!("instances: {e}"));
+            Vec::new()
+        }
+    }
+}
+
+/// Is something listening at `addr`? One instance being down (or unparsable)
+/// is a property of that row, never of the tray.
+fn addr_open(addr: &str) -> bool {
+    addr.parse::<std::net::SocketAddr>()
+        .ok()
+        .and_then(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_millis(300)).ok())
+        .is_some()
+}
+
+/// One instance's service action, through the binary that owns the pidfile
+/// (`walgit service <verb> --instance <name>`).
+fn service_cmd_instance(verb: &str, name: &str) -> Result<(), String> {
+    let bin = walgit_binary();
+    if !bin.is_file() {
+        return Err(format!("missing walgit binary: {}", bin.display()));
+    }
+    let bin_s = bin.display().to_string();
+    let (code, out) = run(None, &bin_s, &["service", verb, "--instance", name], &[]);
+    if code == 0 { Ok(()) } else { Err(out) }
+}
+
+/// Open one instance's server log in the platform's default viewer.
+fn open_log(path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("this instance has no log path".to_string());
+    }
+    if !std::path::Path::new(path).is_file() {
+        return Err(format!("日志尚不存在: {path}"));
+    }
+    #[cfg(target_os = "macos")]
+    let (program, args): (&str, &[&str]) = ("open", &["--", path]);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let (program, args): (&str, &[&str]) = ("xdg-open", &[path]);
+    #[cfg(target_os = "windows")]
+    let (program, args): (&str, &[&str]) = ("notepad", &[path]);
+    let (code, out) = run(None, program, args, &[]);
+    if code == 0 { Ok(()) } else { Err(out) }
 }
 
 // ---------- 服务控制 ----------
@@ -1542,6 +1650,12 @@ struct App {
     available_sha: String,   // 源码升级目标
     release: Option<ReleaseInfo>,
     note: String,
+    /// Registered instances (empty on a legacy single-instance install: the
+    /// menu then has no "实例" submenu and behaves exactly as before).
+    instances: Vec<instances::Row>,
+    /// Menu rows per instance, refreshed on every rebuild (I4) and disabled
+    /// while any action is in flight (I5).
+    instance_ui: Vec<InstanceHandle>,
     detect_epoch: DetectEpoch,
     next_auto_detect: Option<Instant>,
     /// Deadline of a pending unattended install. Armed when a release is
@@ -1796,6 +1910,36 @@ impl App {
                 self.busy == 0 && self.state != ST_CHECKING && self.state != ST_INSTALLING,
             );
         }
+        // Per-instance rows: refresh the status from live probes (the registry
+        // is read once, but the servers move) and follow the same busy guard
+        // as the global verbs (I4/I5).
+        for h in &self.instance_ui {
+            let (open, healthy) = match &h.target {
+                Some(a) => (addr_open(a), healthz_at(a).is_some()),
+                None => (false, false),
+            };
+            let text = match (&h.target, &h.error) {
+                (_, Some(e)) => format!("{}: 配置不可用 — {e}", h.name),
+                (Some(a), None) if open && healthy => format!("{}: 运行中 · 健康 — {a}", h.name),
+                (Some(a), None) if open => format!("{}: 运行中 · /healthz 无响应 — {a}", h.name),
+                (Some(a), None) => format!("{}: 已停止 — {a}", h.name),
+                (None, None) => format!("{}: 地址未知", h.name),
+            };
+            h.status.set_text(text);
+            #[cfg(target_os = "windows")]
+            {
+                h.start.set_text("启动(Windows 不支持)");
+                h.start.set_enabled(false);
+                h.stop.set_text("停止(Windows 不支持)");
+                h.stop.set_enabled(false);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let enabled = self.busy == 0 && h.target.is_some();
+                h.start.set_enabled(enabled);
+                h.stop.set_enabled(enabled);
+            }
+        }
         // 升级中禁用退出:此刻 exit 会把升级线程杀在 停→换→起 之间,
         // 服务留下停机且再无托盘可救。
         h.quit.set_enabled(self.busy != 2);
@@ -1861,6 +2005,48 @@ impl ApplicationHandler<Msg> for App {
             let Some(proxy) = self.proxy.clone() else {
                 continue;
             };
+            if let Some((verb, name)) = instances::split_item_id(&id) {
+                // Same in-flight guard as the global verbs: a second start
+                // must not race the first, and an upgrade (busy == 2) must not
+                // be downgraded to a service action (I5).
+                if self.busy != 0 {
+                    continue;
+                }
+                match verb {
+                    "log" => {
+                        let path = self
+                            .instances
+                            .iter()
+                            .find(|r| r.name == name)
+                            .map(|r| r.log.clone())
+                            .unwrap_or_default();
+                        if let Err(e) = open_log(&path) {
+                            self.service_note = format!("{name}: {e}");
+                        }
+                    }
+                    "start" | "stop" => {
+                        let verb = verb.to_string();
+                        let name = name.to_string();
+                        self.busy = 1;
+                        self.pending = format!("{name} {verb}");
+                        self.rebuild_menu();
+                        let proxy = proxy.clone();
+                        std::thread::spawn(move || {
+                            let r = service_cmd_instance(&verb, &name);
+                            log_line(&format!("instance {name} {verb} -> {r:?}"));
+                            let _ = proxy.send_event(Msg::ServiceNote(match &r {
+                                Ok(()) => String::new(),
+                                Err(e) => format!("{name} {verb} 失败: {e}"),
+                            }));
+                            let _ = proxy.send_event(Msg::Busy(0));
+                            let _ = proxy.send_event(status_probe());
+                        });
+                    }
+                    _ => {}
+                }
+                self.rebuild_menu();
+                continue;
+            }
             match id.as_str() {
                 "toggle" => {
                     if self.busy == 0 {
@@ -2150,9 +2336,63 @@ fn main() {
     let upgrade = MenuItem::with_id("upgrade", "版本 … · 检查更新…", true, None);
     let web = MenuItem::with_id("web", "打开 Web UI", true, None);
     let quit = MenuItem::with_id("quit", "退出托盘(服务保持运行)", true, None);
+    // Instances: one submenu per registered instance, each with its own
+    // status / start / stop / log rows. Absent registry = the legacy menu.
+    let instance_rows = instance_rows();
+    let instance_menu = (!instance_rows.is_empty()).then(|| Submenu::new("实例", true));
+    let mut instance_ui: Vec<InstanceHandle> = Vec::new();
+    if let Some(menu_i) = &instance_menu {
+        for row in &instance_rows {
+            let target = row
+                .listen
+                .as_deref()
+                .and_then(instances::probe_target);
+            let (open, healthy) = match &target {
+                Some(a) => (addr_open(a), healthz_at(a).is_some()),
+                None => (false, false),
+            };
+            let sub = Submenu::new(format!("实例 {}", row.name), true);
+            let state = MenuItem::with_id(
+                format!("inst-status:{}", row.name),
+                row.status_text(open, healthy),
+                false,
+                None,
+            );
+            let start = MenuItem::with_id(
+                instances::item_id("start", &row.name),
+                "启动",
+                target.is_some(),
+                None,
+            );
+            let stop = MenuItem::with_id(
+                instances::item_id("stop", &row.name),
+                "停止",
+                target.is_some(),
+                None,
+            );
+            let log = MenuItem::with_id(
+                instances::item_id("log", &row.name),
+                "打开日志",
+                !row.log.is_empty(),
+                None,
+            );
+            let _ = sub.append_items(&[&state, &start, &stop, &log]);
+            let _ = menu_i.append(&sub);
+            instance_ui.push(InstanceHandle {
+                name: row.name.clone(),
+                status: state,
+                start,
+                stop,
+                target,
+                error: row.error.clone(),
+            });
+        }
+    }
+    let _ = menu.append_items(&[&status, &toggle]);
+    if let Some(menu_i) = &instance_menu {
+        let _ = menu.append(menu_i);
+    }
     let _ = menu.append_items(&[
-        &status,
-        &toggle,
         &PredefinedMenuItem::separator(),
         &upgrade,
         &PredefinedMenuItem::separator(),
@@ -2201,6 +2441,8 @@ fn main() {
         available_sha: String::new(),
         release: None,
         note: String::new(),
+        instances: instance_rows,
+        instance_ui,
         detect_epoch: DetectEpoch::default(),
         next_auto_detect: detect_enabled.then(|| Instant::now() + Duration::from_secs(30)),
         auto_install_at: None,

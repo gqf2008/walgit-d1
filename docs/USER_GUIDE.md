@@ -46,6 +46,37 @@ walgit service stop      # 停止
 ```
 服务默认监听 `http://127.0.0.1:8081`，Web UI 在 `http://127.0.0.1:8081/`。
 
+### 2.1.1 多实例（一台机器托管多个服务）
+```bash
+# 每个实例有自己的一份 walgit.toml（各自的 store/bucket、端口与凭据）
+walgit instance add team-a --config-file ~/.walgit/team-a/walgit.toml --port 8081 --bucket teams-a
+walgit instance add team-b --config-file ~/.walgit/team-b/walgit.toml --port 8082 --bucket teams-b
+walgit instance list          # 名称、监听地址、bucket 标签、状态目录、config 路径
+walgit service --instance team-a start   # 只动 team-a 的 pidfile 与 server.log
+walgit service --instance team-a status
+walgit service --instance team-b stop
+```
+注册表在 `~/.walgit/instances.toml`；它只记录 config 路径、状态目录、端口与一个
+bucket 标签，**不保存也不改写 config 内容**。每个实例的 pidfile/日志在
+`~/.walgit/instances/<name>/`（可用 `--state-dir` 覆盖）；一个实例停掉不影响另一个。
+托盘会据此为每个实例列出状态与启停项。
+
+约束（`instance add` 时校验，不满足直接拒绝）：
+
+- 实例名 1..=64 个 `[A-Za-z0-9._-]`、首字符字母数字、不能是 `.`/`..`——名字会变成
+  `instances/<name>/` 路径，穿越名会让 pidfile 落到单实例位置；
+- config 与 state_dir 会展开 `~` 并转成绝对路径；两个实例不得共用 config、监听地址
+  或 `[cache]` 目录（同名仓的裸库会被互相驱逐）；
+- `walgit instance remove <name>` 在实例仍在监听时拒绝（先 `service --instance … stop`，
+  或 `--force`）；`walgit instance reset` 把无法解析的注册表文件挪到
+  `instances.toml.broken-<时间戳>`，不删除内容；
+- `service --instance` 启动时剔除进程级 `PORT`/`WALGIT__*` 覆盖，只按实例自己的
+  config 文档运行；对象存储凭据优先取 `<state_dir>/.r2-credentials`，没有才回退
+  部署目录的同名文件；`stop` 在发信号前校验 pid 确实是 walgit 进程。
+
+Windows 上任务计划程序只承载一个任务，`service --instance` 会被拒绝（见
+`deploy/tray/README.md`）。
+
 ### 2.2 克隆一个仓库
 ```bash
 git clone http://127.0.0.1:8081/<owner>/<repo>.git
