@@ -1294,7 +1294,7 @@ async fn weekly_slot_rebuilds_the_base_then_composes_it_on_an_ssd_maintainer() -
         "the base is the biggest tier-2 pack, not the newest"
     );
     let next_weekly =
-        walgit_bundle::slots::from_epoch(weekly.slot) + std::time::Duration::from_hours(168);
+        walgit_bundle::slots::from_epoch(weekly.slot) + std::time::Duration::from_secs(168 * 3600);
     let up = walgit_server::maintain::upcoming(
         &h,
         &h.effective_config(),
@@ -2429,7 +2429,7 @@ async fn gc_reclaims_expired_superseded_packs_and_keeps_live_and_young_ones() ->
             // Non-zero so the planner schedules the unit; the marker ages below
             // decide what is actually reclaimed.
             c.maintenance.gc_interval = std::time::Duration::from_secs(3600);
-            c.compaction.retention_superseded = std::time::Duration::from_hours(7 * 24);
+            c.compaction.retention_superseded = std::time::Duration::from_secs(7 * 24 * 3600);
         })
     )?;
     step!("put repo", server.put_repo("o", "r"))?;
@@ -2572,7 +2572,7 @@ async fn gc_bounds_reclaimable_work_and_stays_due_while_eligible_markers_remain(
             c.bundles.enabled = false;
             c.maintenance.fsck_interval = std::time::Duration::ZERO;
             c.maintenance.gc_interval = std::time::Duration::from_secs(3600);
-            c.compaction.retention_superseded = std::time::Duration::from_hours(7 * 24);
+            c.compaction.retention_superseded = std::time::Duration::from_secs(7 * 24 * 3600);
         })
     )?;
     step!("put repo", server.put_repo("o", "r"))?;
@@ -2714,7 +2714,7 @@ async fn gc_honours_the_repo_retention_override() -> anyhow::Result<()> {
             c.maintenance.fsck_interval = std::time::Duration::ZERO;
             c.maintenance.gc_interval = std::time::Duration::from_secs(3600);
             // Host keeps 7d; the repo below overrides it to 30d.
-            c.compaction.retention_superseded = std::time::Duration::from_hours(7 * 24);
+            c.compaction.retention_superseded = std::time::Duration::from_secs(7 * 24 * 3600);
         })
     )?;
     step!("put repo", server.put_repo("o", "r"))?;
@@ -2742,7 +2742,7 @@ async fn gc_honours_the_repo_retention_override() -> anyhow::Result<()> {
     )?;
     assert_eq!(
         h.effective_config().compaction.retention_superseded,
-        std::time::Duration::from_hours(30 * 24),
+        std::time::Duration::from_secs(30 * 24 * 3600),
         "the repo override must reach the effective config"
     );
 
@@ -2937,7 +2937,7 @@ async fn gc_takes_over_a_stale_claim_whose_marker_still_exists() -> anyhow::Resu
             c.bundles.enabled = false;
             c.maintenance.fsck_interval = std::time::Duration::ZERO;
             c.maintenance.gc_interval = std::time::Duration::from_secs(3600);
-            c.compaction.retention_superseded = std::time::Duration::from_hours(7 * 24);
+            c.compaction.retention_superseded = std::time::Duration::from_secs(7 * 24 * 3600);
         })
     )?;
     step!("put repo", server.put_repo("o", "r"))?;
@@ -3130,7 +3130,7 @@ async fn gc_marks_orphans_without_markers_and_never_touches_live_packs() -> anyh
             c.bundles.enabled = false;
             c.maintenance.fsck_interval = std::time::Duration::ZERO;
             c.maintenance.gc_interval = std::time::Duration::from_secs(3600);
-            c.compaction.retention_superseded = std::time::Duration::from_hours(7 * 24);
+            c.compaction.retention_superseded = std::time::Duration::from_secs(7 * 24 * 3600);
         })
     )?;
     step!("put repo", server.put_repo("o", "r"))?;

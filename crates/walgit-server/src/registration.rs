@@ -50,7 +50,7 @@ pub const NAMESPACE_PREFIX: &str = "host/auth/namespaces/";
 /// instances observe a policy change within this bound.
 pub const POLICY_CACHE_TTL: Duration = Duration::from_secs(10);
 /// Rate-limit windows are per IP, per instance, one hour wide.
-const RATE_WINDOW: Duration = Duration::from_hours(1);
+const RATE_WINDOW: Duration = Duration::from_secs(3600);
 /// Audit objects older than this are reclaimed by the admin cleanup. The
 /// endpoint still lists the retained window; rotation is time-based because
 /// audit keys are `<millis>-<rand>.json`.

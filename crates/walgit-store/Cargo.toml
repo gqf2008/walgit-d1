@@ -3,11 +3,12 @@ name = "walgit-store"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [features]
 default = ["gcs", "s3"]
 gcs = ["dep:google-cloud-storage", "dep:google-cloud-gax", "dep:google-cloud-auth", "dep:reqwest"]
-s3 = ["dep:aws-config", "dep:aws-sdk-s3", "dep:aws-smithy-types", "dep:reqwest"]
+s3 = ["dep:aws-sdk-s3", "dep:aws-smithy-types", "dep:reqwest"]
 
 [dependencies]
 walgit-proto.workspace = true
@@ -19,7 +20,6 @@ async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
 tokio-stream.workspace = true
 tracing.workspace = true
 metrics.workspace = true
@@ -32,7 +32,6 @@ http.workspace = true
 google-cloud-storage = { workspace = true, optional = true }
 google-cloud-gax = { workspace = true, optional = true }
 google-cloud-auth = { workspace = true, optional = true }
-aws-config = { workspace = true, optional = true }
 aws-sdk-s3 = { workspace = true, optional = true }
 aws-smithy-types = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }

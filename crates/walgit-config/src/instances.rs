@@ -369,28 +369,65 @@ mod tests {
         path
     }
 
+    /// Encode a path as a legal TOML basic string. The production writer uses
+    /// `toml::to_string_pretty`; test fixtures need the same escaping because
+    /// Windows paths contain backslashes (`C:\Users\...`) that TOML would
+    /// otherwise read as escapes.
+    fn toml_string(value: &str) -> String {
+        toml::Value::String(value.to_string()).to_string()
+    }
+
     fn write_config(dir: &Path, name: &str, port: u16, cache: &Path) -> PathBuf {
         let path = dir.join(format!("{name}.toml"));
+        let cache = toml_string(&cache.display().to_string());
         let text = format!(
             "[store]\nbackend = \"memory\"\nmemory_backend_intentional = true\nbucket = \"b\"\n\
-             [server]\nlisten = \"127.0.0.1:{port}\"\n[cache]\ndir = \"{}\"\n",
-            cache.display()
+             [server]\nlisten = \"127.0.0.1:{port}\"\n[cache]\ndir = {cache}\n"
         );
         std::fs::write(&path, text).unwrap();
         path
     }
 
     #[test]
+    fn windows_paths_are_serialized_as_legal_toml_strings() {
+        let raw = r"C:\Users\RUNNER~1\AppData\Local\Temp\walgit-instances\local.toml";
+        let encoded = toml_string(raw);
+        let parsed: toml::Value = toml::from_str(&format!("config = {encoded}\n")).unwrap();
+        assert_eq!(parsed.get("config").and_then(toml::Value::as_str), Some(raw));
+
+        // The production writer takes the same path through toml serde.
+        let registry = InstanceRegistry {
+            instances: vec![InstanceSpec {
+                name: "win".into(),
+                config: PathBuf::from(raw),
+                state_dir: None,
+                port: None,
+                bucket: None,
+            }],
+        };
+        let written = toml::to_string_pretty(&registry).unwrap();
+        let parsed: toml::Value = toml::from_str(&written).unwrap();
+        let config = parsed
+            .get("instance")
+            .and_then(toml::Value::as_array)
+            .and_then(|instances| instances.first())
+            .and_then(|instance| instance.get("config"))
+            .and_then(toml::Value::as_str);
+        assert_eq!(config, Some(raw));
+    }
+
+    #[test]
     fn parses_two_instances_with_defaults() {
         let dir = TempDir::new();
         let cfg = write_config(dir.path(), "local", 8080, &dir.path().join("cache-a"));
+        let local = toml_string(&cfg.display().to_string());
+        let prod_cfg = write_config(dir.path(), "prod", 8443, &dir.path().join("cache-b"));
+        let prod = toml_string(&prod_cfg.display().to_string());
         let path = write(
             dir.path(),
             &format!(
-                "[[instance]]\nname = \"local\"\nconfig = \"{}\"\n\n\
-                 [[instance]]\nname = \"prod\"\nconfig = \"{}\"\nport = 8443\nbucket = \"teams-acme\"\n",
-                cfg.display(),
-                write_config(dir.path(), "prod", 8443, &dir.path().join("cache-b")).display()
+                "[[instance]]\nname = \"local\"\nconfig = {local}\n\n\
+                 [[instance]]\nname = \"prod\"\nconfig = {prod}\nport = 8443\nbucket = \"teams-acme\"\n"
             ),
         );
         let reg = InstanceRegistry::load(&path).unwrap();

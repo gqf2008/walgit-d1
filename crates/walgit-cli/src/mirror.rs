@@ -412,7 +412,7 @@ struct Token {
     value: Option<(String, Instant)>,
 }
 
-const TOKEN_MAX_AGE: Duration = Duration::from_mins(50);
+const TOKEN_MAX_AGE: Duration = Duration::from_secs(50 * 60);
 const METADATA_IDENTITY_URL: &str =
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity";
 

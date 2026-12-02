@@ -1155,7 +1155,7 @@ fn sanitize_note(raw: &str) -> String {
 fn menu_text(s: &str) -> String {
     #[cfg(target_os = "windows")]
     {
-        return s.replace('&', "&&");
+        s.replace('&', "&&")
     }
     #[cfg(not(target_os = "windows"))]
     s.to_string()
@@ -2002,6 +2002,8 @@ fn upgrade_pipeline(report: &dyn Fn(String)) -> Result<String, String> {
 /// 打开 Web UI:直接开新页面(三平台一致)。Windows 用 explorer(GUI 进程,
 /// spawn 立即返回、无控制台、不经 shell——cmd 的 start 经 Rust 参数转义后
 /// 引号全灭,实测会挂起事件循环线程 2 分钟以上)。
+/// Only the macOS reopen hook reaches it; elsewhere it would be dead code.
+#[cfg(target_os = "macos")]
 fn open_web() {
     // Legacy single-instance URL (the default config), for the case where no
     // instance is registered.
@@ -2038,6 +2040,7 @@ fn open_instance_web(row: &instances::Row) -> Result<(), String> {
 
 /// The macOS reopen hook (`open -a walgit-tray`) and nothing else: prefer the
 /// first registered instance with an address, fall back to the legacy config.
+#[cfg(target_os = "macos")]
 fn open_preferred_web() {
     // The reopen callback runs on the main thread; the shell/browser launch
     // must not block it. The CI selftest (`WALGIT_OPEN_URL_FILE`) needs the
@@ -2050,6 +2053,7 @@ fn open_preferred_web() {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn open_preferred_web_now() {
     // One listing for both the rows and their probes.
     let rows = instance_rows().unwrap_or_default();

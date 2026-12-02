@@ -16,6 +16,13 @@ set -euo pipefail
 # credential helper and hang the script on macOS. Disable the system config
 # entirely for this hermetic lane.
 export GIT_CONFIG_NOSYSTEM=1
+# This script commits only in throwaway repositories it creates below. A bare
+# CI runner has no global user.name/user.email, so pin an isolated identity
+# without reading or writing the host's global config.
+export GIT_AUTHOR_NAME="wg-e2e"
+export GIT_AUTHOR_EMAIL="wg-e2e@example.test"
+export GIT_COMMITTER_NAME="wg-e2e"
+export GIT_COMMITTER_EMAIL="wg-e2e@example.test"
 cd "$(dirname "$0")/.."
 
 root="$(pwd)"
