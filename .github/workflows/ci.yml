@@ -519,6 +519,14 @@ jobs:
         shell: bash
         run: |
           mkdir -p target/release
+          # wg.exe is a real release-shaped build: this validates the Zig
+          # Windows target and the exact payload installer.iss installs.
+          (cd wg && zig build -Doptimize=ReleaseSafe)
+          cp wg/zig-out/bin/wg.exe target/release/wg.exe
+          test -s target/release/wg.exe
+          # The remaining Rust payloads exist only for this pre-tag ISCC
+          # type-check. release.yml builds the real binaries; this job uploads
+          # no artifacts, so these empty files cannot enter a release.
           : > target/release/walgit.exe
           : > target/release/walgit-service-host.exe
           : > target/release/walgit-tray.exe
