@@ -1986,7 +1986,7 @@ fn too_large_message(
 
 /// How often one principal may fall back to an upload-pack full clone of a
 /// `bundles.require` repository.
-const FALLBACK_EVERY: std::time::Duration = std::time::Duration::from_hours(6);
+const FALLBACK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 /// How recent the principal's `bundles/list` fetch must be to count as "tried".
 const ATTEMPT_WINDOW: std::time::Duration = std::time::Duration::from_secs(3600);
 

@@ -967,7 +967,7 @@ async fn too_small_closed_slots_are_recorded_and_skipped_not_remeasured() {
     // Freeze `now` on a Wednesday (2026-07-15T12:00:00Z): yesterday is Tuesday,
     // never the Sunday weekly cut, so the test is deterministic instead of
     // failing every Monday (issue #17).
-    let now = std::time::UNIX_EPOCH + std::time::Duration::from_hours(495_588);
+    let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(495_588 * 3600);
     let daily_strat = cfg
         .bundles
         .strategy
