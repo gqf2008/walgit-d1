@@ -45,6 +45,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:8081";
 const DEFAULT_RELEASE_API: &str = "https://api.github.com/repos/gqf2008/walgit-d1/releases/latest";
+const RELEASE_PAGE_URL: &str = "https://github.com/gqf2008/walgit-d1/releases/latest";
 #[cfg(target_os = "windows")]
 const WINDOWS_HELPER_EXE: &str = "walgit-upgrade-helper.exe";
 #[cfg(target_os = "windows")]
@@ -1274,7 +1275,9 @@ fn build_menu(
     let _ = menu.append_items(&[&install_skill, &toggle_skill]);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let upgrade = MenuItem::with_id("upgrade", "版本 … · 检查更新…", true, None);
-    let _ = menu.append(&upgrade);
+    let release_page =
+        MenuItem::with_id("open-release-page", "打开下载页面（Release）", true, None);
+    let _ = menu.append_items(&[&upgrade, &release_page]);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let quit = MenuItem::with_id("quit", "退出托盘(服务保持运行)", true, None);
     let _ = menu.append(&quit);
@@ -2022,7 +2025,9 @@ fn open_web() {
     } else {
         format!("http://{hostname}:{port}/")
     };
-    open_url(&url);
+    if let Err(e) = open_url(&url) {
+        log_line(&format!("web: open failed: {e}"));
+    }
 }
 
 /// One instance's page: its own listen address, wildcard mapped to loopback.
@@ -2034,8 +2039,7 @@ fn open_instance_web(row: &instances::Row) -> Result<(), String> {
         .ok_or_else(|| "this instance has no usable address".to_string())?;
     let url = format!("http://{target}/");
     log_line(&format!("web: opening instance {} at {url}", row.name));
-    open_url(&url);
-    Ok(())
+    open_url(&url)
 }
 
 /// The macOS reopen hook (`open -a walgit-tray`) and nothing else: prefer the
@@ -2072,25 +2076,30 @@ fn open_preferred_web_now() {
 
 /// Open a URL (three platforms), with the CI seam that records it instead of
 /// launching a browser (`WALGIT_OPEN_URL_FILE`).
-fn open_url(url: &str) {
+fn open_url(url: &str) -> Result<(), String> {
     // Test seam (#200): with `WALGIT_OPEN_URL_FILE` set, record the URL instead
     // of launching a browser. The reopen regression asserts *this* — a log line
     // alone would stay green if the action were dropped — and CI never pops a
     // browser window.
     if let Ok(path) = std::env::var("WALGIT_OPEN_URL_FILE") {
         if !path.is_empty() {
-            let _ = std::fs::write(path, format!("{url}\n"));
-            return;
+            return std::fs::write(path, format!("{url}\n")).map_err(|e| e.to_string());
         }
     }
     #[cfg(target_os = "macos")]
-    sh(&format!("open '{url}'"));
+    let (code, out) = sh(&format!("open '{url}'"));
     #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer").arg(url).spawn();
-    }
+    let (code, out) = match std::process::Command::new("explorer").arg(url).spawn() {
+        Ok(_) => (0, String::new()),
+        Err(e) => (-1, e.to_string()),
+    };
     #[cfg(all(unix, not(target_os = "macos")))]
-    sh(&format!("xdg-open '{url}'"));
+    let (code, out) = sh(&format!("xdg-open '{url}'"));
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(out)
+    }
 }
 
 // ---------- 图标:分支汇入桶(手工光栅化,分状态着色) ----------
@@ -2211,6 +2220,49 @@ struct MenuBundle {
     toggle_skill: MenuItem,
     upgrade: MenuItem,
     quit: MenuItem,
+}
+
+/// Global menu ids are routed through one exhaustive dispatch. Keeping the
+/// literal mapping next to this type prevents a menu item from silently
+/// falling through the event loop when the menu is rebuilt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GlobalMenuAction {
+    InstallSkill,
+    ToggleSkillAuto,
+    Upgrade,
+    OpenReleasePage,
+    Quit,
+}
+
+impl GlobalMenuAction {
+    fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "install-skill" => Some(Self::InstallSkill),
+            "toggle-skill-auto" => Some(Self::ToggleSkillAuto),
+            "upgrade" => Some(Self::Upgrade),
+            "open-release-page" => Some(Self::OpenReleasePage),
+            "quit" => Some(Self::Quit),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpgradeClickAction {
+    Check,
+    Install,
+    Ignore,
+}
+
+fn upgrade_click_action(busy: u8, state: u8) -> UpgradeClickAction {
+    if busy != 0 {
+        return UpgradeClickAction::Ignore;
+    }
+    match state {
+        ST_IDLE | ST_LATEST | ST_FAILED | ST_CHECK_FAILED => UpgradeClickAction::Check,
+        ST_AVAILABLE => UpgradeClickAction::Install,
+        _ => UpgradeClickAction::Ignore,
+    }
 }
 
 struct App {
@@ -2717,8 +2769,8 @@ impl ApplicationHandler<Msg> for App {
                 self.rebuild_menu();
                 continue;
             }
-            match id.as_str() {
-                "install-skill" => {
+            match GlobalMenuAction::from_id(&id) {
+                Some(GlobalMenuAction::InstallSkill) => {
                     if self.busy == 0 {
                         self.busy = 1;
                         self.pending = "安装技能包".to_string();
@@ -2740,7 +2792,7 @@ impl ApplicationHandler<Msg> for App {
                         });
                     }
                 }
-                "toggle-skill-auto" => {
+                Some(GlobalMenuAction::ToggleSkillAuto) => {
                     let flag = state_dir().join("skill-autoupdate-off");
                     if flag.is_file() {
                         match std::fs::remove_file(&flag) {
@@ -2761,8 +2813,24 @@ impl ApplicationHandler<Msg> for App {
                     }
                     self.rebuild_menu();
                 }
-                "quit" => std::process::exit(0), // 仅退托盘;服务是独立进程
-                _ => {}
+                Some(GlobalMenuAction::Upgrade) => {
+                    match upgrade_click_action(self.busy, self.state) {
+                        UpgradeClickAction::Check => self.start_detection(&proxy, true),
+                        UpgradeClickAction::Install => self.begin_install(&proxy),
+                        UpgradeClickAction::Ignore => {}
+                    }
+                }
+                Some(GlobalMenuAction::OpenReleasePage) => {
+                    log_line(&format!("release: opening {RELEASE_PAGE_URL}"));
+                    if let Err(e) = open_url(RELEASE_PAGE_URL) {
+                        let message = format!("打开下载页面失败: {e}");
+                        log_line(&message);
+                        self.set_service_note(message);
+                        self.apply_note();
+                    }
+                }
+                Some(GlobalMenuAction::Quit) => std::process::exit(0), // 仅退托盘;服务是独立进程
+                None => {}
             }
             self.rebuild_menu();
         }
@@ -3499,6 +3567,76 @@ mod tests {
             Some(r"C:\Users\me\AppData\Local"),
             Some(r"C:\Users\me")
         ));
+    }
+
+    #[test]
+    fn enabled_global_menu_ids_route_including_upgrade() {
+        assert_eq!(
+            GlobalMenuAction::from_id("install-skill"),
+            Some(GlobalMenuAction::InstallSkill)
+        );
+        assert_eq!(
+            GlobalMenuAction::from_id("toggle-skill-auto"),
+            Some(GlobalMenuAction::ToggleSkillAuto)
+        );
+        assert_eq!(
+            GlobalMenuAction::from_id("upgrade"),
+            Some(GlobalMenuAction::Upgrade)
+        );
+        assert_eq!(
+            GlobalMenuAction::from_id("open-release-page"),
+            Some(GlobalMenuAction::OpenReleasePage)
+        );
+        assert_eq!(
+            GlobalMenuAction::from_id("quit"),
+            Some(GlobalMenuAction::Quit)
+        );
+        assert_eq!(GlobalMenuAction::from_id("unknown"), None);
+    }
+
+    #[test]
+    fn upgrade_click_checks_or_installs_from_the_expected_states() {
+        for state in [ST_IDLE, ST_LATEST, ST_FAILED, ST_CHECK_FAILED] {
+            assert_eq!(upgrade_click_action(0, state), UpgradeClickAction::Check);
+        }
+        assert_eq!(
+            upgrade_click_action(0, ST_AVAILABLE),
+            UpgradeClickAction::Install
+        );
+    }
+
+    #[test]
+    fn upgrade_click_ignores_in_flight_work() {
+        for state in [ST_CHECKING, ST_INSTALLING] {
+            assert_eq!(upgrade_click_action(0, state), UpgradeClickAction::Ignore);
+        }
+        for busy in [1, 2] {
+            for state in [ST_IDLE, ST_LATEST, ST_FAILED, ST_CHECK_FAILED, ST_AVAILABLE] {
+                assert_eq!(
+                    upgrade_click_action(busy, state),
+                    UpgradeClickAction::Ignore
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn release_page_stays_routable_after_failures_and_while_busy() {
+        for state in [ST_CHECK_FAILED, ST_FAILED] {
+            assert_eq!(upgrade_click_action(0, state), UpgradeClickAction::Check);
+            assert_eq!(
+                GlobalMenuAction::from_id("open-release-page"),
+                Some(GlobalMenuAction::OpenReleasePage)
+            );
+        }
+        assert_eq!(
+            upgrade_click_action(2, ST_AVAILABLE),
+            UpgradeClickAction::Ignore
+        );
+        assert_eq!(
+            GlobalMenuAction::from_id("open-release-page"),
+            Some(GlobalMenuAction::OpenReleasePage)
+        );
     }
 
     #[test]
