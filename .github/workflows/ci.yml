@@ -161,9 +161,23 @@ jobs:
         run: |
           cargo build --workspace --bin walgit --bin walgit-server
           cargo build --target-dir target --manifest-path deploy/tray/tray-rs/Cargo.toml
+          # build-deb.sh packages all four binaries. wg is a separate Zig
+          # workspace, so build the same ReleaseSafe payload release.yml ships
+          # and place it where the debug-payload deb lane expects it.
+          (cd wg && zig build -Doptimize=ReleaseSafe)
+          cp wg/zig-out/bin/wg target/debug/wg
+          test -s target/debug/wg
+          test -x target/debug/wg
           deploy/linux/build-deb.sh target/debug 0.0.0-ci
           dpkg-deb --info walgit_0.0.0-ci_amd64.deb
-          dpkg-deb --contents walgit_0.0.0-ci_amd64.deb | grep -E 'usr/bin/|usr/share/walgit/walgit.example.toml|usr/share/walgit/walgit.toml.template|usr/share/applications/walgit-tray.desktop'
+          contents="$(dpkg-deb --contents walgit_0.0.0-ci_amd64.deb)"
+          for b in walgit walgit-server walgit-tray wg; do
+            printf '%s\n' "$contents" | grep -Fq "usr/bin/$b" || {
+              echo "deb is missing usr/bin/$b" >&2
+              exit 1
+            }
+          done
+          printf '%s\n' "$contents" | grep -E 'usr/share/walgit/walgit.example.toml|usr/share/walgit/walgit.toml.template|usr/share/applications/walgit-tray.desktop'
           dpkg-deb --ctrl-tarfile walgit_0.0.0-ci_amd64.deb | tar -t | grep postinst
           postinst="$(mktemp)"
           dpkg-deb --ctrl-tarfile walgit_0.0.0-ci_amd64.deb | tar -xO ./postinst >"$postinst"
