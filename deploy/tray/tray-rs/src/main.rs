@@ -1156,7 +1156,7 @@ fn sanitize_note(raw: &str) -> String {
 fn menu_text(s: &str) -> String {
     #[cfg(target_os = "windows")]
     {
-        return s.replace('&', "&&");
+        s.replace('&', "&&")
     }
     #[cfg(not(target_os = "windows"))]
     s.to_string()

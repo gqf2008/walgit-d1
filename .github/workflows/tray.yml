@@ -44,6 +44,9 @@ jobs:
       # The instance contract test drives the real `walgit` CLI. The tray
       # workspace does not build it, so the macOS lane builds it first and
       # names it; other lanes skip that test (they only build the tray).
+      - name: Install protoc (macOS)
+        if: runner.os == 'macOS'
+        run: brew install protobuf
       - name: Build the walgit CLI for the instance contract test (macOS)
         if: runner.os == 'macOS'
         run: cargo build --target-dir target --bin walgit
