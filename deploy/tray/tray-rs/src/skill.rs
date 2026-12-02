@@ -395,6 +395,19 @@ fn ensure_link(
     body: &str,
     app: &str,
 ) -> std::io::Result<LinkOutcome> {
+    ensure_link_with(claude_skills, agents_skills, name, body, app, &make_link)
+}
+
+/// `make` is a seam: the tests inject a failing symlink to exercise the
+/// copy-only fallback on platforms where symlinks always work.
+fn ensure_link_with(
+    claude_skills: &Path,
+    agents_skills: &Path,
+    name: &str,
+    body: &str,
+    app: &str,
+    make: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<LinkOutcome> {
     let link = claude_skills.join(name);
     let shared = agents_skills.join(name);
     match std::fs::symlink_metadata(&link) {
@@ -404,7 +417,7 @@ fn ensure_link(
             // under the home dir in the normal layout; a custom CLAUDE_CONFIG_DIR
             // elsewhere still gets a correct (longer) relative link.
             let target = relative_path(claude_skills, &shared).unwrap_or_else(|| shared.clone());
-            match make_link(&target, &link) {
+            match make(&target, &link) {
                 Ok(()) => Ok(LinkOutcome::Created),
                 Err(_) => {
                     // Windows without the privilege: a copy of the shared file
@@ -448,15 +461,36 @@ fn ensure_link(
                     n == 1 && named_skill
                 })
                 .unwrap_or(false);
-            if only_skill && file_is_pristine(&skill_md, body) {
-                let _ = std::fs::remove_dir_all(&link);
+            if only_skill
+                && file_is_pristine(&skill_md, body)
+                && shared.join("SKILL.md").exists()
+            {
+                // Create the replacement link under a temp name FIRST: the
+                // pristine copy is only removed once a working link exists, so
+                // a failed shared-layer write or a failed rename cannot lose a
+                // usable copy.
                 let target = relative_path(claude_skills, &shared).unwrap_or_else(|| shared.clone());
-                match make_link(&target, &link) {
-                    Ok(()) => Ok(LinkOutcome::Created),
+                let tmp_link = link.with_file_name(format!(
+                    "{name}.link-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos())
+                ));
+                match make(&target, &tmp_link) {
+                    Ok(()) => {
+                        let replaced = std::fs::remove_dir_all(&link).is_ok()
+                            && std::fs::rename(&tmp_link, &link).is_ok();
+                        if replaced {
+                            return Ok(LinkOutcome::Created);
+                        }
+                        let _ = std::fs::remove_file(&tmp_link);
+                        Ok(LinkOutcome::KeptUserEdit("替换副本失败".into()))
+                    }
                     Err(_) => {
-                        // Still no symlink privilege: refresh the copy.
-                        std::fs::create_dir_all(&link)?;
-                        write_atomic(&link.join("SKILL.md"), &render(body, app))?;
+                        // Still no symlink privilege: refresh the copy (the
+                        // directory stays until the atomic write succeeds).
+                        write_atomic(&skill_md, &render(body, app))?;
                         Ok(LinkOutcome::Copied)
                     }
                 }
@@ -846,6 +880,26 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_symlink_falls_back_to_an_updatable_copy() {
+        let (agents, claude) = pair();
+        std::fs::create_dir_all(&claude).unwrap();
+        // The shared layer is installed first (as in install_all), so the
+        // copy may later be replaced.
+        install_one(&agents, "wg", WG_BODY, "test-app").unwrap();
+        let failing = |_t: &Path, _l: &Path| -> std::io::Result<()> {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "no symlink"))
+        };
+        let out = ensure_link_with(&claude, &agents, "wg", WG_BODY, "test-app", &failing).unwrap();
+        assert_eq!(out, LinkOutcome::Copied);
+        let copy = claude.join("wg").join("SKILL.md");
+        assert!(std::fs::read_to_string(&copy).unwrap().contains("app=test-app"));
+        // A second pass with the same failing seam refreshes, never conflicts.
+        let out = ensure_link_with(&claude, &agents, "wg", WG_BODY, "next-app", &failing).unwrap();
+        assert_eq!(out, LinkOutcome::Copied);
+        assert!(std::fs::read_to_string(&copy).unwrap().contains("app=next-app"));
+    }
+
+    #[test]
     fn the_relative_link_matches_the_documented_shape() {
         let from = PathBuf::from("/home/me/.claude/skills");
         let to = PathBuf::from("/home/me/.agents/skills");
@@ -860,6 +914,12 @@ mod tests {
             relative_path(&from, &to).unwrap(),
             PathBuf::from("../../../home/me/.agents/skills")
         );
+        #[cfg(windows)]
+        {
+            let from = PathBuf::from(r"C:\Users\me\.claude\skills");
+            let to = PathBuf::from(r"D:\agents\skills");
+            assert!(relative_path(&from, &to).is_none(), "different drives");
+        }
     }
 
     #[test]

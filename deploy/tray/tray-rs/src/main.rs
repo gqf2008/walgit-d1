@@ -3075,12 +3075,23 @@ mod tests {
             skill_state_of(&[ok("a", Outcome::Migrated)]),
             "已更新"
         );
-        let copied = SkillResult {
+        let with_link = |file: Outcome, link: LinkOutcome| SkillResult {
             name: "a",
-            file: Ok(Outcome::UpToDate),
-            link: Ok(LinkOutcome::Copied),
+            file: Ok(file),
+            link: Ok(link),
         };
-        assert_eq!(skill_state_of(&[copied]), "副本同步");
+        assert_eq!(
+            skill_state_of(&[with_link(Outcome::UpToDate, LinkOutcome::Copied)]),
+            "副本同步"
+        );
+        assert_eq!(
+            skill_state_of(&[with_link(Outcome::Installed, LinkOutcome::Copied)]),
+            "已安装(副本)"
+        );
+        assert_eq!(
+            skill_state_of(&[with_link(Outcome::Updated, LinkOutcome::Copied)]),
+            "已更新(副本)"
+        );
         assert_eq!(
             skill_state_of(&[SkillResult {
                 name: "a",
