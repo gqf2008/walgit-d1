@@ -25,11 +25,14 @@
   - **打开日志**：打开该实例的 `server.log`。
   动作统一走 `walgit service <verb> --instance <name>`（pidfile/日志按实例隔离）；
   一个实例配置坏、起不来或不通只影响它自己那一行。
-- **空注册表**：
-  - 存在旧式单实例配置（`<state dir>/walgit.toml`）时显示「导入默认配置为实例…」：
-    先停旧单实例服务，再 `walgit instance add default --config-file …` 并以实例方式启动；
-    之后 `default` 就是一个普通实例，与其它实例平级。
-  - 否则显示“未登记实例 — `walgit instance add …`”。
+- **旧式单实例配置自动纳管**：启动时若 `<state dir>/walgit.toml` 存在且尚未登记，
+  托盘在建菜单之前完成一次性迁移——先 `walgit instance add default --config-file …`
+  （只校验配置、写注册表，不动在跑的旧服务），成功后再停旧单实例服务、以实例方式启动；
+  任一步失败都按相反顺序回滚（撤销登记、必要时重启旧服务），并在备注里说明原因。
+  迁移后 `default` 就是一个普通实例，与其它实例完全平级，没有特权入口。
+  - 旧服务若由 launchd 等外部 supervisor 托管（停掉会被拉回），托盘不擅自停用它：
+    备注里点名该 job，先 `launchctl bootout`/`disable` 再启动托盘。
+  - 空注册表时显示“未登记实例 — `walgit instance add …`”。
 - **版本/升级行**（托盘级，与实例无关，abb 式状态机）：
   `版本 <version> · 检查更新…` → `正在检查更新…` → `已是最新 ✓(点击重查)`
   → `⬆️ 下载并升级到 v<version>(当前 <version>)` 或 `⬆️ 从源码升级到 <sha>`
@@ -40,7 +43,7 @@
 
 注册表由 `walgit instance add|list|show|remove` 维护；托盘只读
 `walgit instance list --format json`，**从不解析或改写实例的 walgit 配置内容**。
-菜单在托盘启动时读取注册表；通过“导入”改变注册表后会立即重建菜单。
+菜单在托盘启动时读取注册表；旧配置的迁移发生在建菜单之前，所以 `default` 一出现就是普通行。
 
 > macOS 入口(D63,取代 #197 的 Dock 方案):App Bundle 声明 `LSUIElement=true`,
 > 托盘只驻留**菜单栏**,不占 Dock、不进 Cmd+Tab——它就是一个后台 agent。
