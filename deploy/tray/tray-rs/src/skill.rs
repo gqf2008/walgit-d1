@@ -687,6 +687,7 @@ mod tests {
     fn a_symlink_pointing_elsewhere_is_kept() {
         let (agents, claude) = pair();
         std::fs::create_dir_all(&claude).unwrap();
+        #[cfg(unix)]
         let elsewhere = tmp();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&elsewhere, claude.join("wg")).unwrap();
@@ -781,32 +782,28 @@ mod tests {
         assert!(install_one(&agents, "wg", WG_BODY, "test-app").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_shared_directory_is_never_followed() {
         for name in SKILLS {
             let (agents, _claude) = pair();
             let outside = tmp();
             std::fs::create_dir_all(&agents).unwrap();
-            #[cfg(unix)]
             std::os::unix::fs::symlink(&outside, agents.join(name)).unwrap();
-            #[cfg(not(unix))]
-            return;
             let out = install_one(&agents, name, body_of(name), "test-app").unwrap();
             assert!(out.is_conflict(), "{name}: {out:?}");
             assert!(!outside.join("SKILL.md").exists(), "{name}: write escaped");
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_shared_file_is_never_followed() {
         let (agents, _claude) = pair();
         std::fs::create_dir_all(agents.join("wg")).unwrap();
         let target = tmp().join("elsewhere.md");
         std::fs::write(&target, "keep").unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&target, shared_path(&agents, "wg")).unwrap();
-        #[cfg(not(unix))]
-        return;
         assert!(install_one(&agents, "wg", WG_BODY, "test-app")
             .unwrap()
             .is_conflict());
@@ -916,12 +913,14 @@ mod tests {
             relative_path(&from, &to).unwrap(),
             PathBuf::from("../../../home/me/.agents/skills")
         );
-        #[cfg(windows)]
-        {
-            let from = PathBuf::from(r"C:\Users\me\.claude\skills");
-            let to = PathBuf::from(r"D:\agents\skills");
-            assert!(relative_path(&from, &to).is_none(), "different drives");
-        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_relative_link_rejects_different_windows_drives() {
+        let from = PathBuf::from(r"C:\Users\me\.claude\skills");
+        let to = PathBuf::from(r"D:\agents\skills");
+        assert!(relative_path(&from, &to).is_none(), "different drives");
     }
 
     // `/tmp/...` and `/home/...` are Unix shapes; Windows resolves rooted
