@@ -26,8 +26,9 @@
   动作统一走 `walgit service <verb> --instance <name>`（pidfile/日志按实例隔离）；
   一个实例配置坏、起不来或不通只影响它自己那一行。
 - **旧式单实例配置自动纳管**：启动时若 `<state dir>/walgit.toml` 存在且尚未登记，
-  托盘在建菜单之前完成一次性迁移——停旧单实例服务、`walgit instance add default
-  --config-file …`、再以实例方式启动；失败则把旧服务拉回来并在备注里说明原因。
+  托盘在建菜单之前完成一次性迁移——先 `walgit instance add default --config-file …`
+  （只校验配置、写注册表，不动在跑的旧服务），成功后再停旧单实例服务、以实例方式启动；
+  任一步失败都按相反顺序回滚（撤销登记、必要时重启旧服务），并在备注里说明原因。
   迁移后 `default` 就是一个普通实例，与其它实例完全平级，没有特权入口。
   - 旧服务若由 launchd 等外部 supervisor 托管（停掉会被拉回），托盘不擅自停用它：
     备注里点名该 job，先 `launchctl bootout`/`disable` 再启动托盘。

@@ -1164,6 +1164,7 @@ fn menu_text(s: &str) -> String {
 /// The migration is only safe when the legacy server is really gone before the
 /// instance claims the port; otherwise the instance would "start" on top of a
 /// process it cannot stop.
+#[cfg(not(target_os = "windows"))]
 fn import_gate(stop: Result<(), String>, port_still_open: bool) -> Result<(), String> {
     if let Err(e) = stop {
         return Err(format!("停止旧服务失败: {e}"));
@@ -1199,12 +1200,11 @@ fn build_menu(
             let _ = menu.append(&item);
         }
         Ok(rows) if rows.is_empty() => {
-            let item = MenuItem::with_id(
-                "no-instances",
-                "未登记实例 — walgit instance add <name> --config-file <toml>",
-                false,
-                None,
-            );
+            #[cfg(target_os = "windows")]
+            let hint = "未登记实例 — Windows 暂不支持按实例启停";
+            #[cfg(not(target_os = "windows"))]
+            let hint = "未登记实例 — walgit instance add <name> --config-file <toml>";
+            let item = MenuItem::with_id("no-instances", hint, false, None);
             let _ = menu.append(&item);
         }
         Ok(rows) => {
@@ -1423,9 +1423,6 @@ impl RegistryError {
     }
 }
 
-/// The registry, through the CLI. `Err` is a *broken* registry (not an empty
-/// one): the menu says so and points at `walgit instance reset`, instead of
-/// pretending nothing is registered (F6).
 /// The legacy single-instance config. Until the tray has migrated it, it is
 /// just another walgit server on this machine; the menu must show it like any
 /// other instance, so startup converts it instead of offering a special row.
@@ -1433,6 +1430,7 @@ fn legacy_config() -> std::path::PathBuf {
     state_dir().join("walgit.toml")
 }
 
+#[cfg(not(target_os = "windows"))]
 fn same_path(a: &str, b: &std::path::Path) -> bool {
     let a = std::path::Path::new(a);
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
@@ -1442,11 +1440,13 @@ fn same_path(a: &str, b: &std::path::Path) -> bool {
 }
 
 /// Is the legacy config already a registered instance?
+#[cfg(not(target_os = "windows"))]
 fn legacy_is_registered(rows: &[instances::Row], legacy: &std::path::Path) -> bool {
     rows.iter().any(|r| same_path(&r.config, legacy))
 }
 
 /// A free instance name for the legacy config (`default`, else `default-2`…).
+#[cfg(not(target_os = "windows"))]
 fn legacy_instance_name(rows: &[instances::Row]) -> String {
     let mut candidate = "default".to_string();
     let mut n = 1;
@@ -1483,6 +1483,7 @@ fn launchd_job_of_listener(listen: &str) -> Option<String> {
 }
 
 /// Match a listener pid against `launchctl list` (`PID<TAB>Status<TAB>Label`).
+#[cfg(any(target_os = "macos", test))]
 fn launchd_label_of(pid: u32, table: &str) -> Option<String> {
     table.lines().find_map(|line| {
         let mut cols = line.split_whitespace();
@@ -1493,55 +1494,152 @@ fn launchd_label_of(pid: u32, table: &str) -> Option<String> {
     })
 }
 
-/// Register the legacy config as an ordinary instance (one-time, automatic).
-/// The old server is stopped first; a failed registration restarts it, so a
-/// migration never leaves the machine with no service.
-fn ensure_legacy_instance() -> Result<Option<String>, String> {
+/// The effects of one migration, split from its ordering so the back-out
+/// paths are testable without a registry, services or a real server.
+#[cfg(not(target_os = "windows"))]
+trait MigrationIo {
+    fn rows(&self) -> Result<Vec<instances::Row>, String>;
+    fn register(&self, name: &str) -> Result<(), String>;
+    fn unregister(&self, name: &str) -> Result<(), String>;
+    fn stop_legacy(&self) -> Result<(), String>;
+    fn start_legacy(&self) -> Result<(), String>;
+    fn start_instance(&self, name: &str) -> Result<(), String>;
+    fn port_open(&self) -> bool;
+    fn launchd_label(&self) -> Option<String>;
+}
+
+/// One automatic migration, ordered so no failure can leave the machine with
+/// neither the old service nor a registered instance:
+///
+/// 1. `instance add` first — it validates the config and writes the registry
+///    without touching the running server, so a config the new binary rejects
+///    never costs the user their service.
+/// 2. Only then stop the legacy server and prove the port is free.
+/// 3. Start the instance. Any failure after step 1 unregisters the instance
+///    and restarts the old service if it was running before.
+#[cfg(not(target_os = "windows"))]
+fn migrate_legacy<F: MigrationIo>(face: &F) -> Result<Option<String>, String> {
+    let rows = face.rows()?;
     let cfg = legacy_config();
-    if !cfg.is_file() {
+    if legacy_is_registered(&rows, &cfg) {
         return Ok(None);
     }
-    let rows = instance_rows().map_err(|e| e.menu_text())?;
-    if legacy_is_registered(&rows, &cfg) {
+    if let Some(label) = face.launchd_label() {
+        return Err(format!(
+            "默认服务由 launchd 管理（{label}）；先停用该 LaunchAgent 再启动托盘"
+        ));
+    }
+    let name = legacy_instance_name(&rows);
+    face.register(&name)?;
+    let was_open = face.port_open();
+    let outcome = (|| {
+        import_gate(face.stop_legacy(), face.port_open())?;
+        face.start_instance(&name)
+    })();
+    if let Err(e) = outcome {
+        let removed = face.unregister(&name);
+        let restored = if was_open { face.start_legacy() } else { Ok(()) };
+        log_line(&format!(
+            "legacy migration: rollback remove={removed:?} start={restored:?}"
+        ));
+        return Err(match (removed, restored) {
+            (Ok(()), Ok(())) => format!("{e}（已回滚，旧服务保持运行）"),
+            (r, s) => format!("{e}（回滚未完全成功：撤销登记={r:?}，重启旧服务={s:?}）"),
+        });
+    }
+    log_line(&format!("legacy config migrated to instance {name}"));
+    Ok(Some(name))
+}
+
+/// The real effects: the CLI, the service controller and the port.
+#[cfg(not(target_os = "windows"))]
+struct RealMigration;
+
+#[cfg(not(target_os = "windows"))]
+impl MigrationIo for RealMigration {
+    fn rows(&self) -> Result<Vec<instances::Row>, String> {
+        instance_rows().map_err(|e| e.menu_text())
+    }
+
+    fn register(&self, name: &str) -> Result<(), String> {
+        let bin = walgit_binary();
+        let bin_s = bin.display().to_string();
+        let cfg_s = legacy_config().display().to_string();
+        let (code, out) = run(
+            None,
+            &bin_s,
+            &["instance", "add", name, "--config-file", &cfg_s],
+            &[],
+        );
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(format!("登记失败: {}", out.trim()))
+        }
+    }
+
+    fn unregister(&self, name: &str) -> Result<(), String> {
+        let bin = walgit_binary();
+        let bin_s = bin.display().to_string();
+        // --force: the rollback must be able to take back the entry it just
+        // wrote even if the port probe is still answering.
+        let (code, out) = run(None, &bin_s, &["instance", "remove", name, "--force"], &[]);
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(format!("撤销登记失败: {}", out.trim()))
+        }
+    }
+
+    fn stop_legacy(&self) -> Result<(), String> {
+        service_cmd_legacy("stop")
+    }
+
+    fn start_legacy(&self) -> Result<(), String> {
+        service_cmd_legacy("start")
+    }
+
+    fn start_instance(&self, name: &str) -> Result<(), String> {
+        service_cmd_instance("start", name)
+    }
+
+    fn port_open(&self) -> bool {
+        port_open()
+    }
+
+    fn launchd_label(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            launchd_job_of_listener(&deploy_config().0)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+}
+
+/// Register the legacy config as an ordinary instance (one-time, automatic).
+fn ensure_legacy_instance() -> Result<Option<String>, String> {
+    if !legacy_config().is_file() {
         return Ok(None);
     }
     #[cfg(target_os = "windows")]
     {
-        // No per-instance service control on Windows (D48); leave the legacy
-        // service alone and say so in the menu.
-        return Err("Windows 暂不支持把默认配置纳入实例管理".to_string());
+        // No per-instance service control on Windows (D48), and the installer
+        // always writes the legacy config: that is the normal state there,
+        // not a failure worth reporting on every launch.
+        Ok(None)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        #[cfg(target_os = "macos")]
-        if let Some(label) = launchd_job_of_listener(&deploy_config().0) {
-            return Err(format!(
-                "默认服务由 launchd 管理（{label}）；先停用该 LaunchAgent 再启动托盘"
-            ));
-        }
-        let stop = service_cmd_legacy("stop");
-        import_gate(stop, port_open())?;
-        let name = legacy_instance_name(&rows);
-        let bin = walgit_binary();
-        let bin_s = bin.display().to_string();
-        let cfg_s = cfg.display().to_string();
-        let (code, out) = run(
-            None,
-            &bin_s,
-            &["instance", "add", &name, "--config-file", &cfg_s],
-            &[],
-        );
-        if code != 0 {
-            let restore = service_cmd_legacy("start");
-            log_line(&format!("legacy migration: rollback start -> {restore:?}"));
-            return Err(format!("登记失败: {}", out.trim()));
-        }
-        service_cmd_instance("start", &name)?;
-        log_line(&format!("legacy config migrated to instance {name}"));
-        Ok(Some(name))
+        migrate_legacy(&RealMigration)
     }
 }
 
+/// The registry, through the CLI. `Err` is a *broken* registry (not an empty
+/// one): the menu says so and points at `walgit instance reset`, instead of
+/// pretending nothing is registered (F6).
 fn instance_rows() -> Result<Vec<instances::Row>, RegistryError> {
     let bin = walgit_binary();
     if !bin.is_file() {
@@ -1617,6 +1715,7 @@ fn service_cmd_instance(verb: &str, name: &str) -> Result<(), String> {
 
 /// The legacy single-instance action, used only by the one-time migration
 /// (stop the old server before its config becomes an instance).
+#[cfg(not(target_os = "windows"))]
 fn service_cmd_legacy(verb: &str) -> Result<(), String> {
     let bin = walgit_binary();
     if !bin.is_file() {
@@ -3017,6 +3116,7 @@ fn main() {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_os = "windows"))]
     fn row(name: &str, config: &str) -> instances::Row {
         instances::Row {
             name: name.into(),
@@ -3030,6 +3130,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn a_legacy_config_is_migrated_only_once() {
         // The registration check compares canonical paths; with a temp config
@@ -3053,6 +3154,172 @@ mod tests {
         assert_eq!(launchd_label_of(1, table), None);
     }
 
+    /// A migration face that records every step and can fail one of them.
+    #[cfg(not(target_os = "windows"))]
+    struct FakeIo {
+        rows: Vec<instances::Row>,
+        launchd: Option<String>,
+        port_was_open: bool,
+        port_reads: std::cell::Cell<u8>,
+        fail: Option<&'static str>,
+        steps: std::cell::RefCell<Vec<String>>,
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    impl FakeIo {
+        fn new() -> Self {
+            Self {
+                rows: Vec::new(),
+                launchd: None,
+                port_was_open: true,
+                port_reads: std::cell::Cell::new(0),
+                fail: None,
+                steps: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+        fn steps(&self) -> Vec<String> {
+            self.steps.borrow().clone()
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    impl MigrationIo for FakeIo {
+        fn rows(&self) -> Result<Vec<instances::Row>, String> {
+            Ok(self.rows.clone())
+        }
+        fn register(&self, name: &str) -> Result<(), String> {
+            self.steps.borrow_mut().push(format!("register:{name}"));
+            if self.fail == Some("register") {
+                return Err("config rejected".into());
+            }
+            Ok(())
+        }
+        fn unregister(&self, name: &str) -> Result<(), String> {
+            self.steps.borrow_mut().push(format!("unregister:{name}"));
+            Ok(())
+        }
+        fn stop_legacy(&self) -> Result<(), String> {
+            self.steps.borrow_mut().push("stop-legacy".into());
+            if self.fail == Some("stop") {
+                return Err("no pidfile".into());
+            }
+            Ok(())
+        }
+        fn start_legacy(&self) -> Result<(), String> {
+            self.steps.borrow_mut().push("start-legacy".into());
+            Ok(())
+        }
+        fn start_instance(&self, name: &str) -> Result<(), String> {
+            self.steps.borrow_mut().push(format!("start-instance:{name}"));
+            if self.fail == Some("start") {
+                return Err("bind failed".into());
+            }
+            Ok(())
+        }
+        fn port_open(&self) -> bool {
+            // Only the first read sees the old server; the gate's read after
+            // the stop must show the port freed.
+            let n = self.port_reads.get();
+            self.port_reads.set(n + 1);
+            n == 0 && self.port_was_open
+        }
+        fn launchd_label(&self) -> Option<String> {
+            self.launchd.clone()
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn migration_registers_before_it_stops_anything() {
+        let io = FakeIo::new();
+        assert_eq!(migrate_legacy(&io).unwrap(), Some("default".into()));
+        assert_eq!(
+            io.steps(),
+            ["register:default", "stop-legacy", "start-instance:default"]
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn a_rejected_config_never_stops_the_old_service() {
+        let mut io = FakeIo::new();
+        io.fail = Some("register");
+        let err = migrate_legacy(&io).unwrap_err();
+        assert!(err.contains("config rejected"), "{err}");
+        assert_eq!(io.steps(), ["register:default"]);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn a_failed_instance_start_rolls_back_to_the_old_service() {
+        let mut io = FakeIo::new();
+        io.fail = Some("start");
+        let err = migrate_legacy(&io).unwrap_err();
+        assert!(err.contains("已回滚"), "{err}");
+        assert_eq!(
+            io.steps(),
+            [
+                "register:default",
+                "stop-legacy",
+                "start-instance:default",
+                "unregister:default",
+                "start-legacy"
+            ]
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn an_old_service_that_was_not_running_is_not_started_by_the_rollback() {
+        let mut io = FakeIo::new();
+        io.fail = Some("start");
+        io.port_was_open = false;
+        let _ = migrate_legacy(&io).unwrap_err();
+        assert_eq!(
+            io.steps(),
+            [
+                "register:default",
+                "stop-legacy",
+                "start-instance:default",
+                "unregister:default"
+            ]
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn a_failed_stop_rolls_the_registration_back() {
+        let mut io = FakeIo::new();
+        io.fail = Some("stop");
+        let err = migrate_legacy(&io).unwrap_err();
+        assert!(err.contains("停止旧服务失败"), "{err}");
+        assert_eq!(
+            io.steps(),
+            ["register:default", "stop-legacy", "unregister:default", "start-legacy"]
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn a_launchd_owned_service_is_named_and_left_alone() {
+        let mut io = FakeIo::new();
+        io.launchd = Some("com.example.walgit".into());
+        let err = migrate_legacy(&io).unwrap_err();
+        assert!(err.contains("com.example.walgit"), "{err}");
+        assert!(io.steps().is_empty());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn an_already_registered_legacy_config_is_left_alone() {
+        let mut io = FakeIo::new();
+        let cfg = legacy_config().display().to_string();
+        io.rows = vec![row("default", &cfg)];
+        assert_eq!(migrate_legacy(&io).unwrap(), None);
+        assert!(io.steps().is_empty());
+    }
+
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn the_migrated_instance_gets_a_free_name() {
         assert_eq!(legacy_instance_name(&[]), "default");
@@ -3110,6 +3377,7 @@ mod tests {
         assert!(out.chars().count() <= 201, "{}", out.chars().count());
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn the_import_gate_refuses_a_server_it_cannot_stop() {
         assert!(import_gate(Err("no pidfile".into()), false).is_err());
