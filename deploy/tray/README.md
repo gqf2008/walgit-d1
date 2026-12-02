@@ -79,25 +79,37 @@
 
 ## 托管技能包（Claude Code）
 
-托盘启动时（除非停用）把两个全局技能装到 Claude Code 的技能目录
-（`CLAUDE_CONFIG_DIR/skills`，未设置时为 `~/.claude/skills`，Windows 为
-`%USERPROFILE%\.claude\skills`）：
+托盘启动时（除非停用）安装两个**跨智能体共享**的技能。两层结构，与钉钉等技能同构：
+
+- **共享层（唯一事实源）**：`<home>/.agents/skills/<name>/SKILL.md`
+  （环境提供绝对路径的 `AGENTS_HOME` 时用它作根，否则 `~/.agents`）。
+- **发现层**：`CLAUDE_CONFIG_DIR/skills/<name>`（默认 `~/.claude/skills`，
+  Windows `%USERPROFILE%\.claude\skills`）是**相对软链**
+  `../../.agents/skills/<name>`；Claude Code 按自己的约定发现它。
+
+安装的两个技能：
 
 - `walgit-instances` —— 本机实例配置：注册表格式、`walgit instance` /
   `walgit service --instance`、`[store]`（S3/R2 endpoint、bucket、凭据位置）、
-  自助注册与常见故障（端口漂移、pidfile、坏注册表、healthz）；
-- `wg` —— 协作命令（collab/principal/ci/mcp/auth）。内容**内嵌**托盘构建里的
-  `skills/wg/SKILL.md`，不另存副本，运行时不依赖仓库检出。
+  自助注册与常见故障；
+- `wg` —— 协作命令（collab/principal/ci/mcp/auth）。
 
-两份正文分别来自仓库的 `skills/walgit-instances/SKILL.md` 与
-`skills/wg/SKILL.md`，构建时 `include_str!` 进二进制。标记里的 sha256 是
-**完整性**校验（判断“是不是我们写的那份”），不是签名：刻意伪造一个自洽标记
-等同于自己改文件，托盘会把它当作我们的版本；这不会带来越权（只能写这两个目录）。
+正文分别来自仓库的 `skills/walgit-instances/SKILL.md` 与 `skills/wg/SKILL.md`，
+构建时 `include_str!` 进二进制（运行时不依赖检出，也没有第二份副本）。
 
-每个 `SKILL.md` 末尾带标记 `<!-- walgit-tray-skill: sha256=…; app=… -->`。
-安装规则：缺失则写；内容相同不动；旧版本且正文与标记一致才更新；用户改过、
-没有标记或是符号链接时**一律不覆盖**，菜单行显示「有用户修改」。托盘只写这两个
-技能目录，不改其他技能、不写任何 settings；技能内容里不含任何凭据。
+**版本与冲突**：每份共享层文件最后一行是
+`<!-- walgit-tray-skill: sha256=<正文哈希>; app=<版本> -->`。缺失则写；内容相同
+不动；旧版且正文哈希与标记一致才更新；用户改过、标记后追加、无标记、非普通文件
+或符号链接时**不覆盖**，菜单显示「有用户修改」。发现层是软链且指向共享层则保持；
+指向别处、或是个真实目录时保留原样并报冲突。共享层目录/文件若本身是软链同样拒绝，
+写入走同目录临时文件 + rename。
+
+**迁移**：旧版本（只写 `~/.claude/skills` 真实目录）首次运行新托盘时，带合法标记
+的真实目录会被搬到共享层、原位置换成软链；无标记或用户改过的目录保留不动并提示。
+
+标记里的 sha256 是**完整性**校验（判断“是不是我们写的那份”），不是签名：刻意伪造
+一个自洽标记等同于自己改文件，托盘会把它当作我们的版本；这不会带来越权（只能写
+这两个技能目录）。
 
 菜单：`安装/更新技能包 · <状态>` 手动执行一次；`停止自动安装技能包` /
 `恢复自动安装技能包` 切换启动时自动安装（标记文件

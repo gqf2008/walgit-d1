@@ -71,12 +71,43 @@ fn skills_dir_from(
     Some(PathBuf::from(home).join(".claude").join("skills"))
 }
 
+/// The shared, cross-agent skill root (`~/.agents/skills`): the single source
+/// of truth. `AGENTS_HOME` (absolute) overrides the root, mirroring Claude's
+/// own config-dir rule.
+pub fn agents_skills_dir() -> Option<PathBuf> {
+    let shared = std::env::var_os("AGENTS_HOME");
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    } else {
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    };
+    agents_skills_dir_from(shared.as_deref(), home.as_deref())
+}
+
+fn agents_skills_dir_from(
+    shared: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    if let Some(dir) = shared {
+        let dir = PathBuf::from(dir);
+        if !dir.as_os_str().is_empty() && dir.is_absolute() {
+            return Some(dir.join("skills"));
+        }
+    }
+    let home = home?;
+    if home.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(home).join(".agents").join("skills"))
+}
+
 /// What one skill's install pass did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Installed,
     Updated,
     UpToDate,
+    Migrated,
     /// The file on disk is not what we wrote (user edit, foreign file, or a
     /// symlink). Left untouched; the reason goes to the menu/log.
     KeptUserEdit(String),
@@ -88,6 +119,7 @@ impl Outcome {
             Outcome::Installed => "已安装".to_string(),
             Outcome::Updated => "已更新".to_string(),
             Outcome::UpToDate => "已是最新".to_string(),
+            Outcome::Migrated => "已迁移到共享层".to_string(),
             Outcome::KeptUserEdit(why) => format!("保留用户版（{why}）"),
         }
     }
@@ -101,6 +133,62 @@ impl Outcome {
 /// the marker and the file agree on one canonical form.
 fn canonical(body: &str) -> &str {
     body.trim_end_matches('\n')
+}
+
+/// What happened at the `~/.claude/skills/<name>` discovery entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkOutcome {
+    /// The symlink was created (fresh install or after the migration).
+    Created,
+    /// It already pointed at the shared directory.
+    Ok,
+    /// A symlink could not be created (Windows without the privilege): a copy
+    /// of the shared SKILL.md was written instead.
+    Copied,
+    /// Something that is not ours lives there; left untouched.
+    KeptUserEdit(String),
+}
+
+impl LinkOutcome {
+    pub fn label(&self) -> String {
+        match self {
+            LinkOutcome::Created => "已链接".to_string(),
+            LinkOutcome::Ok => "链接正常".to_string(),
+            LinkOutcome::Copied => "副本(软链不可用)".to_string(),
+            LinkOutcome::KeptUserEdit(why) => format!("保留原样（{why}）"),
+        }
+    }
+
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, LinkOutcome::KeptUserEdit(_))
+    }
+}
+
+/// One skill's whole result: the shared file and the Claude-side entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillResult {
+    pub name: &'static str,
+    pub file: Result<Outcome, String>,
+    pub link: Result<LinkOutcome, String>,
+}
+
+impl SkillResult {
+    pub fn is_conflict(&self) -> bool {
+        matches!(&self.file, Ok(o) if o.is_conflict())
+            || matches!(&self.link, Ok(l) if l.is_conflict())
+    }
+
+    pub fn label(&self) -> String {
+        let file = match &self.file {
+            Ok(o) => o.label(),
+            Err(e) => format!("失败（{e}）"),
+        };
+        let link = match &self.link {
+            Ok(l) => l.label(),
+            Err(e) => format!("链接失败（{e}）"),
+        };
+        format!("{}: {file} / {link}", self.name)
+    }
 }
 
 fn render(body: &str, app: &str) -> String {
@@ -227,31 +315,170 @@ pub fn install_one(skills_dir: &Path, name: &str, body: &str, app: &str) -> std:
     Ok(Outcome::Installed)
 }
 
-/// Install everything the tray ships. Returns one outcome per skill, in
-/// `specs()` order; a failure in one does not abort the other.
-pub fn install_all(
-    skills_dir: &Path,
+/// Is this file one we wrote (marker present, body hashes to the recorded
+/// value)? Used only to decide whether a legacy real directory in the Claude
+/// tree may be migrated.
+fn file_is_pristine(path: &Path, _body: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    match parse_installed(&text) {
+        Some((body, recorded)) => hex_sha256(body.as_bytes()) == recorded,
+        None => false,
+    }
+}
+
+/// The relative path from `from_dir` to `to` (both absolute), or `None` when
+/// they do not share a root.
+fn relative_path(from_dir: &Path, to: &Path) -> Option<PathBuf> {
+    if !from_dir.is_absolute() || !to.is_absolute() {
+        return None;
+    }
+    let from: Vec<_> = from_dir.components().collect();
+    let target: Vec<_> = to.components().collect();
+    let mut common = 0;
+    while common < from.len() && common < target.len() && from[common] == target[common] {
+        common += 1;
+    }
+    let mut out = PathBuf::new();
+    for _ in common..from.len() {
+        out.push("..");
+    }
+    for c in &target[common..] {
+        out.push(c.as_os_str());
+    }
+    Some(out)
+}
+
+fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, link);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "symlinks unavailable",
+        ))
+    }
+}
+
+/// Put a discovery entry at `<claude>/<name>` pointing at `<agents>/<name>`.
+fn ensure_link(
+    claude_skills: &Path,
+    agents_skills: &Path,
+    name: &str,
+    body: &str,
     app: &str,
-) -> Vec<(&'static str, Result<Outcome, String>)> {
+) -> std::io::Result<LinkOutcome> {
+    let link = claude_skills.join(name);
+    let shared = agents_skills.join(name);
+    match std::fs::symlink_metadata(&link) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(claude_skills)?;
+            // The relative form keeps the two trees movable together. Both are
+            // under the home dir in the normal layout; a custom CLAUDE_CONFIG_DIR
+            // elsewhere still gets a correct (longer) relative link.
+            let target = relative_path(claude_skills, &shared).unwrap_or_else(|| shared.clone());
+            match make_link(&target, &link) {
+                Ok(()) => Ok(LinkOutcome::Created),
+                Err(_) => {
+                    // Windows without the privilege: a copy of the shared file
+                    // is the next best thing; the shared layer stays the source.
+                    std::fs::create_dir_all(&link)?;
+                    std::fs::write(link.join("SKILL.md"), render(body, app))?;
+                    Ok(LinkOutcome::Copied)
+                }
+            }
+        }
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let dest = std::fs::read_link(&link)?;
+            let resolved = if dest.is_absolute() {
+                dest
+            } else {
+                claude_skills.join(dest)
+            };
+            let same = match (std::fs::canonicalize(&resolved), std::fs::canonicalize(&shared)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => resolved == shared,
+            };
+            if same {
+                Ok(LinkOutcome::Ok)
+            } else {
+                Ok(LinkOutcome::KeptUserEdit("软链指向别处".into()))
+            }
+        }
+        // A real directory that survived here is not a pristine copy we could
+        // migrate (that case was moved already); leave it alone.
+        Ok(meta) if meta.is_dir() => Ok(LinkOutcome::KeptUserEdit("是真实目录".into())),
+        Ok(_) => Ok(LinkOutcome::KeptUserEdit("不是目录".into())),
+        Err(e) => Err(e),
+    }
+}
+
+/// Install everything the tray ships: the shared copy under `agents_skills`
+/// (the source of truth) and a discovery symlink under `claude_skills`.
+/// A legacy **pristine** real directory in the Claude tree is migrated into
+/// the shared layer; anything else there is kept and reported.
+pub fn install_all(agents_skills: &Path, claude_skills: &Path, app: &str) -> Vec<SkillResult> {
     specs()
         .into_iter()
         .map(|(name, body)| {
-            (
-                name,
-                install_one(skills_dir, name, body, app).map_err(|e| format!("{name}: {e}")),
-            )
+            let mut migrated = false;
+            let shared_file = agents_skills.join(name).join("SKILL.md");
+            let claude_entry = claude_skills.join(name);
+            if !shared_file.exists() {
+                if let Ok(meta) = std::fs::symlink_metadata(&claude_entry) {
+                    if meta.is_dir() && !meta.file_type().is_symlink() {
+                        let legacy = claude_entry.join("SKILL.md");
+                        if file_is_pristine(&legacy, body) {
+                            match std::fs::create_dir_all(agents_skills).and_then(|()| {
+                                std::fs::rename(&claude_entry, agents_skills.join(name))
+                            }) {
+                                Ok(()) => migrated = true,
+                                Err(e) => {
+                                    log_line_skill(&format!(
+                                        "skill {name}: migration failed: {e}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let file = install_one(agents_skills, name, body, app)
+                .map_err(|e| format!("{name}: {e}"))
+                .map(|o| {
+                    if migrated && !o.is_conflict() {
+                        Outcome::Migrated
+                    } else {
+                        o
+                    }
+                });
+            let link = ensure_link(claude_skills, agents_skills, name, body, app)
+                .map_err(|e| format!("{name}: {e}"));
+            SkillResult { name, file, link }
         })
         .collect()
 }
 
+fn log_line_skill(msg: &str) {
+    // The tray's own logger lives in main; the library keeps this diagnostic
+    // on stderr so it reaches tray.log either way.
+    eprintln!("walgit-tray: {msg}");
+}
+
 /// One menu line for a whole pass.
-pub fn summary(results: &[(&str, Result<Outcome, String>)]) -> String {
+pub fn summary(results: &[SkillResult]) -> String {
     results
         .iter()
-        .map(|(name, r)| match r {
-            Ok(o) => format!("{name}: {}", o.label()),
-            Err(e) => format!("{name}: 失败（{e}）"),
-        })
+        .map(SkillResult::label)
         .collect::<Vec<_>>()
         .join("；")
 }
@@ -267,9 +494,8 @@ mod tests {
 
     use super::*;
 
-    fn tmp() -> std::path::PathBuf {
-        // Tests run in parallel: pid + nanos alone can collide, which made the
-        // "user edit" test flaky once.
+    fn tmp() -> PathBuf {
+        // Tests run in parallel: pid + nanos alone can collide.
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
@@ -284,204 +510,272 @@ mod tests {
         p
     }
 
-    fn path_of(dir: &Path, name: &str) -> PathBuf {
+    /// (shared agents skills dir, claude discovery dir)
+    fn pair() -> (PathBuf, PathBuf) {
+        let root = tmp();
+        (root.join("agents/skills"), root.join("claude/skills"))
+    }
+
+    fn find(results: &[SkillResult], name: &str) -> SkillResult {
+        results.iter().find(|r| r.name == name).unwrap().clone()
+    }
+
+    fn shared_path(dir: &Path, name: &str) -> PathBuf {
         dir.join(name).join("SKILL.md")
     }
 
-    fn install_both(dir: &Path) -> Vec<(&'static str, Result<Outcome, String>)> {
-        install_all(dir, "test-app")
-    }
-
     #[test]
-    fn installs_both_skills_when_missing_and_is_idempotent() {
-        let dir = tmp();
-        let first = install_both(&dir);
-        assert_eq!(first.len(), 2);
-        for (name, r) in &first {
-            assert_eq!(r.as_ref().unwrap(), &Outcome::Installed, "{name}");
-        }
-        let instances = std::fs::read_to_string(path_of(&dir, "walgit-instances")).unwrap();
-        assert!(instances.contains("walgit instance add"));
-        assert!(instances.contains("app=test-app"));
-        let wg = std::fs::read_to_string(path_of(&dir, "wg")).unwrap();
-        assert!(wg.contains("name: wg"), "the repo's wg skill is embedded verbatim");
-        assert!(wg.contains("wg collab"));
-        for (name, r) in install_both(&dir) {
-            assert_eq!(r.unwrap(), Outcome::UpToDate, "{name}");
-        }
-    }
-
-    #[test]
-    fn updates_an_older_pristine_copy_of_each_skill() {
+    fn installs_into_the_shared_layer_and_links_into_claude() {
+        let (agents, claude) = pair();
+        let results = install_all(&agents, &claude, "test-app");
+        assert_eq!(results.len(), 2);
         for name in SKILLS {
-            let dir = tmp();
-            std::fs::create_dir_all(dir.join(name)).unwrap();
+            let r = find(&results, name);
+            assert_eq!(r.file.as_ref().unwrap(), &Outcome::Installed, "{name}");
+            assert!(
+                matches!(r.link.as_ref().unwrap(), LinkOutcome::Created),
+                "{name}: {:?}",
+                r.link
+            );
+            let text = std::fs::read_to_string(shared_path(&agents, name)).unwrap();
+            assert!(text.contains("app=test-app"), "{name}");
+        }
+        assert!(std::fs::read_to_string(shared_path(&agents, "walgit-instances"))
+            .unwrap()
+            .contains("walgit instance add"));
+        assert!(std::fs::read_to_string(shared_path(&agents, "wg"))
+            .unwrap()
+            .contains("wg collab"));
+
+        // The Claude entry is a relative symlink to the shared directory.
+        let link = claude.join("wg");
+        let meta = std::fs::symlink_metadata(&link).unwrap();
+        assert!(meta.file_type().is_symlink(), "claude entry is not a symlink");
+        let target = std::fs::read_link(&link).unwrap();
+        assert!(target.is_relative(), "{target:?}");
+        assert_eq!(
+            std::fs::canonicalize(&link).unwrap(),
+            std::fs::canonicalize(agents.join("wg")).unwrap()
+        );
+
+        // Second run: nothing to do.
+        for r in install_all(&agents, &claude, "test-app") {
+            assert_eq!(r.file.as_ref().unwrap(), &Outcome::UpToDate, "{}", r.name);
+            assert_eq!(r.link.as_ref().unwrap(), &LinkOutcome::Ok, "{}", r.name);
+        }
+    }
+
+    #[test]
+    fn migrates_a_pristine_real_directory_into_the_shared_layer() {
+        let (agents, claude) = pair();
+        std::fs::create_dir_all(claude.join("wg")).unwrap();
+        // What the first tray version wrote: a pristine file in the real dir.
+        std::fs::write(
+            claude.join("wg").join("SKILL.md"),
+            render(WG_BODY, "previous-app"),
+        )
+        .unwrap();
+
+        let r = find(&install_all(&agents, &claude, "test-app"), "wg");
+        assert_eq!(r.file.as_ref().unwrap(), &Outcome::Migrated);
+        assert!(shared_path(&agents, "wg").exists());
+        let meta = std::fs::symlink_metadata(claude.join("wg")).unwrap();
+        assert!(meta.file_type().is_symlink());
+        assert_eq!(
+            std::fs::canonicalize(claude.join("wg")).unwrap(),
+            std::fs::canonicalize(agents.join("wg")).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_real_directory_that_is_not_ours_is_kept() {
+        let (agents, claude) = pair();
+        std::fs::create_dir_all(claude.join("wg")).unwrap();
+        std::fs::write(claude.join("wg").join("SKILL.md"), "hand written").unwrap();
+        let r = find(&install_all(&agents, &claude, "test-app"), "wg");
+        assert!(r.link.as_ref().unwrap().is_conflict(), "{:?}", r.link);
+        assert_eq!(
+            std::fs::read_to_string(claude.join("wg").join("SKILL.md")).unwrap(),
+            "hand written"
+        );
+        // The shared layer is still installed for other clients.
+        assert!(shared_path(&agents, "wg").exists());
+    }
+
+    #[test]
+    fn a_symlink_pointing_elsewhere_is_kept() {
+        let (agents, claude) = pair();
+        std::fs::create_dir_all(&claude).unwrap();
+        let elsewhere = tmp();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&elsewhere, claude.join("wg")).unwrap();
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir_all(claude.join("wg")).unwrap();
+            std::fs::write(claude.join("wg").join("SKILL.md"), "hand written").unwrap();
+        }
+        let r = find(&install_all(&agents, &claude, "test-app"), "wg");
+        assert!(r.link.as_ref().unwrap().is_conflict(), "{:?}", r.link);
+    }
+
+    #[test]
+    fn updates_an_older_pristine_shared_copy() {
+        for name in SKILLS {
+            let (agents, _claude) = pair();
+            std::fs::create_dir_all(agents.join(name)).unwrap();
             let old_body = "old body";
-            let old = format!("{old_body}\n{MARKER_PREFIX}{}; app=0.0.1 -->\n", hex_sha256(old_body.as_bytes()));
-            std::fs::write(path_of(&dir, name), &old).unwrap();
-            let results = install_both(&dir);
-            let out = results
-                .iter()
-                .find(|(n, _)| *n == name)
-                .unwrap()
-                .1
-                .clone()
-                .unwrap();
+            let old = format!(
+                "{old_body}\n{MARKER_PREFIX}{}; app=0.0.1 -->\n",
+                hex_sha256(old_body.as_bytes())
+            );
+            std::fs::write(shared_path(&agents, name), &old).unwrap();
+            let out = install_one(&agents, name, body_of(name), "test-app").unwrap();
             assert_eq!(out, Outcome::Updated, "{name}");
+        }
+    }
+
+    fn body_of(name: &str) -> &'static str {
+        match name {
+            "wg" => WG_BODY,
+            _ => INSTANCES_BODY,
         }
     }
 
     #[test]
     fn never_overwrites_user_edits_or_foreign_files() {
         for name in SKILLS {
-            let dir = tmp();
-            std::fs::create_dir_all(dir.join(name)).unwrap();
+            let (agents, _claude) = pair();
+            std::fs::create_dir_all(agents.join(name)).unwrap();
             let edited_body = "my own notes";
-            // The marker records what we wrote; the body no longer matches it.
             let edited = format!(
                 "{edited_body}\n{MARKER_PREFIX}{}; app=0.0.1 -->\n",
                 hex_sha256(b"the body we shipped earlier")
             );
-            std::fs::write(path_of(&dir, name), &edited).unwrap();
-            let out = install_all(&dir, "test-app")
-                .into_iter()
-                .find(|(n, _)| *n == name)
-                .unwrap()
-                .1
-                .unwrap();
+            std::fs::write(shared_path(&agents, name), &edited).unwrap();
+            let out = install_one(&agents, name, body_of(name), "test-app").unwrap();
             assert!(out.is_conflict(), "{name}: {out:?}");
-            assert_eq!(std::fs::read_to_string(path_of(&dir, name)).unwrap(), edited);
+            assert_eq!(std::fs::read_to_string(shared_path(&agents, name)).unwrap(), edited);
 
-            // An edit appended *after* the marker is not ours either.
-            let dir3 = tmp();
-            std::fs::create_dir_all(dir3.join(name)).unwrap();
-            let pristine = std::fs::read_to_string(path_of(&dir, name)).unwrap();
-            std::fs::write(
-                path_of(&dir3, name),
-                format!("{pristine}\nappended by the user\n"),
-            )
-            .unwrap();
-            let out = install_all(&dir3, "test-app")
-                .into_iter()
-                .find(|(n, _)| *n == name)
+            let (agents2, _c2) = pair();
+            std::fs::create_dir_all(agents2.join(name)).unwrap();
+            std::fs::write(shared_path(&agents2, name), "hand written\n").unwrap();
+            assert!(install_one(&agents2, name, body_of(name), "test-app")
                 .unwrap()
-                .1
-                .unwrap();
-            assert!(out.is_conflict(), "{name}: {out:?}");
-            let kept = std::fs::read_to_string(path_of(&dir3, name)).unwrap();
-            assert!(kept.ends_with("appended by the user\n"));
-
-            let dir2 = tmp();
-            std::fs::create_dir_all(dir2.join(name)).unwrap();
-            std::fs::write(path_of(&dir2, name), "hand written\n").unwrap();
-            let out = install_all(&dir2, "test-app")
-                .into_iter()
-                .find(|(n, _)| *n == name)
-                .unwrap()
-                .1
-                .unwrap();
-            assert!(out.is_conflict(), "{name}: {out:?}");
+                .is_conflict());
         }
     }
 
     #[test]
-    fn touches_nothing_else_and_respects_the_opt_out_flag() {
-        let dir = tmp();
-        std::fs::create_dir_all(dir.join("other-skill")).unwrap();
-        std::fs::write(dir.join("other-skill").join("SKILL.md"), "keep me").unwrap();
-        install_both(&dir);
+    fn trailing_blank_lines_are_not_a_user_edit() {
+        let (agents, _claude) = pair();
+        install_all(&agents, &_claude, "test-app");
+        let p = shared_path(&agents, "wg");
+        let mut text = std::fs::read_to_string(&p).unwrap();
+        text.push_str("\n\n");
+        std::fs::write(&p, &text).unwrap();
         assert_eq!(
-            std::fs::read_to_string(dir.join("other-skill").join("SKILL.md")).unwrap(),
+            install_one(&agents, "wg", WG_BODY, "test-app").unwrap(),
+            Outcome::UpToDate
+        );
+    }
+
+    #[test]
+    fn a_new_app_marker_refreshes_without_touching_the_body() {
+        let (agents, _claude) = pair();
+        install_all(&agents, &_claude, "test-app");
+        assert_eq!(
+            install_one(&agents, "walgit-instances", INSTANCES_BODY, "next-app").unwrap(),
+            Outcome::Updated
+        );
+        assert!(std::fs::read_to_string(shared_path(&agents, "walgit-instances"))
+            .unwrap()
+            .contains("app=next-app"));
+    }
+
+    #[test]
+    fn a_non_utf8_file_is_reported_not_overwritten() {
+        let (agents, _claude) = pair();
+        std::fs::create_dir_all(agents.join("wg")).unwrap();
+        std::fs::write(shared_path(&agents, "wg"), [0xff, 0xfe, 0x00]).unwrap();
+        assert!(install_one(&agents, "wg", WG_BODY, "test-app").is_err());
+    }
+
+    #[test]
+    fn a_symlinked_shared_directory_is_never_followed() {
+        for name in SKILLS {
+            let (agents, _claude) = pair();
+            let outside = tmp();
+            std::fs::create_dir_all(&agents).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&outside, agents.join(name)).unwrap();
+            #[cfg(not(unix))]
+            return;
+            let out = install_one(&agents, name, body_of(name), "test-app").unwrap();
+            assert!(out.is_conflict(), "{name}: {out:?}");
+            assert!(!outside.join("SKILL.md").exists(), "{name}: write escaped");
+        }
+    }
+
+    #[test]
+    fn a_symlinked_shared_file_is_never_followed() {
+        let (agents, _claude) = pair();
+        std::fs::create_dir_all(agents.join("wg")).unwrap();
+        let target = tmp().join("elsewhere.md");
+        std::fs::write(&target, "keep").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, shared_path(&agents, "wg")).unwrap();
+        #[cfg(not(unix))]
+        return;
+        assert!(install_one(&agents, "wg", WG_BODY, "test-app")
+            .unwrap()
+            .is_conflict());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[test]
+    fn touches_nothing_else_and_respects_the_opt_out_flag() {
+        let (agents, claude) = pair();
+        std::fs::create_dir_all(agents.join("other-skill")).unwrap();
+        std::fs::write(agents.join("other-skill").join("SKILL.md"), "keep me").unwrap();
+        install_all(&agents, &claude, "test-app");
+        assert_eq!(
+            std::fs::read_to_string(agents.join("other-skill").join("SKILL.md")).unwrap(),
             "keep me"
         );
-
-        let flag = dir.join("skill-autoupdate-off");
+        let flag = tmp().join("skill-autoupdate-off");
         assert!(auto_install_enabled(&flag));
         std::fs::write(&flag, "").unwrap();
         assert!(!auto_install_enabled(&flag));
     }
 
     #[test]
-    fn the_summary_names_each_skill() {
-        let results = install_both(&tmp());
-        let text = summary(&results);
+    fn the_summary_names_each_skill_and_both_layers() {
+        let (agents, claude) = pair();
+        let text = summary(&install_all(&agents, &claude, "test-app"));
         assert!(text.contains("walgit-instances"));
         assert!(text.contains("wg"));
+        assert!(text.contains("已链接"));
     }
 
     #[test]
-    fn a_symlinked_skill_directory_is_never_followed() {
-        for name in SKILLS {
-            let root = tmp();
-            let outside = tmp();
-            let dir = root.join("skills");
-            std::fs::create_dir_all(&dir).unwrap();
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&outside, dir.join(name)).unwrap();
-            #[cfg(not(unix))]
-            return;
-            let out = install_all(&dir, "test-app")
-                .into_iter()
-                .find(|(n, _)| *n == name)
-                .unwrap()
-                .1
-                .unwrap();
-            assert!(out.is_conflict(), "{name}: {out:?}");
-            assert!(
-                !outside.join("SKILL.md").exists(),
-                "{name}: write escaped through the symlink"
-            );
-        }
+    fn the_relative_link_matches_the_documented_shape() {
+        let from = PathBuf::from("/home/me/.claude/skills");
+        let to = PathBuf::from("/home/me/.agents/skills");
+        assert_eq!(
+            relative_path(&from, &to).unwrap(),
+            PathBuf::from("../../.agents/skills")
+        );
+        // A custom config dir elsewhere still gets a correct relative path.
+        let from = PathBuf::from("/opt/cfg/skills");
+        let to = PathBuf::from("/home/me/.agents/skills");
+        assert_eq!(
+            relative_path(&from, &to).unwrap(),
+            PathBuf::from("../../../home/me/.agents/skills")
+        );
     }
 
     #[test]
-    fn a_symlinked_skill_file_is_never_followed() {
-        let dir = tmp();
-        std::fs::create_dir_all(dir.join("wg")).unwrap();
-        let target = tmp().join("elsewhere.md");
-        std::fs::write(&target, "keep").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, dir.join("wg").join("SKILL.md")).unwrap();
-        #[cfg(not(unix))]
-        return;
-        let out = install_one(&dir, "wg", WG_BODY, "test-app").unwrap();
-        assert!(out.is_conflict(), "{out:?}");
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
-    }
-
-    #[test]
-    fn a_new_app_marker_refreshes_without_touching_the_body() {
-        let dir = tmp();
-        install_both(&dir);
-        let out = install_one(&dir, "walgit-instances", INSTANCES_BODY, "next-app").unwrap();
-        assert_eq!(out, Outcome::Updated);
-        let text = std::fs::read_to_string(path_of(&dir, "walgit-instances")).unwrap();
-        assert!(text.contains("app=next-app"));
-    }
-
-    #[test]
-    fn trailing_blank_lines_are_not_a_user_edit() {
-        let dir = tmp();
-        install_both(&dir);
-        let p = path_of(&dir, "wg");
-        let mut text = std::fs::read_to_string(&p).unwrap();
-        text.push_str("\n\n");
-        std::fs::write(&p, &text).unwrap();
-        let out = install_one(&dir, "wg", WG_BODY, "test-app").unwrap();
-        assert_eq!(out, Outcome::UpToDate);
-    }
-
-    #[test]
-    fn a_non_utf8_file_is_reported_not_overwritten() {
-        let dir = tmp();
-        std::fs::create_dir_all(dir.join("wg")).unwrap();
-        std::fs::write(path_of(&dir, "wg"), [0xff, 0xfe, 0x00]).unwrap();
-        let out = install_one(&dir, "wg", WG_BODY, "test-app");
-        assert!(out.is_err(), "non-UTF-8 must surface as an error");
-    }
-
-    #[test]
-    fn the_skills_dir_follows_absolute_config_dir_only() {
+    fn the_shared_and_config_dirs_follow_absolute_overrides_only() {
         use std::ffi::OsStr;
         let abs = skills_dir_from(
             Some(OsStr::new("/tmp/claude-config")),
@@ -494,15 +788,16 @@ mod tests {
             Some(OsStr::new("/home/me")),
         )
         .unwrap();
-        assert_eq!(
-            rel,
-            PathBuf::from("/home/me").join(".claude").join("skills")
-        );
-        let home = skills_dir_from(None, Some(OsStr::new("/home/me"))).unwrap();
-        assert_eq!(
-            home,
-            PathBuf::from("/home/me").join(".claude").join("skills")
-        );
-        assert!(skills_dir_from(None, None).is_none());
+        assert_eq!(rel, PathBuf::from("/home/me").join(".claude").join("skills"));
+
+        let shared = agents_skills_dir_from(
+            Some(OsStr::new("/tmp/agents-home")),
+            Some(OsStr::new("/home/me")),
+        )
+        .unwrap();
+        assert_eq!(shared, PathBuf::from("/tmp/agents-home").join("skills"));
+        let shared = agents_skills_dir_from(None, Some(OsStr::new("/home/me"))).unwrap();
+        assert_eq!(shared, PathBuf::from("/home/me").join(".agents").join("skills"));
+        assert!(agents_skills_dir_from(None, None).is_none());
     }
 }

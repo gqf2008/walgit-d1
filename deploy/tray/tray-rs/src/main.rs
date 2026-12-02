@@ -1062,7 +1062,7 @@ fn note_action(
 }
 
 /// One short state for the whole pack, for the install row.
-fn skill_state_of(results: &[(&str, Result<skill::Outcome, String>)]) -> String {
+fn skill_state_of(results: &[skill::SkillResult]) -> String {
     use skill::Outcome;
     if results.is_empty() {
         return "未检查".to_string();
@@ -1072,13 +1072,19 @@ fn skill_state_of(results: &[(&str, Result<skill::Outcome, String>)]) -> String 
     let mut conflict = false;
     let mut error = false;
     let mut current = 0usize;
-    for (_, r) in results {
-        match r {
+    for r in results {
+        if r.file.is_err() || r.link.is_err() {
+            error = true;
+            continue;
+        }
+        if r.is_conflict() {
+            conflict = true;
+        }
+        match &r.file {
             Ok(Outcome::Installed) => installed = true,
-            Ok(Outcome::Updated) => updated = true,
+            Ok(Outcome::Updated | Outcome::Migrated) => updated = true,
             Ok(Outcome::UpToDate) => current += 1,
-            Ok(Outcome::KeptUserEdit(_)) => conflict = true,
-            Err(_) => error = true,
+            _ => {}
         }
     }
     if error {
@@ -1986,7 +1992,7 @@ enum Msg {
     /// sockets of its own (F10).
     Probes(Vec<instances::Probe>),
     /// One skill install pass finished.
-    Skills(Vec<(&'static str, Result<skill::Outcome, String>)>),
+    Skills(Vec<skill::SkillResult>),
 }
 
 /// Everything the tray builds from the registry at one moment. Rebuilt from
@@ -2401,9 +2407,7 @@ impl ApplicationHandler<Msg> for App {
             Msg::Probes(p) => self.probes = p,
             Msg::Skills(results) => {
                 self.skill_state = skill_state_of(&results);
-                let conflict = results
-                    .iter()
-                    .any(|(_, r)| r.as_ref().is_ok_and(skill::Outcome::is_conflict));
+                let conflict = results.iter().any(skill::SkillResult::is_conflict);
                 if conflict {
                     self.service_note = format!("技能包冲突: {}", skill::summary(&results));
                     self.skill_note_active = true;
@@ -2594,12 +2598,14 @@ impl ApplicationHandler<Msg> for App {
                         self.rebuild_menu();
                         let proxy = proxy.clone();
                         std::thread::spawn(move || {
-                            let results = match skill::claude_skills_dir() {
-                                Some(dir) => skill::install_all(&dir, &app_version()),
-                                None => vec![(
-                                    "skills",
-                                    Err("找不到用户目录".to_string()),
-                                )],
+                            let results = match (
+                                skill::agents_skills_dir(),
+                                skill::claude_skills_dir(),
+                            ) {
+                                (Some(agents), Some(claude)) => {
+                                    skill::install_all(&agents, &claude, &app_version())
+                                }
+                                _ => Vec::new(),
                             };
                             let _ = proxy.send_event(Msg::Skills(results));
                             let _ = proxy.send_event(Msg::Busy(0));
@@ -2874,18 +2880,18 @@ fn main() {
     let mut skill_state = "未检查".to_string();
     let mut skill_note = String::new();
     if skill_auto {
-        if let Some(dir) = skill::claude_skills_dir() {
-            let results = skill::install_all(&dir, &app_version());
-            log_line(&format!("skills: {}", skill::summary(&results)));
-            skill_state = skill_state_of(&results);
-            if results
-                .iter()
-                .any(|(_, r)| r.as_ref().is_ok_and(skill::Outcome::is_conflict))
-            {
-                skill_note = format!("技能包: {}", skill::summary(&results));
+        match (skill::agents_skills_dir(), skill::claude_skills_dir()) {
+            (Some(agents), Some(claude)) => {
+                let results = skill::install_all(&agents, &claude, &app_version());
+                log_line(&format!("skills: {}", skill::summary(&results)));
+                skill_state = skill_state_of(&results);
+                if results.iter().any(skill::SkillResult::is_conflict) {
+                    skill_note = format!("技能包: {}", skill::summary(&results));
+                }
             }
-        } else {
-            log_line("skills: no home directory; skipping the managed skills");
+            _ => {
+                log_line("skills: no home directory; skipping the managed skills");
+            }
         }
     } else {
         skill_state = "自动安装已停止".to_string();
@@ -3024,32 +3030,45 @@ mod tests {
 
     #[test]
     fn skill_state_is_one_short_word_for_the_menu() {
-        use skill::Outcome;
+        use skill::{LinkOutcome, Outcome, SkillResult};
+        let ok = |name: &'static str, file: Outcome| SkillResult {
+            name,
+            file: Ok(file),
+            link: Ok(LinkOutcome::Ok),
+        };
         assert_eq!(skill_state_of(&[]), "未检查");
         assert_eq!(
             skill_state_of(&[
-                ("a", Ok(Outcome::UpToDate)),
-                ("b", Ok(Outcome::UpToDate))
+                ok("a", Outcome::UpToDate),
+                ok("b", Outcome::UpToDate)
             ]),
             "已是最新"
         );
         assert_eq!(
-            skill_state_of(&[("a", Ok(Outcome::Installed)), ("b", Ok(Outcome::UpToDate))]),
+            skill_state_of(&[ok("a", Outcome::Installed), ok("b", Outcome::UpToDate)]),
             "已安装"
         );
         assert_eq!(
-            skill_state_of(&[("a", Ok(Outcome::Updated)), ("b", Ok(Outcome::UpToDate))]),
+            skill_state_of(&[ok("a", Outcome::Updated), ok("b", Outcome::UpToDate)]),
             "已更新"
         );
         assert_eq!(
             skill_state_of(&[
-                ("a", Ok(Outcome::KeptUserEdit("x".into()))),
-                ("b", Ok(Outcome::UpToDate))
+                ok("a", Outcome::KeptUserEdit("x".into())),
+                ok("b", Outcome::UpToDate)
             ]),
             "有用户修改"
         );
         assert_eq!(
-            skill_state_of(&[("a", Err("boom".into()))]),
+            skill_state_of(&[ok("a", Outcome::Migrated)]),
+            "已更新"
+        );
+        assert_eq!(
+            skill_state_of(&[SkillResult {
+                name: "a",
+                file: Err("boom".into()),
+                link: Ok(LinkOutcome::Ok)
+            }]),
             "安装失败"
         );
     }
