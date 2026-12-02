@@ -1070,6 +1070,7 @@ fn skill_state_of(results: &[skill::SkillResult]) -> String {
     let mut installed = false;
     let mut updated = false;
     let mut conflict = false;
+    let mut copied = false;
     let mut error = false;
     let mut current = 0usize;
     for r in results {
@@ -1079,6 +1080,9 @@ fn skill_state_of(results: &[skill::SkillResult]) -> String {
         }
         if r.is_conflict() {
             conflict = true;
+        }
+        if matches!(&r.link, Ok(skill::LinkOutcome::Copied)) {
+            copied = true;
         }
         match &r.file {
             Ok(Outcome::Installed) => installed = true,
@@ -1091,6 +1095,14 @@ fn skill_state_of(results: &[skill::SkillResult]) -> String {
         "安装失败"
     } else if conflict {
         "有用户修改"
+    } else if copied {
+        if installed {
+            "已安装(副本)"
+        } else if updated {
+            "已更新(副本)"
+        } else {
+            "副本同步"
+        }
     } else if installed {
         "已安装"
     } else if updated {
@@ -3063,6 +3075,12 @@ mod tests {
             skill_state_of(&[ok("a", Outcome::Migrated)]),
             "已更新"
         );
+        let copied = SkillResult {
+            name: "a",
+            file: Ok(Outcome::UpToDate),
+            link: Ok(LinkOutcome::Copied),
+        };
+        assert_eq!(skill_state_of(&[copied]), "副本同步");
         assert_eq!(
             skill_state_of(&[SkillResult {
                 name: "a",

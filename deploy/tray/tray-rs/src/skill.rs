@@ -319,6 +319,13 @@ pub fn install_one(skills_dir: &Path, name: &str, body: &str, app: &str) -> std:
 /// value)? Used only to decide whether a legacy real directory in the Claude
 /// tree may be migrated.
 fn file_is_pristine(path: &Path, _body: &str) -> bool {
+    // Only a regular file may be read: a FIFO/device/symlink would block the
+    // caller (migration runs on the tray's startup path) or read somewhere
+    // else. Mirrors the guard in `install_one`.
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        _ => return false,
+    }
     let Ok(text) = std::fs::read_to_string(path) else {
         return false;
     };
@@ -336,6 +343,17 @@ fn relative_path(from_dir: &Path, to: &Path) -> Option<PathBuf> {
     }
     let from: Vec<_> = from_dir.components().collect();
     let target: Vec<_> = to.components().collect();
+    // Different roots/drives cannot be expressed relatively (Windows: two
+    // drives; both are `Prefix` components that never compare equal).
+    if let (
+        Some(std::path::Component::Prefix(a)),
+        Some(std::path::Component::Prefix(b)),
+    ) = (from.first(), target.first())
+    {
+        if a != b {
+            return None;
+        }
+    }
     let mut common = 0;
     while common < from.len() && common < target.len() && from[common] == target[common] {
         common += 1;
@@ -392,7 +410,7 @@ fn ensure_link(
                     // Windows without the privilege: a copy of the shared file
                     // is the next best thing; the shared layer stays the source.
                     std::fs::create_dir_all(&link)?;
-                    std::fs::write(link.join("SKILL.md"), render(body, app))?;
+                    write_atomic(&link.join("SKILL.md"), &render(body, app))?;
                     Ok(LinkOutcome::Copied)
                 }
             }
@@ -414,9 +432,38 @@ fn ensure_link(
                 Ok(LinkOutcome::KeptUserEdit("软链指向别处".into()))
             }
         }
-        // A real directory that survived here is not a pristine copy we could
-        // migrate (that case was moved already); leave it alone.
-        Ok(meta) if meta.is_dir() => Ok(LinkOutcome::KeptUserEdit("是真实目录".into())),
+        Ok(meta) if meta.is_dir() => {
+            // A *pristine copy of ours* (the Windows-no-symlink fallback from
+            // an earlier run, or a directory the migration could not move)
+            // must be kept in sync rather than reported as a user edit.
+            let skill_md = link.join("SKILL.md");
+            let only_skill = std::fs::read_dir(&link)
+                .map(|mut it| {
+                    let mut n = 0usize;
+                    let mut named_skill = false;
+                    for e in it.by_ref().flatten() {
+                        n += 1;
+                        named_skill = e.file_name() == "SKILL.md";
+                    }
+                    n == 1 && named_skill
+                })
+                .unwrap_or(false);
+            if only_skill && file_is_pristine(&skill_md, body) {
+                let _ = std::fs::remove_dir_all(&link);
+                let target = relative_path(claude_skills, &shared).unwrap_or_else(|| shared.clone());
+                match make_link(&target, &link) {
+                    Ok(()) => Ok(LinkOutcome::Created),
+                    Err(_) => {
+                        // Still no symlink privilege: refresh the copy.
+                        std::fs::create_dir_all(&link)?;
+                        write_atomic(&link.join("SKILL.md"), &render(body, app))?;
+                        Ok(LinkOutcome::Copied)
+                    }
+                }
+            } else {
+                Ok(LinkOutcome::KeptUserEdit("是真实目录".into()))
+            }
+        }
         Ok(_) => Ok(LinkOutcome::KeptUserEdit("不是目录".into())),
         Err(e) => Err(e),
     }
@@ -755,6 +802,47 @@ mod tests {
         assert!(text.contains("walgit-instances"));
         assert!(text.contains("wg"));
         assert!(text.contains("已链接"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_never_reads_a_fifo_in_the_claude_tree() {
+        let (agents, claude) = pair();
+        std::fs::create_dir_all(claude.join("wg")).unwrap();
+        let fifo = claude.join("wg").join("SKILL.md");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let r = find(&install_all(&agents, &claude, "test-app"), "wg");
+        // The FIFO is left alone; the shared layer is still installed.
+        assert!(r.link.as_ref().unwrap().is_conflict(), "{:?}", r.link);
+        assert!(shared_path(&agents, "wg").exists());
+        let _ = std::fs::remove_file(&fifo);
+    }
+
+    #[test]
+    fn a_pristine_copy_directory_is_updated_not_reported() {
+        let (agents, claude) = pair();
+        // A copy-only directory, as the Windows fallback leaves behind.
+        std::fs::create_dir_all(claude.join("wg")).unwrap();
+        std::fs::write(
+            claude.join("wg").join("SKILL.md"),
+            render(WG_BODY, "previous-app"),
+        )
+        .unwrap();
+        // Shared layer already exists, so no migration path applies.
+        std::fs::create_dir_all(agents.join("wg")).unwrap();
+        std::fs::write(shared_path(&agents, "wg"), render(WG_BODY, "old")).unwrap();
+        let r = find(&install_all(&agents, &claude, "test-app"), "wg");
+        assert!(!r.link.as_ref().unwrap().is_conflict(), "{:?}", r.link);
+        // On unix the symlink replaces the copy; a copy-only platform would
+        // refresh it (Copied) — either way it is not a user conflict.
+        let link_text = std::fs::read_to_string(claude.join("wg").join("SKILL.md")).ok();
+        if let Some(text) = link_text {
+            assert!(text.contains("app=test-app"), "{text}");
+        }
     }
 
     #[test]
