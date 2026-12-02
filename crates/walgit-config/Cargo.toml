@@ -3,6 +3,7 @@ name = "walgit-config"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 tracing.workspace = true

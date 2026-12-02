@@ -3,6 +3,7 @@ name = "walgit-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 default-run = "walgit"
 
 [lib]
@@ -49,7 +50,6 @@ hex.workspace = true
 base64.workspace = true
 chrono.workspace = true
 humantime.workspace = true
-tokio-util.workspace = true
 futures.workspace = true
 bytes.workspace = true
 toml.workspace = true
