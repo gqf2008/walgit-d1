@@ -11,6 +11,8 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub name: String,
+    /// The `walgit.toml` path the registry entry names.
+    pub config: String,
     /// `<host>:<port>` from the instance's config, when it loaded.
     pub listen: Option<String>,
     /// Where pidfile/log live (or would).
@@ -69,6 +71,7 @@ pub fn parse_rows(json: &str) -> Result<Vec<Row>, String> {
         let s = |k: &str| item.get(k).and_then(Value::as_str).map(str::to_string);
         rows.push(Row {
             name,
+            config: s("config").unwrap_or_default(),
             listen: s("listen"),
             state_dir: s("state_dir").unwrap_or_default(),
             log: s("log").unwrap_or_default(),
@@ -136,6 +139,7 @@ mod tests {
     fn the_status_line_distinguishes_running_from_healthy() {
         let row = Row {
             name: "a".into(),
+            config: "/tmp/a.toml".into(),
             listen: Some("127.0.0.1:8080".into()),
             state_dir: "/s".into(),
             log: "/s/server.log".into(),

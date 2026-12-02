@@ -1161,9 +1161,9 @@ fn menu_text(s: &str) -> String {
     s.to_string()
 }
 
-/// The import is only safe when the legacy server is really gone before the
+/// The migration is only safe when the legacy server is really gone before the
 /// instance claims the port; otherwise the instance would "start" on top of a
-/// process it cannot stop (F2).
+/// process it cannot stop.
 fn import_gate(stop: Result<(), String>, port_still_open: bool) -> Result<(), String> {
     if let Err(e) = stop {
         return Err(format!("停止旧服务失败: {e}"));
@@ -1185,7 +1185,6 @@ fn build_menu(
 ) -> MenuBundle {
     let menu = Menu::new();
     let mut handles = Vec::new();
-    let mut import = None;
     let mut note_item = None;
     if let Some(note) = note {
         let item = MenuItem::with_id("tray-note", menu_text(note), false, None);
@@ -1200,34 +1199,13 @@ fn build_menu(
             let _ = menu.append(&item);
         }
         Ok(rows) if rows.is_empty() => {
-            #[cfg(not(target_os = "windows"))]
-            {
-                let legacy = state_dir().join("walgit.toml");
-                let item = if legacy.is_file() {
-                    MenuItem::with_id("import-default", "导入默认配置为实例…", true, None)
-                } else {
-                    MenuItem::with_id(
-                        "no-instances",
-                        "未登记实例 — walgit instance add <name> --config-file <toml>",
-                        false,
-                        None,
-                    )
-                };
-                let _ = menu.append(&item);
-                if legacy.is_file() {
-                    import = Some(item);
-                }
-            }
-            #[cfg(target_os = "windows")]
-            {
-                let item = MenuItem::with_id(
-                    "no-instances",
-                    "未登记实例 — Windows 暂不支持按实例启停",
-                    false,
-                    None,
-                );
-                let _ = menu.append(&item);
-            }
+            let item = MenuItem::with_id(
+                "no-instances",
+                "未登记实例 — walgit instance add <name> --config-file <toml>",
+                false,
+                None,
+            );
+            let _ = menu.append(&item);
         }
         Ok(rows) => {
         for row in rows {
@@ -1306,7 +1284,6 @@ fn build_menu(
         note: note_item,
         install_skill,
         toggle_skill,
-        import,
         upgrade,
         quit,
     }
@@ -1449,6 +1426,122 @@ impl RegistryError {
 /// The registry, through the CLI. `Err` is a *broken* registry (not an empty
 /// one): the menu says so and points at `walgit instance reset`, instead of
 /// pretending nothing is registered (F6).
+/// The legacy single-instance config. Until the tray has migrated it, it is
+/// just another walgit server on this machine; the menu must show it like any
+/// other instance, so startup converts it instead of offering a special row.
+fn legacy_config() -> std::path::PathBuf {
+    state_dir().join("walgit.toml")
+}
+
+fn same_path(a: &str, b: &std::path::Path) -> bool {
+    let a = std::path::Path::new(a);
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// Is the legacy config already a registered instance?
+fn legacy_is_registered(rows: &[instances::Row], legacy: &std::path::Path) -> bool {
+    rows.iter().any(|r| same_path(&r.config, legacy))
+}
+
+/// A free instance name for the legacy config (`default`, else `default-2`…).
+fn legacy_instance_name(rows: &[instances::Row]) -> String {
+    let mut candidate = "default".to_string();
+    let mut n = 1;
+    while rows.iter().any(|r| r.name == candidate) {
+        n += 1;
+        candidate = format!("default-{n}");
+    }
+    candidate
+}
+
+/// The launchd job that owns the listener on `listen`, if any (macOS). A
+/// supervised server cannot be migrated by `walgit service stop`: the
+/// supervisor would simply restart it onto the port we are about to give the
+/// instance. The tray does not disable jobs it did not create — it names the
+/// job so the user can retire it deliberately.
+#[cfg(target_os = "macos")]
+fn launchd_job_of_listener(listen: &str) -> Option<String> {
+    let port = listen.rsplit(':').next()?;
+    let lsof = std::process::Command::new("lsof")
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"])
+        .output()
+        .ok()?;
+    let pid: u32 = String::from_utf8_lossy(&lsof.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()?;
+    let list = std::process::Command::new("launchctl")
+        .arg("list")
+        .output()
+        .ok()?;
+    launchd_label_of(pid, &String::from_utf8_lossy(&list.stdout))
+}
+
+/// Match a listener pid against `launchctl list` (`PID<TAB>Status<TAB>Label`).
+fn launchd_label_of(pid: u32, table: &str) -> Option<String> {
+    table.lines().find_map(|line| {
+        let mut cols = line.split_whitespace();
+        let p: u32 = cols.next()?.parse().ok()?;
+        let _status = cols.next()?;
+        let label = cols.next()?;
+        (p == pid).then(|| label.to_string())
+    })
+}
+
+/// Register the legacy config as an ordinary instance (one-time, automatic).
+/// The old server is stopped first; a failed registration restarts it, so a
+/// migration never leaves the machine with no service.
+fn ensure_legacy_instance() -> Result<Option<String>, String> {
+    let cfg = legacy_config();
+    if !cfg.is_file() {
+        return Ok(None);
+    }
+    let rows = instance_rows().map_err(|e| e.menu_text())?;
+    if legacy_is_registered(&rows, &cfg) {
+        return Ok(None);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // No per-instance service control on Windows (D48); leave the legacy
+        // service alone and say so in the menu.
+        return Err("Windows 暂不支持把默认配置纳入实例管理".to_string());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        if let Some(label) = launchd_job_of_listener(&deploy_config().0) {
+            return Err(format!(
+                "默认服务由 launchd 管理（{label}）；先停用该 LaunchAgent 再启动托盘"
+            ));
+        }
+        let stop = service_cmd_legacy("stop");
+        import_gate(stop, port_open())?;
+        let name = legacy_instance_name(&rows);
+        let bin = walgit_binary();
+        let bin_s = bin.display().to_string();
+        let cfg_s = cfg.display().to_string();
+        let (code, out) = run(
+            None,
+            &bin_s,
+            &["instance", "add", &name, "--config-file", &cfg_s],
+            &[],
+        );
+        if code != 0 {
+            let restore = service_cmd_legacy("start");
+            log_line(&format!("legacy migration: rollback start -> {restore:?}"));
+            return Err(format!("登记失败: {}", out.trim()));
+        }
+        service_cmd_instance("start", &name)?;
+        log_line(&format!("legacy config migrated to instance {name}"));
+        Ok(Some(name))
+    }
+}
+
 fn instance_rows() -> Result<Vec<instances::Row>, RegistryError> {
     let bin = walgit_binary();
     if !bin.is_file() {
@@ -1522,8 +1615,8 @@ fn service_cmd_instance(verb: &str, name: &str) -> Result<(), String> {
     if code == 0 { Ok(()) } else { Err(out) }
 }
 
-/// The legacy single-instance action, used only by the one-time import (stop
-/// the old server before its config becomes an instance).
+/// The legacy single-instance action, used only by the one-time migration
+/// (stop the old server before its config becomes an instance).
 fn service_cmd_legacy(verb: &str) -> Result<(), String> {
     let bin = walgit_binary();
     if !bin.is_file() {
@@ -1997,9 +2090,6 @@ enum Msg {
     Busy(u8),
     UpgradeFinished { ok: bool },
     Detected { generation: u64, detected: Detected },
-    /// The instance registry changed (an import finished): reload the rows and
-    /// replace the whole menu.
-    RegistryChanged,
     /// Probe results from the poll/action thread; the UI thread never blocks on
     /// sockets of its own (F10).
     Probes(Vec<instances::Probe>),
@@ -2008,15 +2098,14 @@ enum Msg {
 }
 
 /// Everything the tray builds from the registry at one moment. Rebuilt from
-/// scratch when the registry changes (an import), so the menu never shows a
-/// row for an instance that no longer exists.
+/// scratch when the registry changes, so the menu never shows a row for an
+/// instance that no longer exists.
 struct MenuBundle {
     menu: Menu,
     instances: Vec<InstanceHandle>,
     note: Option<MenuItem>,
     install_skill: MenuItem,
     toggle_skill: MenuItem,
-    import: Option<MenuItem>,
     upgrade: MenuItem,
     quit: MenuItem,
 }
@@ -2027,7 +2116,6 @@ struct App {
     /// change).
     upgrade: Option<MenuItem>,
     quit: Option<MenuItem>,
-    import: Option<MenuItem>,
     /// The tray-level note row (present only while a note is shown) and its
     /// current text — failures must be visible *and* must update in place
     /// when a pending label turns into an error (F1).
@@ -2297,7 +2385,6 @@ impl App {
             tray.set_menu(Some(Box::new(bundle.menu)));
         }
         self.instance_ui = bundle.instances;
-        self.import = bundle.import;
         self.upgrade = Some(bundle.upgrade);
         self.quit = Some(bundle.quit);
         self.note_item = bundle.note;
@@ -2307,13 +2394,8 @@ impl App {
         self.toggle_skill = Some(bundle.toggle_skill);
     }
 
-    /// The registry changed (an import finished): rebuild every row and swap
+    /// The registry changed: rebuild every row and swap
     /// the tray's menu wholesale, so no stale row survives.
-    fn reload_registry(&mut self) {
-        self.probes.clear();
-        self.swap_menu_with_note(tray_note(&self.pending, &self.service_note));
-    }
-
     fn rebuild_menu(&mut self) {
         // Probe results arrive from the poll/action threads; the UI thread only
         // renders them (F10). The icon aggregates the outcome; each row gets
@@ -2379,9 +2461,6 @@ impl App {
                 );
             }
         }
-        if let Some(item) = &self.import {
-            item.set_enabled(self.busy == 0);
-        }
         if let Some(item) = &self.install_skill {
             item.set_text(menu_text(&format!("安装/更新技能包 · {}", self.skill_state)));
             item.set_enabled(self.busy == 0);
@@ -2429,7 +2508,6 @@ impl ApplicationHandler<Msg> for App {
                 }
                 log_line(&format!("skills: {}", skill::summary(&results)));
             }
-            Msg::RegistryChanged => self.reload_registry(),
             Msg::Note(n) => self.note = n,
             Msg::ServiceNote(n) => self.set_service_note(n),
             Msg::Busy(b) => {
@@ -2537,71 +2615,6 @@ impl ApplicationHandler<Msg> for App {
                 continue;
             }
             match id.as_str() {
-                "import-default" => {
-                    if self.busy == 0 {
-                        self.busy = 1;
-                        self.pending = "导入默认配置".to_string();
-                        self.apply_note();
-                        self.rebuild_menu();
-                        let proxy = proxy.clone();
-                        std::thread::spawn(move || {
-                            // Stop the legacy single-instance server, prove the
-                            // port is free, then register the config as an
-                            // ordinary instance and start it under the instance
-                            // controller. A stop failure aborts: registering on
-                            // top of a server we cannot stop would leave a
-                            // "healthy" row the tray can never stop.
-                            let cfg = state_dir().join("walgit.toml");
-                            let stop = service_cmd_legacy("stop");
-                            let _ = stop.as_ref().map_err(|e| {
-                                log_line(&format!("import: legacy stop -> {e}"))
-                            });
-                            let gate = import_gate(stop, port_open());
-                            let mut err = match gate {
-                                Ok(()) => String::new(),
-                                Err(e) => e,
-                            };
-                            if err.is_empty() {
-                                let bin = walgit_binary();
-                                let bin_s = bin.display().to_string();
-                                let cfg_s = cfg.display().to_string();
-                                let (code, out) = run(
-                                    None,
-                                    &bin_s,
-                                    &["instance", "add", "default", "--config-file", &cfg_s],
-                                    &[],
-                                );
-                                if code != 0 {
-                                    // Roll the old server back: the user asked
-                                    // for an import, not for downtime.
-                                    let restore = service_cmd_legacy("start");
-                                    log_line(&format!("import: rollback start -> {restore:?}"));
-                                    err = format!("{out}（已尝试恢复旧服务）");
-                                } else if let Err(e) = service_cmd_instance("start", "default") {
-                                    err = e;
-                                }
-                            }
-                            log_line(&format!("import default -> {err:?}"));
-                            let _ = proxy.send_event(Msg::ServiceNote(if err.is_empty() {
-                                String::new()
-                            } else {
-                                format!("导入失败: {err}")
-                            }));
-                            let _ = proxy.send_event(Msg::RegistryChanged);
-                            let _ = proxy.send_event(Msg::Busy(0));
-                            let _ = proxy.send_event(Msg::Probes(probe_rows()));
-                        });
-                    }
-                }
-                "upgrade" => match self.state {
-                    ST_IDLE | ST_LATEST | ST_FAILED | ST_CHECK_FAILED => {
-                        self.start_detection(&proxy, true);
-                    }
-                    ST_AVAILABLE => {
-                        self.begin_install(&proxy);
-                    }
-                    _ => {}
-                },
                 "install-skill" => {
                     if self.busy == 0 {
                         self.busy = 1;
@@ -2909,8 +2922,26 @@ fn main() {
         skill_state = "自动安装已停止".to_string();
     }
 
+    // The legacy single-instance config is migrated into an ordinary instance
+    // before the menu is built, so it appears (and behaves) exactly like every
+    // other instance — no special row, no privileged service.
+    let mut migration_note = String::new();
+    match ensure_legacy_instance() {
+        Ok(Some(name)) => {
+            skill_note = if skill_note.is_empty() {
+                format!("默认配置已纳入实例 {name}")
+            } else {
+                format!("{}；默认配置已纳入实例 {name}", skill_note)
+            };
+        }
+        Ok(None) => {}
+        Err(e) => {
+            log_line(&format!("legacy migration: {e}"));
+            migration_note = format!("默认配置未纳入实例管理: {e}");
+        }
+    }
     // The menu is built from the registry: every instance is an equal
-    // submenu; an empty registry offers the legacy-config import.
+    // submenu.
     let bundle = build_menu(None, &skill_state, skill_auto);
     let menu = bundle.menu;
     let tray = TrayIconBuilder::new()
@@ -2937,7 +2968,6 @@ fn main() {
         tray: Some(tray),
         upgrade: Some(bundle.upgrade),
         quit: Some(bundle.quit),
-        import: bundle.import,
         note_item: bundle.note,
         note_text: skill_note.clone(),
         install_skill: Some(bundle.install_skill),
@@ -2947,7 +2977,11 @@ fn main() {
         skill_note_active: !skill_note.is_empty(),
         proxy: Some(proxy.clone()),
         running: false,
-        service_note: skill_note,
+        service_note: if migration_note.is_empty() {
+            skill_note
+        } else {
+            migration_note
+        },
         pending: String::new(),
         busy: 0,
         state: ST_IDLE,
@@ -2982,6 +3016,49 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(name: &str, config: &str) -> instances::Row {
+        instances::Row {
+            name: name.into(),
+            config: config.into(),
+            listen: Some("127.0.0.1:1".into()),
+            state_dir: String::new(),
+            log: String::new(),
+            bucket: None,
+            backend: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn a_legacy_config_is_migrated_only_once() {
+        // The registration check compares canonical paths; with a temp config
+        // the row that names it suppresses the migration.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("walgit.toml");
+        std::fs::write(&cfg, "").unwrap();
+        let r = row("default", cfg.to_str().unwrap());
+        assert!(legacy_is_registered(&[r], &cfg));
+        assert!(!legacy_is_registered(&[row("x", "/elsewhere/walgit.toml")], &cfg));
+        assert!(!legacy_is_registered(&[], &cfg));
+    }
+
+    #[test]
+    fn a_launchd_owned_listener_is_named() {
+        let table = "PID\tStatus\tLabel\n34588\t0\tcom.sqb.walgit-serve\n-\t0\tcom.sqb.other\n";
+        assert_eq!(
+            launchd_label_of(34588, table).as_deref(),
+            Some("com.sqb.walgit-serve")
+        );
+        assert_eq!(launchd_label_of(1, table), None);
+    }
+
+    #[test]
+    fn the_migrated_instance_gets_a_free_name() {
+        assert_eq!(legacy_instance_name(&[]), "default");
+        let taken = row("default", "/x/walgit.toml");
+        assert_eq!(legacy_instance_name(&[taken]), "default-2");
+    }
 
     #[test]
     fn tray_note_is_visible_while_busy_and_after_a_failure() {
