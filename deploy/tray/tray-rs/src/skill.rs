@@ -899,6 +899,8 @@ mod tests {
         assert!(std::fs::read_to_string(&copy).unwrap().contains("app=next-app"));
     }
 
+    // Unix path semantics; the Windows drive case is asserted in the block.
+    #[cfg(not(windows))]
     #[test]
     fn the_relative_link_matches_the_documented_shape() {
         let from = PathBuf::from("/home/me/.claude/skills");
@@ -922,6 +924,9 @@ mod tests {
         }
     }
 
+    // `/tmp/...` and `/home/...` are Unix shapes; Windows resolves rooted
+    // paths against the current drive and joins with backslashes.
+    #[cfg(not(windows))]
     #[test]
     fn the_shared_and_config_dirs_follow_absolute_overrides_only() {
         use std::ffi::OsStr;
