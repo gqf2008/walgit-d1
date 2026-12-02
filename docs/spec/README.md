@@ -141,11 +141,18 @@ was no longer served: the release had been rebuilt from revision
 That pin was re-derived from the release asset and its manifest. The rolling assets have since moved
 again: 2026-10-20 built `d2e1472` (digest `5bd7b64d...`), and 2026-10-24 built
 [`2ef2af8c767b76e5db5cba2878f027ac07aad36c`](https://github.com/tlaplus/tlaplus/commit/2ef2af8c767b76e5db5cba2878f027ac07aad36c).
-The pin current as of 2026-10-25 is
+The 2026-10-25 pin was
 `d15655eeaff4b3f7b3d65c46b838bc0f35d131b2ef4b1e473689b62c98d4726f`, verified against the
-[release asset digest](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0), the downloaded bytes and
-the jar manifest (`X-Git-Revision: 2ef2af8`). The first-batch matrix arms must be rerun after this
-re-pin; the remaining arms are exercised by `just spec` / `just spec-full` and are not claimed green by
-this document. This tag is rolling. A changed asset must fail checksum verification until provenance is
-reviewed and checks rerun. Historical state counts are not reused as new evidence. The runner does not
-substitute another checker, especially one without equivalent result, liveness and input semantics.
+release asset, the downloaded bytes and the jar manifest (`X-Git-Revision: 2ef2af8`). The pin current as
+of 2026-12-02 is `71c10e61d3ffe3b55549a9915142f5e2da106449d83119ee5418524ac719aae7`, from the
+[release asset digest](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) for official asset
+819078360. It matches the 4,512,282 downloaded bytes and the jar manifest
+(`Build-TimeStamp: 2026-12-01T20:18:16.968Z`, `Main-class: tlc2.TLC`,
+`X-Git-Revision: faafd1753ce53f89ea378419a697cfd2c905f3b7`). The official `v1.8.0` tag resolves to
+[`faafd1753ce53f89ea378419a697cfd2c905f3b7`](https://github.com/tlaplus/tlaplus/commit/faafd1753ce53f89ea378419a697cfd2c905f3b7),
+whose GitHub commit signature is verified; it is 58 commits ahead of and zero behind the previous
+`2ef2af8` revision. The first-batch matrix arms must be rerun after this re-pin; the remaining arms are
+exercised by `just spec` / `just spec-full` and are not claimed green by this document. This tag is
+rolling. A changed asset must fail checksum verification until provenance is reviewed and checks rerun.
+Historical state counts are not reused as new evidence. The runner does not substitute another checker,
+especially one without equivalent result, liveness and input semantics.
