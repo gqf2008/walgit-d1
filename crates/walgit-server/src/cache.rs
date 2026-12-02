@@ -375,7 +375,7 @@ impl ServerCaches {
                 .build(),
             bundle_attempts: Cache::builder()
                 .max_capacity(100_000)
-                .time_to_live(std::time::Duration::from_hours(6))
+                .time_to_live(std::time::Duration::from_secs(6 * 3600))
                 .build(),
             host_principals: Cache::builder()
                 .max_capacity(1)

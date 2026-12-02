@@ -230,7 +230,7 @@ impl Default for RegistrationConfig {
             invite_codes: vec![],
             opens_at: 0,
             closes_at: 0,
-            token_ttl: Duration::from_hours(24),
+            token_ttl: Duration::from_secs(24 * 3600),
             namespace_prefix: "agent-".into(),
             max_per_ip_per_hour: 5,
             cache_ttl: Duration::from_secs(30),
@@ -480,7 +480,7 @@ pub struct WalConfig {
 /// --at-seq` can still rewind inside this window; beyond it the checkpoint/log
 /// objects are dead weight (the folded state is in the live checkpoint).
 fn default_retention_wal() -> Duration {
-    Duration::from_hours(7 * 24)
+    Duration::from_secs(7 * 24 * 3600)
 }
 
 /// The `maintain` role's loop.
@@ -587,8 +587,8 @@ impl Default for MaintenanceConfig {
             max_pack_bytes: ByteSize::b(0),
             disk: MaintainerDisk::Tmpfs,
             host: None,
-            fsck_interval: Duration::from_hours(168),
-            gc_interval: Duration::from_hours(24),
+            fsck_interval: Duration::from_secs(168 * 3600),
+            gc_interval: Duration::from_secs(24 * 3600),
             retention_wal: default_retention_wal(),
             follow_interval: Duration::from_secs(30),
             collab_fold_refs: 5_000,
@@ -1190,8 +1190,8 @@ impl Default for AuthConfig {
             admin_emails: vec![],
             admin_domains: vec![],
             session_secret: None,
-            session_ttl: Duration::from_hours(720),
-            access_token_ttl: Duration::from_hours(2160),
+            session_ttl: Duration::from_secs(720 * 3600),
+            access_token_ttl: Duration::from_secs(2160 * 3600),
             oauth_client_id: None,
             oauth_client_secret: None,
             registration: RegistrationConfig::default(),
@@ -1290,7 +1290,7 @@ impl Default for CacheConfig {
             mode: CacheMode::Auto,
             max_bytes: ByteSize::gib(20),
             disk_high_watermark: 0.9,
-            evict_idle_after: Duration::from_hours(6),
+            evict_idle_after: Duration::from_secs(6 * 3600),
             prewarm: vec![],
             prewarm_parallelism: 2,
             prewarm_ready_timeout: Duration::ZERO,
@@ -1333,7 +1333,7 @@ impl Default for CompactionConfig {
             trigger_packs: 16,
             trigger_bytes: ByteSize::gib(1),
             lease_ttl: Duration::from_secs(600),
-            retention_superseded: Duration::from_hours(168),
+            retention_superseded: Duration::from_secs(168 * 3600),
             engine: RepackEngine::Git,
         }
     }
@@ -1847,7 +1847,7 @@ impl Config {
             "server.auth.registration.enabled needs auth.mode = token or oidc (mode none already grants write)"
         );
         anyhow::ensure!(
-            reg.token_ttl >= Duration::from_secs(60) && reg.token_ttl <= Duration::from_hours(2160),
+            reg.token_ttl >= Duration::from_secs(60) && reg.token_ttl <= Duration::from_secs(2160 * 3600),
             "server.auth.registration.token_ttl must be between 60s and 90d"
         );
         anyhow::ensure!(
@@ -2431,7 +2431,7 @@ audiences = ["walgit-cli", "https://git.example.com"]
         assert!(err.to_string().contains("session_secret"), "{err}");
         let ok = Config::parse("[store]\nbucket = \"b\"\n[server.auth]\nmode = \"oidc\"\nissuer = \"https://login.example.com\"\nanonymous_read = false\nallowed_domains = [\"example.com\"]\noauth_client_id = \"x\"\noauth_client_secret = \"y\"\nsession_secret = \"0123456789abcdef0123456789abcdef\"\n").unwrap();
         assert_eq!(ok.server.auth.issuer, "https://login.example.com");
-        assert_eq!(ok.server.auth.access_token_ttl, Duration::from_hours(2160));
+        assert_eq!(ok.server.auth.access_token_ttl, Duration::from_secs(2160 * 3600));
         let err = Config::parse(
             "[store]\nbucket = \"b\"\n[server]\nlisten = \"0.0.0.0:8080\"\n[server.auth]\nmode = \"none\"\n",
         )

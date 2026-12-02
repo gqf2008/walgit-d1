@@ -18,10 +18,16 @@ VERSION="v1.8.0"
 # again (MANIFEST Build-TimeStamp 2026-10-30T15:41:39Z, Implementation-Version
 # "2.0 2026-10-30") and the pin was re-derived the same way — digest
 # 011267fc..., matching the release asset digest, the downloaded bytes and
-# Main-class tlc2.TLC. A mismatch still fails closed:
-# inspect MANIFEST.MF, upstream commit history and the release asset digest
-# before changing it. Never accept an unverified replacement automatically.
-SHA256="011267fca25d0752cf18894dd585cd28b96960c112ea8a20b823ea770e7e10cd"
+# Main-class tlc2.TLC. On 2026-12-01 the asset rolled to revision
+# faafd1753ce53f89ea378419a697cfd2c905f3b7 (Build-TimeStamp
+# 2026-12-01T20:18:16.968Z, Main-class tlc2.TLC). The digest below comes from
+# GitHub release asset 819078360 and matches the 4,512,282 downloaded bytes;
+# the official v1.8.0 tag resolves to the manifest revision, whose GitHub commit
+# signature is verified and which is 58 commits ahead of (zero behind) the old
+# pin. A mismatch still fails closed: inspect MANIFEST.MF, upstream commit
+# history and the release asset digest before changing it. Never accept an
+# unverified replacement automatically.
+SHA256="71c10e61d3ffe3b55549a9915142f5e2da106449d83119ee5418524ac719aae7"
 URL="https://github.com/tlaplus/tlaplus/releases/download/$VERSION/tla2tools.jar"
 
 # `command -v java` alone accepts macOS's /usr/bin/java stub, which exists but

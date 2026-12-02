@@ -1599,7 +1599,7 @@ mod session_tests {
         assert!(unix_now().unwrap().abs_diff(iat) <= 2);
         assert_eq!(
             walgit_config::Config::default().server.auth.session_ttl,
-            Duration::from_hours(720)
+            Duration::from_secs(720 * 3600)
         );
     }
 
