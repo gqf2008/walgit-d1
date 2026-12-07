@@ -18,7 +18,7 @@ pub async fn create(
 ) -> Result<Response, ApiError> {
     let _principal = st
         .auth
-        .require_write(headers)
+        .require_write_repo(headers, route.id.owner())
         .await
         .map_err(ApiError::from)?;
     let format = match query
@@ -63,12 +63,17 @@ pub async fn delete(
 
 /// `GET /` — list repos as text/plain, one `owner/name` per line.
 pub async fn list_repos(st: &AppState, headers: &HeaderMap) -> Result<Response, ApiError> {
-    let _ = st
+    let principal = st
         .auth
         .require_read(headers)
         .await
         .map_err(ApiError::from)?;
     let repos = st.registry.list().await.map_err(|e| wal_err(&e))?;
+    // A registered token lists only its own namespace, like every other read.
+    let repos: Vec<_> = repos
+        .into_iter()
+        .filter(|id| principal.may_access_repo(id.owner()))
+        .collect();
     let body = repos
         .into_iter()
         .map(|r| r.to_string())

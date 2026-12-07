@@ -48,8 +48,8 @@ nested="$(find crates/*/tests -mindepth 2 -name '*.rs' -not -name 'mod.rs' 2>/de
 # the lane's removal loud.
 grep -qE '^[[:space:]]*cargo test -p walgit-server \{\{SERVER_TESTS\}\}[[:space:]]*$' justfile \
     || die "test-server-integration no longer interpolates SERVER_TESTS on its own line — the single source became decorative"
-grep -qE '^[[:space:]]*cd wg && zig build test[[:space:]]*$' justfile \
-    || die "wg-test no longer runs `zig build test` on its own line — the single source became decorative"
+grep -qE '^[[:space:]]*cd wg && GIT_CONFIG_NOSYSTEM=1 zig build test[[:space:]]*$' justfile \
+    || die 'wg-test no longer runs `GIT_CONFIG_NOSYSTEM=1 zig build test` on its own line — the single source became decorative'
 grep -qE '^[[:space:]]*(bash )?scripts/wg-e2e\.sh[[:space:]]*$' justfile \
     || die "wg-e2e no longer runs the script on its own line — the single source became decorative"
 grep -qE '^[[:space:]]*cargo test \{\{WILDCARD_TEST_PKGS\}\} --tests[[:space:]]*$' justfile \

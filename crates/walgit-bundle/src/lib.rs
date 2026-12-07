@@ -172,7 +172,7 @@ impl Bundler {
             source,
             cfg,
             gates: parking_lot::Mutex::default(),
-            lease_ttl: Duration::from_mins(30),
+            lease_ttl: Duration::from_secs(30 * 60),
         })
     }
 

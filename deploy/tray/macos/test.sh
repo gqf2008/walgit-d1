@@ -8,6 +8,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(cd ../../.. && pwd)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/walgit-tray-test.XXXXXX")"
+# Keep the tray's managed skill install inside the fixture even when the
+# developer's shell exports CLAUDE_CONFIG_DIR.
+export CLAUDE_CONFIG_DIR="$TMP/claude-config"
 
 # The release-detect fixture starts the real tray entry point, whose macOS
 # bootstrap has two HOME-derived write paths: the legacy bridge (`~/walgit`)

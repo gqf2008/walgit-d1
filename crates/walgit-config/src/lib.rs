@@ -2,6 +2,8 @@
 //! `WALGIT__SECTION__KEY=value` (double underscore = nesting), applied after
 //! the file is parsed. `PORT` (a serverless host) overrides `server.listen` port.
 
+pub mod instances;
+
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result};
@@ -184,6 +186,56 @@ pub struct AuthConfig {
     /// Pair with `oauth_client_secret`; both or neither.
     pub oauth_client_id: Option<String>,
     pub oauth_client_secret: Option<String>,
+    /// Self-service registration (`POST /_auth/register`). These are
+    /// **bootstrap defaults**: once an admin writes the bucket policy
+    /// (`host/auth/registration.json`), that policy replaces this block, so
+    /// enabling, closing, tightening limits or rotating invite codes takes
+    /// effect at runtime with neither a restart nor a config edit.
+    #[serde(default)]
+    pub registration: RegistrationConfig,
+}
+
+/// Bootstrap defaults for self-service token registration (docs/REGISTRATION.md).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RegistrationConfig {
+    /// Serve `POST /_auth/register`. Default false (fail closed).
+    pub enabled: bool,
+    /// Plaintext invite codes; a registration must present one when non-empty.
+    /// The bucket policy stores only SHA-256 hashes.
+    pub invite_codes: Vec<String>,
+    /// Registration window as Unix seconds. 0 on either side = unbounded.
+    pub opens_at: u64,
+    pub closes_at: u64,
+    /// Lifetime of a registered token (default 24 h).
+    #[serde(with = "humantime_serde")]
+    pub token_ttl: Duration,
+    /// A registered token may write only repositories whose owner equals its
+    /// namespace, and a requested namespace must start with this prefix
+    /// (empty = no prefix constraint). The namespace is otherwise generated
+    /// as `<prefix><random hex>`.
+    pub namespace_prefix: String,
+    /// Registration attempts allowed per source IP per hour, per instance.
+    pub max_per_ip_per_hour: u32,
+    /// How long this instance may cache a verified token before re-reading the
+    /// bucket. This is the cross-instance revocation window (default 30 s).
+    #[serde(with = "humantime_serde")]
+    pub cache_ttl: Duration,
+}
+
+impl Default for RegistrationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            invite_codes: vec![],
+            opens_at: 0,
+            closes_at: 0,
+            token_ttl: Duration::from_secs(24 * 3600),
+            namespace_prefix: "agent-".into(),
+            max_per_ip_per_hour: 5,
+            cache_ttl: Duration::from_secs(30),
+        }
+    }
 }
 
 /// Prefix of access tokens walgit mints itself (`/_auth/tokens`): recognisable in logs and
@@ -428,7 +480,7 @@ pub struct WalConfig {
 /// --at-seq` can still rewind inside this window; beyond it the checkpoint/log
 /// objects are dead weight (the folded state is in the live checkpoint).
 fn default_retention_wal() -> Duration {
-    Duration::from_hours(7 * 24)
+    Duration::from_secs(7 * 24 * 3600)
 }
 
 /// The `maintain` role's loop.
@@ -535,8 +587,8 @@ impl Default for MaintenanceConfig {
             max_pack_bytes: ByteSize::b(0),
             disk: MaintainerDisk::Tmpfs,
             host: None,
-            fsck_interval: Duration::from_hours(168),
-            gc_interval: Duration::from_hours(24),
+            fsck_interval: Duration::from_secs(168 * 3600),
+            gc_interval: Duration::from_secs(24 * 3600),
             retention_wal: default_retention_wal(),
             follow_interval: Duration::from_secs(30),
             collab_fold_refs: 5_000,
@@ -1138,10 +1190,11 @@ impl Default for AuthConfig {
             admin_emails: vec![],
             admin_domains: vec![],
             session_secret: None,
-            session_ttl: Duration::from_hours(720),
-            access_token_ttl: Duration::from_hours(2160),
+            session_ttl: Duration::from_secs(720 * 3600),
+            access_token_ttl: Duration::from_secs(2160 * 3600),
             oauth_client_id: None,
             oauth_client_secret: None,
+            registration: RegistrationConfig::default(),
         }
     }
 }
@@ -1237,7 +1290,7 @@ impl Default for CacheConfig {
             mode: CacheMode::Auto,
             max_bytes: ByteSize::gib(20),
             disk_high_watermark: 0.9,
-            evict_idle_after: Duration::from_hours(6),
+            evict_idle_after: Duration::from_secs(6 * 3600),
             prewarm: vec![],
             prewarm_parallelism: 2,
             prewarm_ready_timeout: Duration::ZERO,
@@ -1280,7 +1333,7 @@ impl Default for CompactionConfig {
             trigger_packs: 16,
             trigger_bytes: ByteSize::gib(1),
             lease_ttl: Duration::from_secs(600),
-            retention_superseded: Duration::from_hours(168),
+            retention_superseded: Duration::from_secs(168 * 3600),
             engine: RepackEngine::Git,
         }
     }
@@ -1576,9 +1629,10 @@ impl Config {
             // Standalone / `dev server`: public_url is the origin the browser hits. Keep its
             // port in lockstep with PORT. A real public_url is left alone.
             if let Some(u) = self.server.public_url.as_mut()
-                && origin_is_loopback(u) {
-                    *u = rewrite_origin_port(u, port);
-                }
+                && origin_is_loopback(u)
+            {
+                *u = rewrite_origin_port(u, port);
+            }
         }
         Ok(ignored)
     }
@@ -1738,14 +1792,10 @@ impl Config {
             if t.token.is_empty() {
                 continue;
             }
-            if let Some(j) = a
-                .tokens
-                .get(..i)
-                .and_then(|seen| {
-                    seen.iter()
-                        .position(|o| !o.token.is_empty() && o.token == t.token)
-                })
-            {
+            if let Some(j) = a.tokens.get(..i).and_then(|seen| {
+                seen.iter()
+                    .position(|o| !o.token.is_empty() && o.token == t.token)
+            }) {
                 anyhow::bail!(
                     "server.auth.tokens[{i}] ({:?}) repeats the token of server.auth.tokens[{j}]; \
                      a repeated value is never consulted — give each principal its own",
@@ -1789,6 +1839,43 @@ impl Config {
             anyhow::ensure!(
                 !oauth_id || a.session_secret.as_deref().is_some_and(|s| !s.is_empty()),
                 "server.auth.session_secret is required with oauth_client_id (it signs sessions and access tokens)"
+            );
+        }
+        let reg = &a.registration;
+        anyhow::ensure!(
+            a.mode != AuthMode::None || !reg.enabled,
+            "server.auth.registration.enabled needs auth.mode = token or oidc (mode none already grants write)"
+        );
+        anyhow::ensure!(
+            reg.token_ttl >= Duration::from_secs(60) && reg.token_ttl <= Duration::from_secs(2160 * 3600),
+            "server.auth.registration.token_ttl must be between 60s and 90d"
+        );
+        anyhow::ensure!(
+            reg.cache_ttl >= Duration::from_secs(1) && reg.cache_ttl <= Duration::from_secs(300),
+            "server.auth.registration.cache_ttl must be between 1s and 300s (it is the cross-instance revocation window)"
+        );
+        anyhow::ensure!(
+            reg.max_per_ip_per_hour >= 1,
+            "server.auth.registration.max_per_ip_per_hour must be >= 1"
+        );
+        anyhow::ensure!(
+            reg.opens_at == 0 || reg.closes_at == 0 || reg.opens_at < reg.closes_at,
+            "server.auth.registration opens_at must be before closes_at"
+        );
+        anyhow::ensure!(
+            reg.namespace_prefix.is_empty()
+                || (reg.namespace_prefix.len() <= 100
+                    && !reg.namespace_prefix.starts_with('.')
+                    && reg
+                        .namespace_prefix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')),
+            "server.auth.registration.namespace_prefix must be empty or a valid owner prefix ([A-Za-z0-9._-], not leading '.')"
+        );
+        for (i, code) in reg.invite_codes.iter().enumerate() {
+            anyhow::ensure!(
+                !code.trim().is_empty(),
+                "server.auth.registration.invite_codes[{i}] must not be empty"
             );
         }
         anyhow::ensure!(
@@ -1896,7 +1983,8 @@ impl Config {
                 .unwrap_or("")
                 .trim_start_matches('[');
             let host = host
-                .rsplit_once(']').map_or_else(|| host.split(':').next().unwrap_or(host), |(h, _)| h);
+                .rsplit_once(']')
+                .map_or_else(|| host.split(':').next().unwrap_or(host), |(h, _)| h);
             if !host.is_empty() && !v.iter().any(|h| h == host) {
                 v.push(host.to_string());
             }
@@ -1934,7 +2022,8 @@ fn rewrite_origin_port(origin: &str, port: u16) -> String {
         return origin.to_string();
     };
     let host = if rest.starts_with('[') {
-        rest.split_once(']').map_or_else(|| rest.to_string(), |(h, _)| format!("{h}]"))
+        rest.split_once(']')
+            .map_or_else(|| rest.to_string(), |(h, _)| format!("{h}]"))
     } else {
         rest.split([':', '/']).next().unwrap_or(rest).to_string()
     };
@@ -2342,10 +2431,7 @@ audiences = ["walgit-cli", "https://git.example.com"]
         assert!(err.to_string().contains("session_secret"), "{err}");
         let ok = Config::parse("[store]\nbucket = \"b\"\n[server.auth]\nmode = \"oidc\"\nissuer = \"https://login.example.com\"\nanonymous_read = false\nallowed_domains = [\"example.com\"]\noauth_client_id = \"x\"\noauth_client_secret = \"y\"\nsession_secret = \"0123456789abcdef0123456789abcdef\"\n").unwrap();
         assert_eq!(ok.server.auth.issuer, "https://login.example.com");
-        assert_eq!(
-            ok.server.auth.access_token_ttl,
-            Duration::from_hours(2160)
-        );
+        assert_eq!(ok.server.auth.access_token_ttl, Duration::from_secs(2160 * 3600));
         let err = Config::parse(
             "[store]\nbucket = \"b\"\n[server]\nlisten = \"0.0.0.0:8080\"\n[server.auth]\nmode = \"none\"\n",
         )
@@ -2433,7 +2519,10 @@ memory_backend_intentional = true
         assert!(err.contains("oauth_client_secret"), "{err}");
         let env = [
             ("WALGIT__SERVER__AUTH__OAUTH_CLIENT_SECRET", "client-secret"),
-            ("WALGIT__SERVER__AUTH__SESSION_SECRET", "session-secret-0123456789abcdef0"),
+            (
+                "WALGIT__SERVER__AUTH__SESSION_SECRET",
+                "session-secret-0123456789abcdef0",
+            ),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()));

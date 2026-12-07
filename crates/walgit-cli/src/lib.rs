@@ -19,8 +19,10 @@ mod compact;
 mod import;
 mod import_direct;
 mod mirror;
+pub mod registration_cmd;
 pub mod repo;
 mod serve;
+mod instance_cmd;
 mod service_cmd;
 mod token_cmd;
 #[cfg(test)]
@@ -100,6 +102,14 @@ enum Command {
         #[command(subcommand)]
         action: RepoAction,
     },
+    /// Self-service registration administration (admin-only; docs/REGISTRATION.md):
+    /// list issued tokens, revoke one, reclaim expired records. These operate on
+    /// a running host over HTTP with the same `--url`/`--token` contract as the
+    /// other host-backed commands.
+    Registration {
+        #[command(subcommand)]
+        action: RegistrationAction,
+    },
     /// WAL inspection and rewind.
     Wal {
         #[command(subcommand)]
@@ -111,8 +121,18 @@ enum Command {
     /// `restart`. The tray uses this too — there is no separate shell
     /// supervisor.
     Service {
+        /// Operate on a registered instance (`~/.walgit/instances.toml`):
+        /// its config, pidfile and log. Without it the global `--config`
+        /// and `~/.walgit` are used (the single-instance shape).
+        #[arg(long, global = true)]
+        instance: Option<String>,
         #[command(subcommand)]
         action: service_cmd::ServiceAction,
+    },
+    /// Manage the multi-instance registry the tray and `walgit service` read.
+    Instance {
+        #[command(subcommand)]
+        action: instance_cmd::InstanceAction,
     },
     /// Generate a deterministic synthetic repository via `git fast-import`.
     Synth {
@@ -280,9 +300,32 @@ pub struct Conn {
     /// Host base URL (default: `$WALGIT_URL` or `http://127.0.0.1:8080`).
     #[arg(long, env = "WALGIT_URL")]
     pub url: Option<String>,
-    /// Bearer token (default: `$WALGIT_TOKEN`).
+    /// Bearer token (default: `$WALGIT_TOKEN`). Prefer the environment
+    /// variable: `--token` is visible in `ps` and shell history.
     #[arg(long, env = "WALGIT_TOKEN")]
     pub token: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum RegistrationAction {
+    /// List issued self-service tokens (admin).
+    List {
+        #[command(flatten)]
+        conn: Conn,
+    },
+    /// Revoke one token by id — the SHA-256 shown by `list` (admin; the token
+    /// stops authenticating immediately on this host).
+    Revoke {
+        /// Registration id (64 hex characters).
+        id: String,
+        #[command(flatten)]
+        conn: Conn,
+    },
+    /// Delete expired registration records (admin; reclaims bucket objects).
+    Cleanup {
+        #[command(flatten)]
+        conn: Conn,
+    },
 }
 
 #[derive(Subcommand)]
@@ -301,6 +344,17 @@ pub enum RepoAction {
     Info {
         /// `owner/name`.
         repo: String,
+    },
+    /// Delete a repository on a running host (admin; irreversible). Removes the
+    /// manifest and every object under `repos/<owner>/<name>/`; requires `--yes`.
+    Delete {
+        /// `owner/name`.
+        repo: String,
+        #[command(flatten)]
+        conn: Conn,
+        /// Confirm the irreversible deletion.
+        #[arg(long)]
+        yes: bool,
     },
     /// Per-repo push policy (`policy.json` in the bucket).
     Policy {
@@ -783,7 +837,12 @@ fn run(config: &std::path::Path, command: Command) -> Result<()> {
         .install_default()
         .map_err(|_| anyhow::anyhow!("another rustls crypto provider was already installed"))?;
 
-    let cfg = if is_host_read(&command) && !config.exists() {
+    let cfg = if skips_config(&command) {
+        // Registry commands and `service --instance` must work when the
+        // global walgit.toml is missing or corrupt: that is exactly when an
+        // operator reaches for them.
+        Config::default()
+    } else if is_host_read(&command) && !config.exists() {
         // The `walgit repo` HTTP reads (issue #61) speak to a running host
         // and never touch the bucket or the cache — they owe nothing to a
         // config file. Everything else keeps the fail-closed rule above:
@@ -829,14 +888,30 @@ fn edits_the_config_in_place(command: &Command) -> bool {
     )
 }
 
+/// Commands that never read the global `--config` at all: the registry
+/// commands (they read `instances.toml`) and `service --instance` (it loads
+/// the instance's own config in its body).
+fn skips_config(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Instance { .. }
+            | Command::Service {
+                instance: Some(_),
+                ..
+            }
+    )
+}
+
 /// True only for the `walgit repo` HTTP reads (issue #61): commands that talk
 /// to a running host and never open the bucket or the cache, so a missing
 /// config file must not stop them.
 fn is_host_read(command: &Command) -> bool {
     matches!(
         command,
-        Command::Repo {
-                action: RepoAction::Refs { .. }
+        Command::Registration { .. }
+            | Command::Repo {
+                action: RepoAction::Delete { .. }
+                    | RepoAction::Refs { .. }
                     | RepoAction::Ref { .. }
                     | RepoAction::MergeBase { .. }
                     | RepoAction::Diff { .. }
@@ -861,6 +936,7 @@ async fn dispatch(command: Command, cfg: Config, config_path: std::path::PathBuf
     match command {
         Command::Config { action } => config_cmd::run(action, &cfg),
         Command::Token { action } => token_cmd::run(action, &cfg, &config_path),
+        Command::Registration { action } => crate::registration_cmd::run(action).await,
         Command::Synth {
             out,
             size,
@@ -869,7 +945,10 @@ async fn dispatch(command: Command, cfg: Config, config_path: std::path::PathBuf
             seed,
         } => synth::run(&out, size, commits, files, seed),
         Command::Serve => serve::run(&cfg, &config_path).await,
-        Command::Service { action } => service_cmd::run(&action, &config_path).await,
+        Command::Service { action, instance } => {
+            service_cmd::run(&action, &config_path, instance.as_deref()).await
+        }
+        Command::Instance { action } => instance_cmd::run(&action),
         Command::Compact {
             repo,
             all,

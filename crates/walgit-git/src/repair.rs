@@ -62,14 +62,12 @@ pub async fn fetch_objects_as_pack(
             .map_err(GitError::Io)?,
         "git init",
     )?;
-    let helper = token
-        .map(|t| {
-            format!(
-                "!f(){{ echo username=x-access-token; echo 'password={}'; }}; f",
-                t.replace('\'', "")
-            )
-        })
-        .unwrap_or_default();
+    let helper = token.map_or_else(Default::default, |t| {
+        format!(
+            "!f(){{ echo username=x-access-token; echo 'password={}'; }}; f",
+            t.replace('\'', "")
+        )
+    });
 
     for chunk in oids.chunks(FETCH_BATCH) {
         let mut args: Vec<&str> = vec![

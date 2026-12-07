@@ -7,24 +7,26 @@ const args = @import("args.zig");
 const entry_mod = @import("d1/entry.zig");
 const httpc = @import("httpc.zig");
 const identity = @import("identity.zig");
+const instance_mod = @import("instance.zig");
 const util = @import("util.zig");
 
 const Io = std.Io;
 const Ctx = @import("cmd_collab.zig").Ctx;
 
-fn bearer_required(c: *Ctx, token: ?[]const u8) ![]const u8 {
-    return c.token_opt(token) orelse {
-        std.debug.print("wg: no bearer token: pass --token or set WALGIT_TOKEN\n", .{});
+fn bearer_required(c: *Ctx, p: *args.Parsed, ctx: instance_mod.Resolved) ![]const u8 {
+    return (try instance_mod.token_for(c, p, ctx)) orelse {
+        std.debug.print("wg: no bearer token: pass --token, set WALGIT_TOKEN, or store one under --instance/--account\n", .{});
         return error.NoToken;
     };
 }
 
 pub fn run(c: *Ctx, action: []const u8, p: *args.Parsed) !u8 {
     if (std.mem.eql(u8, action, "register") or std.mem.eql(u8, action, "rotate")) {
-        const url = try p.required("url");
+        const ctx = try instance_mod.resolve(c, p);
+        const url = ctx.base;
         const principal = try p.required("principal");
         try identity.ref_segment("principal", principal);
-        const token = try bearer_required(c, p.opt("token"));
+        const token = try bearer_required(c, p, ctx);
         const key = identity.read_signing_key(c.alloc, c.io, try p.required("key")) catch return error.BadKey;
         const public_key = entry_mod.public_key_b64(c.alloc, key);
         const full_url = try std.fmt.allocPrint(c.alloc, "{s}/api/v1/principals/{s}", .{ url, principal });
@@ -44,12 +46,13 @@ pub fn run(c: *Ctx, action: []const u8, p: *args.Parsed) !u8 {
         return 0;
     }
     if (std.mem.eql(u8, action, "list")) {
-        const url = try p.required("url");
+        const ctx = try instance_mod.resolve(c, p);
+        const url = ctx.base;
         const full_url = try std.fmt.allocPrint(c.alloc, "{s}/api/v1/principals", .{url});
         var headers: util.List(std.http.Header) = .init(c.alloc);
         defer headers.deinit();
         try headers.append(.{ .name = "accept", .value = "application/json" });
-        if (c.token_opt(p.opt("token"))) |t| {
+        if (try instance_mod.token_for(c, p, ctx)) |t| {
             try headers.append(.{ .name = "authorization", .value = try std.fmt.allocPrint(c.alloc, "Bearer {s}", .{t}) });
         }
         const resp = try httpc.request(c.alloc, c.io, .GET, full_url, null, headers.items);
@@ -62,10 +65,11 @@ pub fn run(c: *Ctx, action: []const u8, p: *args.Parsed) !u8 {
         return 0;
     }
     if (std.mem.eql(u8, action, "revoke")) {
-        const url = try p.required("url");
+        const ctx = try instance_mod.resolve(c, p);
+        const url = ctx.base;
         const principal = try p.required("principal");
         try identity.ref_segment("principal", principal);
-        const token = try bearer_required(c, p.opt("token"));
+        const token = try bearer_required(c, p, ctx);
         const full_url = try std.fmt.allocPrint(c.alloc, "{s}/api/v1/principals/{s}", .{ url, principal });
         var headers: util.List(std.http.Header) = .init(c.alloc);
         defer headers.deinit();

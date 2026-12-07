@@ -60,6 +60,31 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             &format!("{API_V1}/principals/{{principal}}"),
             axum::routing::put(host_principal_put).delete(host_principal_delete),
+        )
+        // Self-service registration control (admin-only, docs/REGISTRATION.md):
+        // the policy and every token are bucket state, so changing them takes
+        // effect at runtime without a restart or a config edit.
+        .route(
+            &format!("{API_V1}/registration"),
+            get(registration_policy_get)
+                .put(registration_policy_put)
+                .delete(registration_policy_delete),
+        )
+        .route(
+            &format!("{API_V1}/registration/tokens"),
+            get(registration_tokens),
+        )
+        .route(
+            &format!("{API_V1}/registration/tokens/{{id}}"),
+            axum::routing::delete(registration_revoke),
+        )
+        .route(
+            &format!("{API_V1}/registration/cleanup"),
+            post(registration_cleanup),
+        )
+        .route(
+            &format!("{API_V1}/registration/audit"),
+            get(registration_audit),
         );
     // Repo admin under both lanes: summary/create/delete, policy, settings.
     for base in crate::web::api::REPO_API_BASES {
@@ -100,7 +125,9 @@ fn host_principal_key(principal: &str) -> String {
 /// immediately on the writer instance and within the TTL everywhere else.
 /// Best effort: a failing store read surfaces as an internal error, never as a
 /// silent "unverified" fallback.
-pub(crate) async fn host_principals_map(st: &AppState) -> Result<HashMap<String, String>, ApiError> {
+pub(crate) async fn host_principals_map(
+    st: &AppState,
+) -> Result<HashMap<String, String>, ApiError> {
     if let Some(hit) = st.caches.host_principals.get(&()) {
         return Ok(hit);
     }
@@ -142,7 +169,10 @@ async fn host_principals(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    st.auth.require_read(&headers).await.map_err(ApiError::from)?;
+    st.auth
+        .require_read(&headers)
+        .await
+        .map_err(ApiError::from)?;
     let map = host_principals_map(&st).await?;
     Ok(json_swr(&map, None).into_response(&headers))
 }
@@ -156,7 +186,11 @@ async fn host_principal_put(
     Path(principal): Path<String>,
     Json(body): Json<HostPrincipalPut>,
 ) -> Result<Response, ApiError> {
-    let auth = st.auth.require_write(&headers).await.map_err(ApiError::from)?;
+    let auth = st
+        .auth
+        .require_write(&headers)
+        .await
+        .map_err(ApiError::from)?;
     if !auth.anonymous && auth.name != principal {
         return Err(ApiError::Forbidden);
     }
@@ -185,15 +219,21 @@ async fn host_principal_put(
     .into_response(&headers))
 }
 
-/// `DELETE /api/v1/principals/{principal}` — revoke. Self only for now; admin
-/// escalation is a policy follow-up.
+/// `DELETE /api/v1/principals/{principal}` — revoke. A principal may delete
+/// itself; an admin may delete any principal, which is the only way to free a
+/// namespace that a self-service registration pinned by registering its key
+/// (`wg auth register --repo`) after that token was revoked or expired.
 async fn host_principal_delete(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(principal): Path<String>,
 ) -> Result<Response, ApiError> {
-    let auth = st.auth.require_write(&headers).await.map_err(ApiError::from)?;
-    if !auth.anonymous && auth.name != principal {
+    let auth = st
+        .auth
+        .require_write(&headers)
+        .await
+        .map_err(ApiError::from)?;
+    if !auth.anonymous && auth.name != principal && !auth.admin {
         return Err(ApiError::Forbidden);
     }
     if !crate::web::api::ref_segment_ok(&principal) {
@@ -208,6 +248,203 @@ async fn host_principal_delete(
     // 写失效(issue #104):吊销立即生效,不等 TTL。
     st.caches.host_principals.invalidate(&());
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+// ---- self-service registration (admin-only) ----------------------------------------
+
+fn no_store_json(value: &serde_json::Value) -> Response {
+    let mut r = Json(value.clone()).into_response();
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// `GET /api/v1/registration` — the effective policy (admin).
+async fn registration_policy_get(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    st.auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
+    let (policy, source) = st
+        .registration
+        .policy_with_source()
+        .await
+        .map_err(ApiError::from)?;
+    Ok(no_store_json(&policy.public_view(source)))
+}
+
+/// `PUT /api/v1/registration` — merge an edit into the bucket policy (admin).
+async fn registration_policy_put(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(edit): Json<crate::registration::PolicyEdit>,
+) -> Result<Response, ApiError> {
+    let admin = st
+        .auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
+    // Same rule as `Config::validate`: mode `none` already hands every caller
+    // write, so registering agents there widens nothing and must stay off.
+    if edit.enabled == Some(true) && st.cfg.server.auth.mode == walgit_config::AuthMode::None {
+        return Err(ApiError::BadRequest(
+            "registration.enabled needs auth.mode = token or oidc".into(),
+        ));
+    }
+    let policy = st
+        .registration
+        .update_policy(&edit, &admin.name)
+        .await
+        .map_err(registration_error)?;
+    Ok(no_store_json(&policy.public_view("bucket")))
+}
+
+/// `DELETE /api/v1/registration` — drop the bucket policy, back to the config bootstrap (admin).
+async fn registration_policy_delete(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let admin = st
+        .auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
+    st.registration
+        .reset_policy(&admin.name)
+        .await
+        .map_err(registration_error)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// `GET /api/v1/registration/tokens` — every record (admin). Expired records are
+/// still listed until `cleanup` reclaims them, so an operator can see the tail.
+async fn registration_tokens(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    st.auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let records = st.registration.list().await.map_err(ApiError::from)?;
+    let tokens: Vec<serde_json::Value> = records
+        .into_iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id,
+                "principal": r.principal,
+                "namespace": r.namespace,
+                "created_at": r.created_at,
+                "expires_at": r.expires_at,
+                "expired": r.expires_at <= now,
+                "invite_fingerprint": r.invite_fingerprint,
+            })
+        })
+        .collect();
+    Ok(no_store_json(&serde_json::json!({ "tokens": tokens })))
+}
+
+/// `DELETE /api/v1/registration/tokens/{id}` — revoke one token (admin only;
+/// a self-service principal cannot revoke, itself included).
+async fn registration_revoke(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let admin = st
+        .auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
+    match st
+        .registration
+        .revoke(&id, &admin.name)
+        .await
+        .map_err(registration_error)?
+    {
+        Some(record) => Ok(no_store_json(&serde_json::json!({
+            "revoked": true,
+            "id": record.id,
+            "principal": record.principal,
+        }))),
+        None => Err(ApiError::NotFound(format!(
+            "no registration {id} (already revoked or expired)"
+        ))),
+    }
+}
+
+/// `POST /api/v1/registration/cleanup` — delete expired records (admin only).
+async fn registration_cleanup(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let admin = st
+        .auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
+    let removed = st
+        .registration
+        .cleanup_expired(&admin.name)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(no_store_json(&serde_json::json!({ "removed": removed })))
+}
+
+#[derive(Deserialize)]
+struct AuditQuery {
+    limit: Option<usize>,
+}
+
+/// `GET /api/v1/registration/audit?limit=N` — recent audit objects (admin).
+async fn registration_audit(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<AuditQuery>,
+) -> Result<Response, ApiError> {
+    st.auth
+        .require_admin(&headers)
+        .await
+        .map_err(ApiError::from)?;
+    let limit = query.limit.unwrap_or(100).clamp(1, 1000);
+    let mut keys: Vec<String> = Vec::new();
+    let mut stream = st.store.list_keys(crate::registration::AUDIT_PREFIX, None);
+    while let Some(item) = stream.next().await {
+        keys.push(item.map_err(ApiError::from)?);
+    }
+    // Keys sort by their `<millis>-<rand>` suffix, so newest first is a
+    // descending lexical sort.
+    keys.sort_unstable_by(|a, b| b.cmp(a));
+    let mut entries = Vec::new();
+    for key in keys.into_iter().take(limit) {
+        if let Some((_, bytes)) = st.store.get_bytes(&key).await.map_err(ApiError::from)?
+            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        {
+            entries.push(v);
+        }
+    }
+    Ok(no_store_json(&serde_json::json!({ "entries": entries })))
+}
+
+fn registration_error(e: crate::registration::RegistrationError) -> ApiError {
+    match e {
+        crate::registration::RegistrationError::Closed(_) => ApiError::Forbidden,
+        crate::registration::RegistrationError::BadRequest(msg) => ApiError::BadRequest(msg),
+        // These handlers are admin-only and never take the per-IP registration
+        // rate limit (`register` is the only caller); if one did, it is a bug,
+        // so it must not masquerade as a retryable 503.
+        crate::registration::RegistrationError::RateLimited { .. } => {
+            ApiError::Internal("registration rate limit reached on an admin route".into())
+        }
+        crate::registration::RegistrationError::Store(e) => ApiError::from(e),
+        crate::registration::RegistrationError::Internal(msg) => ApiError::Internal(msg),
+    }
 }
 
 // ---- CORS (browser lane from other origins) -----------------------------------
@@ -411,6 +648,9 @@ async fn me(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
                 "write": p.write,
                 "admin": p.admin,
                 "anonymous": p.anonymous,
+                // Present only for a self-service registered token: its write
+                // scope (the owner name it may create/push).
+                "namespace": p.namespace,
             }))
             .into_response();
             r.headers_mut()

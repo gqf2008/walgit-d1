@@ -1335,8 +1335,7 @@ impl LocalRepo {
                 .binary_search_by(|r| r.name.as_str().cmp(name))
                 .ok()
                 .and_then(|i| c.data.refs.get(i))
-                .map(|r| r.oid.clone())
-                .unwrap_or_default(),
+                .map_or_else(Default::default, |r| r.oid.clone()),
             pending_oids: c
                 .pending
                 .iter()
@@ -1536,13 +1535,14 @@ impl LocalRepo {
                     let snap = self.refs().unwrap_or_default();
                     let map: HashMap<String, Ref> =
                         snap.refs.into_iter().map(|r| (r.name.clone(), r)).collect();
-                    let actual = map.get(&name).map(|r| r.oid.clone()).unwrap_or_default();
+                    let actual = map
+                        .get(&name)
+                        .map_or_else(Default::default, |r| r.oid.clone());
                     let expected = txn
                         .updates
                         .iter()
                         .find(|u| u.name == name)
-                        .map(|u| u.old_oid.clone())
-                        .unwrap_or_default();
+                        .map_or_else(Default::default, |u| u.old_oid.clone());
                     return Err(GitError::RefConflict {
                         name: name.clone(),
                         expected,
@@ -1623,8 +1623,7 @@ impl LocalRepo {
                             && let Ok(oid) = gix_hash::ObjectId::from_hex(u.new_oid.as_bytes())
                         {
                             peeled = peel_tag(r, oid)
-                                .map(|p| p.to_hex().to_string())
-                                .unwrap_or_default();
+                                .map_or_else(Default::default, |p| p.to_hex().to_string());
                         }
                     }
                     let entry = Ref {
@@ -1732,8 +1731,7 @@ impl LocalRepo {
                     gix_hash::ObjectId::from_hex(u.new_oid.as_bytes())
                         .ok()
                         .and_then(|oid| peel_tag(&repo, oid))
-                        .map(|p| p.to_hex().to_string())
-                        .unwrap_or_default()
+                        .map_or_else(Default::default, |p| p.to_hex().to_string())
                 } else {
                     String::new()
                 };

@@ -714,7 +714,7 @@ async fn overview(
 ) -> Result<Response, ApiError> {
     state
         .auth
-        .require_read(&headers)
+        .require_read_repo(&headers, &owner)
         .await
         .map_err(ApiError::from)?;
     let id =
@@ -1187,7 +1187,7 @@ async fn ops_list(
 ) -> Result<Response, ApiError> {
     state
         .auth
-        .require_read(&headers)
+        .require_read_repo(&headers, &owner)
         .await
         .map_err(ApiError::from)?;
     let id =
@@ -1224,9 +1224,12 @@ async fn ops_start(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    // Registered tokens are confined to their namespace here too: the op
+    // mutates this repo's bucket data (gc/compact/repair/follow), so it must
+    // obey the same owner check as push/create/LFS.
     let principal = state
         .auth
-        .require_write(&headers)
+        .require_write_repo(&headers, &owner)
         .await
         .map_err(ApiError::from)?;
     let id =
@@ -1254,7 +1257,7 @@ async fn tasks_list(
 ) -> Result<Response, ApiError> {
     state
         .auth
-        .require_read(&headers)
+        .require_read_repo(&headers, &owner)
         .await
         .map_err(ApiError::from)?;
     let id =
@@ -1285,7 +1288,7 @@ async fn task_stream(
 ) -> Result<Response, ApiError> {
     state
         .auth
-        .require_read(&headers)
+        .require_read_repo(&headers, &owner)
         .await
         .map_err(ApiError::from)?;
     let id =

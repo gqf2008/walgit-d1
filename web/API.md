@@ -317,13 +317,37 @@ Sorted, `[]` for an unknown/empty owner (200, not 404). Cache: SWR.
 ### `GET /api/v1/me`
 
 ```json
-{ "principal": "jane@example.com", "write": true, "admin": true, "anonymous": false }
+{ "principal": "jane@example.com", "write": true, "admin": true, "anonymous": false, "namespace": null }
 ```
 
 `401` without credentials. `Cache-Control: no-store`. `admin` (§1.3/D24's
 judgement) gates the admin surfaces — `PUT/DELETE` of settings and
 `policy.json`, and the storage editor below; `mode = none` on loopback is
-admin for everyone.
+admin for everyone. `namespace` is non-null only for a self-service `wgr_`
+token: it is the one repo owner that token may read and write (all other
+owners answer `403`), and it is never an admin principal.
+
+### Self-service registration (`/_auth/register`, `/api/v1/registration*`)
+
+The full protocol, abuse gates and cache windows are in
+[`docs/REGISTRATION.md`](../docs/REGISTRATION.md). The HTTP surface:
+
+| method | path | who | answer |
+| --- | --- | --- | --- |
+| GET | `/_auth/register` | open | live policy view (no secrets) |
+| POST | `/_auth/register` | open | `201 {token:"wgr_…",principal,namespace,expires_at}`; `403` closed/invite, `400` invalid/reserved/claimed namespace, `429` rate limit, `503` bucket |
+| GET | `/api/v1/registration` | admin | effective policy + `source` |
+| PUT | `/api/v1/registration` | admin | merge an edit into the bucket policy (runtime; no restart) |
+| DELETE | `/api/v1/registration` | admin | drop the bucket override |
+| GET | `/api/v1/registration/tokens` | admin | issued records (expired included until cleanup) |
+| DELETE | `/api/v1/registration/tokens/{id}` | admin | revoke one token (immediate on this instance; other instances within `cache_ttl`) |
+| POST | `/api/v1/registration/cleanup` | admin | reclaim expired records, their namespace claims, orphaned claims + audit objects past retention |
+| GET | `/api/v1/registration/audit?limit=N` | admin | recent audit objects |
+| GET | `/metrics` | admin | Prometheus exposition (its labels name repositories, so a registered or anonymous caller is refused) |
+
+A `wgr_` token is a `write` principal with `admin = false`: it can push,
+create and read within its namespace and cannot call any admin surface
+(re-issue, revoke, cleanup, policy edits, repo deletion).
 
 ### `GET|PUT /api/v1/store` · `POST /api/v1/store/test` — storage editor (#127, admin)
 
@@ -397,7 +421,9 @@ registration verifies in every repository of this host; repo-local
 - `PUT /api/v1/principals/{principal}` with `{ "public_key": … }` —
   register/rotate this principal's key; **the authenticated principal must
   match the path** (self-registration), else `403`.
-- `DELETE /api/v1/principals/{principal}` — revoke; self only for now.
+- `DELETE /api/v1/principals/{principal}` — revoke; a principal may delete
+  itself, an **admin** may delete any principal (the only way to free a
+  namespace a revoked key-bound registration still pins).
 
 Writes invalidate the cache immediately on this instance (a revoke is
 effective within the TTL — 60 s — on every other instance). `GET

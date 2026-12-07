@@ -4,7 +4,8 @@
 use std::sync::{Arc, OnceLock};
 
 use axum::extract::State;
-use axum::response::IntoResponse;
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 
 use crate::AppState;
@@ -28,14 +29,28 @@ pub fn install() -> anyhow::Result<Arc<PrometheusHandle>> {
     Ok(HANDLE.get().unwrap_or(&handle).clone())
 }
 
-/// `GET /metrics`
-pub async fn metrics_route(State(st): State<Arc<AppState>>) -> impl IntoResponse {
+/// `GET /metrics` — admin only.
+///
+/// Scratch payloads carry no data, but the rendered exposition does: metric
+/// labels name repositories (`repo="owner/name"` on maintain/smart/follow/ops
+/// counters), so any caller who can scrape learns which repositories exist and
+/// what is happening to them. A registered `wgr_` principal, or an anonymous
+/// caller on a host with `anonymous_read = true`, must not get that.
+pub async fn metrics_route(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, crate::error::ApiError> {
+    st.auth
+        .require_admin(&headers)
+        .await
+        .map_err(crate::error::ApiError::from)?;
     let body = st.metrics_handle.render();
-    (
+    Ok((
         [(
             axum::http::header::CONTENT_TYPE,
             "text/plain; version=0.0.4",
         )],
         body,
     )
+        .into_response())
 }

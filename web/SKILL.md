@@ -311,6 +311,20 @@ go through the release pipeline (a pushed `v*` tag fires release.yml); the
 tray detects and installs them. Details: the ops skill (§ Install above) and
 `deploy/tray/README.md`.
 
+**Several hosts on one machine.** `walgit instance add|list|show|remove|reset` keeps
+`~/.walgit/instances.toml` (name, `walgit.toml` path, state dir, declared port,
+bucket label); `walgit instance add <name> --config-file <path>` (the flag is
+distinct from the global `--config`), and the registry rejects escaping names,
+shared listen addresses or shared cache directories. `walgit service --instance
+<name> start|stop|status|restart`
+controls exactly that instance, with its own pidfile and `server.log` under the
+instance's state dir. A registry entry only points at a config — it never holds
+or rewrites its content. Without an entry the single `--config` shape above is
+unchanged. `walgit instance list --format json` is the tray's input (the CLI is
+the registry's only parser). Per-instance service control is macOS/Linux only:
+on Windows the Task Scheduler carries one `walgit` task (D48), so
+`--instance` is refused there rather than controlling the same task twice.
+
 **One `walgit` on `PATH`, and it is a symlink.** The installed program is owned
 by the app bundle (macOS), `/usr/bin` (the `.deb`) or `%USERPROFILE%\walgit`
 (Windows), and every tray start makes sure a new shell resolves `walgit`: on Unix
@@ -355,6 +369,19 @@ the control plane — `ci_status`, and `ci_claim`/`ci_result` entries through
 `collab_publish` — is `wg mcp`). None of them adds a way to talk to this host; they
 save flags for a script or a CI job, and each one either signs or pushes, i.e.
 acts over git, not over a private API.
+
+**Self-service registration.** A caller with no credential can obtain a
+short-lived `wgr_` token at `POST /_auth/register`, confined to one owner
+namespace (invite code / window / per-IP limit / TTL; the policy is bucket state
+and an admin can change it at runtime). `wg auth register --url <host>` does the
+whole flow in one command and stores the token where git and `wg` read it.
+The admin-only maintenance surface is
+`walgit registration list|revoke|cleanup --url <host>` (with `WALGIT_TOKEN` in the environment)
+and `wg auth list|revoke|cleanup --url <host> --token …`; those tokens cannot
+perform those commands themselves (server-enforced 403). Repository deletion is
+`walgit repo delete <owner/name> --yes` (admin, irreversible; no `--yes` refuses
+before sending). Full protocol, limits, cache windows and audit location:
+`docs/REGISTRATION.md`.
 
 **D69 superseded D68's deprecation stage**: the `collab` / `ci` / `principal`
 command families are gone from the `walgit` binary entirely — they live in the

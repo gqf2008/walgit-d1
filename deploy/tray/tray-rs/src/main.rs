@@ -25,6 +25,8 @@
 
 mod bootstrap;
 mod cli_entry;
+use walgit_tray::instances;
+use walgit_tray::skill;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -32,7 +34,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 use walgit_tray::release::{
     self, upgrade_line, ReleaseInfo, ReleaseTarget, ST_AVAILABLE, ST_CHECKING, ST_CHECK_FAILED,
@@ -43,6 +45,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:8081";
 const DEFAULT_RELEASE_API: &str = "https://api.github.com/repos/gqf2008/walgit-d1/releases/latest";
+const RELEASE_PAGE_URL: &str = "https://github.com/gqf2008/walgit-d1/releases/latest";
 #[cfg(target_os = "windows")]
 const WINDOWS_HELPER_EXE: &str = "walgit-upgrade-helper.exe";
 #[cfg(target_os = "windows")]
@@ -890,7 +893,12 @@ fn deploy_config() -> (String, String, bool) {
 /// 返回 healthz 响应体(含 version 字段);服务不在时 None。
 fn healthz() -> Option<String> {
     let (host, _, _) = deploy_config();
-    let mut stream = TcpStream::connect(&host).ok()?;
+    healthz_at(&host)
+}
+
+/// One `/healthz` probe of a concrete `host:port` (an instance's address).
+fn healthz_at(host: &str) -> Option<String> {
+    let mut stream = TcpStream::connect(host).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     // [::1]:8081 的 IPv6 括号形式:取 ] 前的部分当 Host。
     let hostname = host
@@ -921,17 +929,6 @@ fn port_open() -> bool {
         None => host,
     };
     TcpStream::connect(&target).is_ok()
-}
-
-/// One probe of both facts — the poller and every service action use this, so the
-/// two are always read together and never inferred from each other.
-fn status_probe() -> Msg {
-    let body = healthz();
-    Msg::Status {
-        running: port_open(),
-        healthy: body.is_some(),
-        version: body.as_deref().map(version_of).unwrap_or_default(),
-    }
 }
 
 /// 从 healthz 响应体提取 `version` 字段(与 release-install.sh 的
@@ -1002,6 +999,299 @@ fn run(
     }
 }
 
+/// Like [`run`], but returns **stdout only**. Machine-parsed output (the
+/// instance registry JSON) must not be corrupted by a warning the CLI printed
+/// on stderr — a single `[mcp]` deprecation line used to make the tray show
+/// zero instances (I9).
+fn run_stdout(program: &str, args: &[&str]) -> (i32, String) {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match cmd.output() {
+        Ok(o) => (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).to_string(),
+        ),
+        Err(e) => (-1, format!("{e}")),
+    }
+}
+
+/// Per-instance menu rows kept for live refresh (I4/I5): status text, and the
+/// start/stop rows that must be disabled while another action is in flight.
+struct InstanceHandle {
+    row: instances::Row,
+    status: MenuItem,
+    /// One verb row, labelled with the action a click will take (启动/停止),
+    /// decided from a live probe on every rebuild.
+    toggle: MenuItem,
+    web: MenuItem,
+    log: MenuItem,
+}
+
+/// What `apply_note` must do given the current row state. Pure, so the
+/// pending→failure transition that regressed is pinned by a test (F-A).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NoteAction {
+    /// The row does not exist and none is wanted.
+    Keep,
+    /// Create the row (the menu layout changes).
+    Show(String),
+    /// The row exists; replace its text.
+    Update(String),
+    /// Remove the row (the menu layout changes).
+    Hide,
+}
+
+fn note_action(
+    shown: bool,
+    current: &str,
+    pending: &str,
+    service_note: &str,
+) -> NoteAction {
+    match (shown, tray_note(pending, service_note)) {
+        (false, None) => NoteAction::Keep,
+        (false, Some(t)) => NoteAction::Show(t),
+        (true, None) => NoteAction::Hide,
+        (true, Some(t)) if t != current => NoteAction::Update(t),
+        (true, Some(_)) => NoteAction::Keep,
+    }
+}
+
+/// One short state for the whole pack, for the install row.
+fn skill_state_of(results: &[skill::SkillResult]) -> String {
+    use skill::Outcome;
+    if results.is_empty() {
+        return "未检查".to_string();
+    }
+    let mut installed = false;
+    let mut updated = false;
+    let mut conflict = false;
+    let mut copied = false;
+    let mut error = false;
+    let mut current = 0usize;
+    for r in results {
+        if r.file.is_err() || r.link.is_err() {
+            error = true;
+            continue;
+        }
+        if r.is_conflict() {
+            conflict = true;
+        }
+        if matches!(&r.link, Ok(skill::LinkOutcome::Copied)) {
+            copied = true;
+        }
+        match &r.file {
+            Ok(Outcome::Installed) => installed = true,
+            Ok(Outcome::Updated | Outcome::Migrated) => updated = true,
+            Ok(Outcome::UpToDate) => current += 1,
+            _ => {}
+        }
+    }
+    if error {
+        "安装失败"
+    } else if conflict {
+        "有用户修改"
+    } else if copied {
+        if installed {
+            "已安装(副本)"
+        } else if updated {
+            "已更新(副本)"
+        } else {
+            "副本同步"
+        }
+    } else if installed {
+        "已安装"
+    } else if updated {
+        "已更新"
+    } else if current == results.len() {
+        "已是最新"
+    } else {
+        "未检查"
+    }
+    .to_string()
+}
+
+/// The tray-level note row: what is happening / what failed, in one line.
+/// Empty when idle (no row at all — the menu is unchanged).
+fn tray_note(pending: &str, service_note: &str) -> Option<String> {
+    if !pending.is_empty() {
+        return Some(sanitize_note(&format!("{pending}…")));
+    }
+    if !service_note.is_empty() {
+        return Some(sanitize_note(service_note));
+    }
+    None
+}
+
+/// Notes can carry CLI output: strip control characters, collapse whitespace
+/// and cap the length so one failure cannot swallow the menu (F9).
+fn sanitize_note(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_space = false;
+    for ch in raw.chars() {
+        let ch = if ch.is_control() { ' ' } else { ch };
+        if ch == ' ' {
+            if last_space {
+                continue;
+            }
+            last_space = true;
+        } else {
+            last_space = false;
+        }
+        out.push(ch);
+        if out.chars().count() >= 200 {
+            out.push('…');
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Windows menus treat `&` as a mnemonic; dynamic text must escape it.
+fn menu_text(s: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        s.replace('&', "&&")
+    }
+    #[cfg(not(target_os = "windows"))]
+    s.to_string()
+}
+
+/// The migration is only safe when the legacy server is really gone before the
+/// instance claims the port; otherwise the instance would "start" on top of a
+/// process it cannot stop.
+#[cfg(not(target_os = "windows"))]
+fn import_gate(stop: Result<(), String>, port_still_open: bool) -> Result<(), String> {
+    if let Err(e) = stop {
+        return Err(format!("停止旧服务失败: {e}"));
+    }
+    if port_still_open {
+        return Err("旧服务仍在监听；先手动停止它再导入".to_string());
+    }
+    Ok(())
+}
+
+/// Build the whole menu from the registry. Every instance is a submenu with
+/// the same four rows; no instance is privileged. An empty registry offers to
+/// import the legacy single-instance config (`<state dir>/walgit.toml`) once,
+/// or says how to register one.
+fn build_menu(
+    note: Option<&str>,
+    skill_state: &str,
+    skill_auto: bool,
+) -> MenuBundle {
+    let menu = Menu::new();
+    let mut handles = Vec::new();
+    let mut note_item = None;
+    if let Some(note) = note {
+        let item = MenuItem::with_id("tray-note", menu_text(note), false, None);
+        let _ = menu.append_items(&[&item, &PredefinedMenuItem::separator()]);
+        note_item = Some(item);
+    }
+    let rows = instance_rows();
+    match rows {
+        Err(e) => {
+            let item =
+                MenuItem::with_id("registry-broken", menu_text(&e.menu_text()), false, None);
+            let _ = menu.append(&item);
+        }
+        Ok(rows) if rows.is_empty() => {
+            #[cfg(target_os = "windows")]
+            let hint = "未登记实例 — Windows 暂不支持按实例启停";
+            #[cfg(not(target_os = "windows"))]
+            let hint = "未登记实例 — walgit instance add <name> --config-file <toml>";
+            let item = MenuItem::with_id("no-instances", hint, false, None);
+            let _ = menu.append(&item);
+        }
+        Ok(rows) => {
+        for row in rows {
+            let title = match row
+                .listen
+                .as_deref()
+                .and_then(instances::probe_target)
+            {
+                Some(a) => format!("{} — {}", row.name, a),
+                None => format!("{} — 配置不可用", row.name),
+            };
+            let sub = Submenu::new(menu_text(&title), true);
+            let status = MenuItem::with_id(
+                format!("inst-status:{}", row.name),
+                menu_text(&row.status_text(false, false)),
+                false,
+                None,
+            );
+            let toggle = MenuItem::with_id(
+                instances::item_id("toggle", &row.name),
+                "启动",
+                true,
+                None,
+            );
+            let web = MenuItem::with_id(
+                instances::item_id("web", &row.name),
+                "打开 Web UI",
+                row.listen.is_some(),
+                None,
+            );
+            let log = MenuItem::with_id(
+                instances::item_id("log", &row.name),
+                "打开日志",
+                !row.log.is_empty(),
+                None,
+            );
+            let _ = sub.append_items(&[&status, &toggle, &web, &log]);
+            let _ = menu.append(&sub);
+            handles.push(InstanceHandle {
+                row,
+                status,
+                toggle,
+                web,
+                log,
+            });
+        }
+        }
+    }
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let install_skill = MenuItem::with_id(
+        "install-skill",
+        menu_text(&format!("安装/更新技能包 · {skill_state}")),
+        true,
+        None,
+    );
+    let toggle_skill = MenuItem::with_id(
+        "toggle-skill-auto",
+        if skill_auto {
+            "停止自动安装技能包"
+        } else {
+            "恢复自动安装技能包"
+        },
+        true,
+        None,
+    );
+    let _ = menu.append_items(&[&install_skill, &toggle_skill]);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let upgrade = MenuItem::with_id("upgrade", "版本 … · 检查更新…", true, None);
+    let release_page =
+        MenuItem::with_id("open-release-page", "打开下载页面（Release）", true, None);
+    let _ = menu.append_items(&[&upgrade, &release_page]);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let quit = MenuItem::with_id("quit", "退出托盘(服务保持运行)", true, None);
+    let _ = menu.append(&quit);
+    MenuBundle {
+        menu,
+        instances: handles,
+        note: note_item,
+        install_skill,
+        toggle_skill,
+        upgrade,
+        quit,
+    }
+}
+
 // ---------- macOS reopen 钩子(#200, D63) ----------
 
 /// `open -a walgit-tray`（Dock 图标已按 D63 移除）→ 打开 Web UI。
@@ -1035,7 +1325,7 @@ fn install_dock_reopen_hook() {
         _has_visible_windows: Bool,
     ) -> Bool {
         log_line("reopen: opening the Web UI");
-        open_web();
+        open_preferred_web();
         Bool::NO
     }
 
@@ -1109,6 +1399,354 @@ fn install_dock_reopen_hook() {
     };
     println!("reopen-selftest handled={}", handled.as_bool());
     std::process::exit(0);
+}
+
+// ---------- 实例(多实例托盘) ----------
+
+/// The registered instances, read through the CLI (the registry's one parser).
+/// A failure is logged and yields no rows: a broken registry must not keep the
+/// tray from starting.
+/// Why the registry could not be read (typed, so the menu does not have to
+/// string-match the cause — F-D).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RegistryError {
+    MissingBinary(String),
+    Command(String),
+    Parse(String),
+}
+
+impl RegistryError {
+    fn menu_text(&self) -> String {
+        match self {
+            RegistryError::MissingBinary(p) => format!("找不到 walgit 二进制 — {p}"),
+            RegistryError::Command(e) | RegistryError::Parse(e) => {
+                format!("注册表读取失败 — {e}（修复：walgit instance reset）")
+            }
+        }
+    }
+}
+
+/// The legacy single-instance config. Until the tray has migrated it, it is
+/// just another walgit server on this machine; the menu must show it like any
+/// other instance, so startup converts it instead of offering a special row.
+fn legacy_config() -> std::path::PathBuf {
+    state_dir().join("walgit.toml")
+}
+
+#[cfg(not(target_os = "windows"))]
+fn same_path(a: &str, b: &std::path::Path) -> bool {
+    let a = std::path::Path::new(a);
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// Is the legacy config already a registered instance?
+#[cfg(not(target_os = "windows"))]
+fn legacy_is_registered(rows: &[instances::Row], legacy: &std::path::Path) -> bool {
+    rows.iter().any(|r| same_path(&r.config, legacy))
+}
+
+/// A free instance name for the legacy config (`default`, else `default-2`…).
+#[cfg(not(target_os = "windows"))]
+fn legacy_instance_name(rows: &[instances::Row]) -> String {
+    let mut candidate = "default".to_string();
+    let mut n = 1;
+    while rows.iter().any(|r| r.name == candidate) {
+        n += 1;
+        candidate = format!("default-{n}");
+    }
+    candidate
+}
+
+/// The launchd job that owns the listener on `listen`, if any (macOS). A
+/// supervised server cannot be migrated by `walgit service stop`: the
+/// supervisor would simply restart it onto the port we are about to give the
+/// instance. The tray does not disable jobs it did not create — it names the
+/// job so the user can retire it deliberately.
+#[cfg(target_os = "macos")]
+fn launchd_job_of_listener(listen: &str) -> Option<String> {
+    let port = listen.rsplit(':').next()?;
+    let lsof = std::process::Command::new("lsof")
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"])
+        .output()
+        .ok()?;
+    let pid: u32 = String::from_utf8_lossy(&lsof.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()?;
+    let list = std::process::Command::new("launchctl")
+        .arg("list")
+        .output()
+        .ok()?;
+    launchd_label_of(pid, &String::from_utf8_lossy(&list.stdout))
+}
+
+/// Match a listener pid against `launchctl list` (`PID<TAB>Status<TAB>Label`).
+#[cfg(any(target_os = "macos", test))]
+fn launchd_label_of(pid: u32, table: &str) -> Option<String> {
+    table.lines().find_map(|line| {
+        let mut cols = line.split_whitespace();
+        let p: u32 = cols.next()?.parse().ok()?;
+        let _status = cols.next()?;
+        let label = cols.next()?;
+        (p == pid).then(|| label.to_string())
+    })
+}
+
+/// The effects of one migration, split from its ordering so the back-out
+/// paths are testable without a registry, services or a real server.
+#[cfg(not(target_os = "windows"))]
+trait MigrationIo {
+    fn rows(&self) -> Result<Vec<instances::Row>, String>;
+    fn register(&self, name: &str) -> Result<(), String>;
+    fn unregister(&self, name: &str) -> Result<(), String>;
+    fn stop_legacy(&self) -> Result<(), String>;
+    fn start_legacy(&self) -> Result<(), String>;
+    fn start_instance(&self, name: &str) -> Result<(), String>;
+    fn port_open(&self) -> bool;
+    fn launchd_label(&self) -> Option<String>;
+}
+
+/// One automatic migration, ordered so no failure can leave the machine with
+/// neither the old service nor a registered instance:
+///
+/// 1. `instance add` first — it validates the config and writes the registry
+///    without touching the running server, so a config the new binary rejects
+///    never costs the user their service.
+/// 2. Only then stop the legacy server and prove the port is free.
+/// 3. Start the instance. Any failure after step 1 unregisters the instance
+///    and restarts the old service if it was running before.
+#[cfg(not(target_os = "windows"))]
+fn migrate_legacy<F: MigrationIo>(face: &F) -> Result<Option<String>, String> {
+    let rows = face.rows()?;
+    let cfg = legacy_config();
+    if legacy_is_registered(&rows, &cfg) {
+        return Ok(None);
+    }
+    if let Some(label) = face.launchd_label() {
+        return Err(format!(
+            "默认服务由 launchd 管理（{label}）；先停用该 LaunchAgent 再启动托盘"
+        ));
+    }
+    let name = legacy_instance_name(&rows);
+    face.register(&name)?;
+    let was_open = face.port_open();
+    let outcome = (|| {
+        import_gate(face.stop_legacy(), face.port_open())?;
+        face.start_instance(&name)
+    })();
+    if let Err(e) = outcome {
+        let removed = face.unregister(&name);
+        let restored = if was_open { face.start_legacy() } else { Ok(()) };
+        log_line(&format!(
+            "legacy migration: rollback remove={removed:?} start={restored:?}"
+        ));
+        return Err(match (removed, restored) {
+            (Ok(()), Ok(())) => format!("{e}（已回滚，旧服务保持运行）"),
+            (r, s) => format!("{e}（回滚未完全成功：撤销登记={r:?}，重启旧服务={s:?}）"),
+        });
+    }
+    log_line(&format!("legacy config migrated to instance {name}"));
+    Ok(Some(name))
+}
+
+/// The real effects: the CLI, the service controller and the port.
+#[cfg(not(target_os = "windows"))]
+struct RealMigration;
+
+#[cfg(not(target_os = "windows"))]
+impl MigrationIo for RealMigration {
+    fn rows(&self) -> Result<Vec<instances::Row>, String> {
+        instance_rows().map_err(|e| e.menu_text())
+    }
+
+    fn register(&self, name: &str) -> Result<(), String> {
+        let bin = walgit_binary();
+        let bin_s = bin.display().to_string();
+        let cfg_s = legacy_config().display().to_string();
+        let (code, out) = run(
+            None,
+            &bin_s,
+            &["instance", "add", name, "--config-file", &cfg_s],
+            &[],
+        );
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(format!("登记失败: {}", out.trim()))
+        }
+    }
+
+    fn unregister(&self, name: &str) -> Result<(), String> {
+        let bin = walgit_binary();
+        let bin_s = bin.display().to_string();
+        // --force: the rollback must be able to take back the entry it just
+        // wrote even if the port probe is still answering.
+        let (code, out) = run(None, &bin_s, &["instance", "remove", name, "--force"], &[]);
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(format!("撤销登记失败: {}", out.trim()))
+        }
+    }
+
+    fn stop_legacy(&self) -> Result<(), String> {
+        service_cmd_legacy("stop")
+    }
+
+    fn start_legacy(&self) -> Result<(), String> {
+        service_cmd_legacy("start")
+    }
+
+    fn start_instance(&self, name: &str) -> Result<(), String> {
+        service_cmd_instance("start", name)
+    }
+
+    fn port_open(&self) -> bool {
+        port_open()
+    }
+
+    fn launchd_label(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            launchd_job_of_listener(&deploy_config().0)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+}
+
+/// Register the legacy config as an ordinary instance (one-time, automatic).
+fn ensure_legacy_instance() -> Result<Option<String>, String> {
+    if !legacy_config().is_file() {
+        return Ok(None);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // No per-instance service control on Windows (D48), and the installer
+        // always writes the legacy config: that is the normal state there,
+        // not a failure worth reporting on every launch.
+        Ok(None)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        migrate_legacy(&RealMigration)
+    }
+}
+
+/// The registry, through the CLI. `Err` is a *broken* registry (not an empty
+/// one): the menu says so and points at `walgit instance reset`, instead of
+/// pretending nothing is registered (F6).
+fn instance_rows() -> Result<Vec<instances::Row>, RegistryError> {
+    let bin = walgit_binary();
+    if !bin.is_file() {
+        return Err(RegistryError::MissingBinary(bin.display().to_string()));
+    }
+    let bin_s = bin.display().to_string();
+    let (code, out) = run_stdout(&bin_s, &["instance", "list", "--format", "json"]);
+    if code != 0 {
+        let msg = out.trim().to_string();
+        log_line(&format!("instances: `walgit instance list` failed: {msg}"));
+        return Err(RegistryError::Command(msg));
+    }
+    match instances::parse_rows(&out) {
+        Ok(rows) => {
+            if !rows.is_empty() {
+                log_line(&format!("instances: {} registered", rows.len()));
+            }
+            Ok(rows)
+        }
+        Err(e) => {
+            log_line(&format!("instances: {e}"));
+            Err(RegistryError::Parse(e))
+        }
+    }
+}
+
+/// One round of probes for every registered instance — run on the poll and
+/// action threads, never on the UI thread (F10).
+fn probe_rows() -> Vec<instances::Probe> {
+    match instance_rows() {
+        Ok(rows) => probe_rows_of(&rows),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Probes for rows already read (one CLI call per round, not two).
+fn probe_rows_of(rows: &[instances::Row]) -> Vec<instances::Probe> {
+    rows.iter()
+        .map(|row| {
+            let target = row.listen.as_deref().and_then(instances::probe_target);
+            let open = target.as_deref().is_some_and(addr_open);
+            let body = target.as_deref().and_then(healthz_at);
+            instances::Probe {
+                name: row.name.clone(),
+                open,
+                healthy: body.is_some(),
+                version: body.as_deref().map(version_of).unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// Is something listening at `addr`? One instance being down (or unparsable)
+/// is a property of that row, never of the tray.
+fn addr_open(addr: &str) -> bool {
+    addr.parse::<std::net::SocketAddr>()
+        .ok()
+        .and_then(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_millis(300)).ok())
+        .is_some()
+}
+
+/// One instance's service action, through the binary that owns the pidfile
+/// (`walgit service <verb> --instance <name>`).
+fn service_cmd_instance(verb: &str, name: &str) -> Result<(), String> {
+    let bin = walgit_binary();
+    if !bin.is_file() {
+        return Err(format!("missing walgit binary: {}", bin.display()));
+    }
+    let bin_s = bin.display().to_string();
+    let (code, out) = run(None, &bin_s, &["service", verb, "--instance", name], &[]);
+    if code == 0 { Ok(()) } else { Err(out) }
+}
+
+/// The legacy single-instance action, used only by the one-time migration
+/// (stop the old server before its config becomes an instance).
+#[cfg(not(target_os = "windows"))]
+fn service_cmd_legacy(verb: &str) -> Result<(), String> {
+    let bin = walgit_binary();
+    if !bin.is_file() {
+        return Err(format!("missing walgit binary: {}", bin.display()));
+    }
+    let cfg = state_dir().join("walgit.toml");
+    let bin_s = bin.display().to_string();
+    let cfg_s = cfg.display().to_string();
+    let (code, out) = run(None, &bin_s, &["service", verb, "--config", &cfg_s], &[]);
+    if code == 0 { Ok(()) } else { Err(out) }
+}
+
+/// Open one instance's server log in the platform's default viewer.
+fn open_log(path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("this instance has no log path".to_string());
+    }
+    if !std::path::Path::new(path).is_file() {
+        return Err(format!("日志尚不存在: {path}"));
+    }
+    #[cfg(target_os = "macos")]
+    let (program, args): (&str, &[&str]) = ("open", &["--", path]);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let (program, args): (&str, &[&str]) = ("xdg-open", &[path]);
+    #[cfg(target_os = "windows")]
+    let (program, args): (&str, &[&str]) = ("notepad", &[path]);
+    let (code, out) = run(None, program, args, &[]);
+    if code == 0 { Ok(()) } else { Err(out) }
 }
 
 // ---------- 服务控制 ----------
@@ -1367,10 +2005,12 @@ fn upgrade_pipeline(report: &dyn Fn(String)) -> Result<String, String> {
 /// 打开 Web UI:直接开新页面(三平台一致)。Windows 用 explorer(GUI 进程,
 /// spawn 立即返回、无控制台、不经 shell——cmd 的 start 经 Rust 参数转义后
 /// 引号全灭,实测会挂起事件循环线程 2 分钟以上)。
+/// Only the macOS reopen hook reaches it; elsewhere it would be dead code.
+#[cfg(target_os = "macos")]
 fn open_web() {
-    log_line("web: opening page");
-    // 与探活同源的地址(#73):用户改 walgit.toml 的 listen 后,打开的页面
-    // 仍是同一个服务。
+    // Legacy single-instance URL (the default config), for the case where no
+    // instance is registered.
+    log_line("web: opening the default instance's page");
     let (host, _, _) = deploy_config();
     // 通配监听(0.0.0.0/::)浏览器开不出地址——回环替换,只取端口(#115 审查)。
     let (hostname, port) = host
@@ -1385,24 +2025,81 @@ fn open_web() {
     } else {
         format!("http://{hostname}:{port}/")
     };
+    if let Err(e) = open_url(&url) {
+        log_line(&format!("web: open failed: {e}"));
+    }
+}
+
+/// One instance's page: its own listen address, wildcard mapped to loopback.
+fn open_instance_web(row: &instances::Row) -> Result<(), String> {
+    let target = row
+        .listen
+        .as_deref()
+        .and_then(instances::probe_target)
+        .ok_or_else(|| "this instance has no usable address".to_string())?;
+    let url = format!("http://{target}/");
+    log_line(&format!("web: opening instance {} at {url}", row.name));
+    open_url(&url)
+}
+
+/// The macOS reopen hook (`open -a walgit-tray`) and nothing else: prefer the
+/// first registered instance with an address, fall back to the legacy config.
+#[cfg(target_os = "macos")]
+fn open_preferred_web() {
+    // The reopen callback runs on the main thread; the shell/browser launch
+    // must not block it. The CI selftest (`WALGIT_OPEN_URL_FILE`) needs the
+    // write to happen before it exits, so that seam runs inline.
+    let seam = std::env::var("WALGIT_OPEN_URL_FILE").is_ok_and(|p| !p.is_empty());
+    if seam {
+        open_preferred_web_now();
+    } else {
+        std::thread::spawn(open_preferred_web_now);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open_preferred_web_now() {
+    // One listing for both the rows and their probes.
+    let rows = instance_rows().unwrap_or_default();
+    let probes = probe_rows_of(&rows);
+    let pick = rows
+        .iter()
+        .find(|r| probes.iter().any(|p| p.name == r.name && p.healthy))
+        .or_else(|| rows.iter().find(|r| r.listen.is_some()));
+    match pick {
+        Some(row) => {
+            let _ = open_instance_web(row);
+        }
+        None => open_web(),
+    }
+}
+
+/// Open a URL (three platforms), with the CI seam that records it instead of
+/// launching a browser (`WALGIT_OPEN_URL_FILE`).
+fn open_url(url: &str) -> Result<(), String> {
     // Test seam (#200): with `WALGIT_OPEN_URL_FILE` set, record the URL instead
     // of launching a browser. The reopen regression asserts *this* — a log line
     // alone would stay green if the action were dropped — and CI never pops a
     // browser window.
     if let Ok(path) = std::env::var("WALGIT_OPEN_URL_FILE") {
         if !path.is_empty() {
-            let _ = std::fs::write(path, format!("{url}\n"));
-            return;
+            return std::fs::write(path, format!("{url}\n")).map_err(|e| e.to_string());
         }
     }
     #[cfg(target_os = "macos")]
-    sh(&format!("open '{url}'"));
+    let (code, out) = sh(&format!("open '{url}'"));
     #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer").arg(url).spawn();
-    }
+    let (code, out) = match std::process::Command::new("explorer").arg(url).spawn() {
+        Ok(_) => (0, String::new()),
+        Err(e) => (-1, e.to_string()),
+    };
     #[cfg(all(unix, not(target_os = "macos")))]
-    sh(&format!("xdg-open '{url}'"));
+    let (code, out) = sh(&format!("xdg-open '{url}'"));
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(out)
+    }
 }
 
 // ---------- 图标:分支汇入桶(手工光栅化,分状态着色) ----------
@@ -1495,15 +2192,9 @@ fn icon_rgba(size: usize, color: [u8; 3]) -> Vec<u8> {
 
 #[derive(Debug, Clone)]
 enum Msg {
-    /// **Two independent facts**: is the service started (`running`), and does it
-    /// answer `/healthz` (`healthy`). The menu's verbs follow `running`; `healthy`
-    /// is a diagnostic. Treating one as the other is what made a healthy-looking
-    /// tray show the wrong verb.
-    Status {
-        running: bool,
-        healthy: bool,
-        version: String,
-    },
+    /// Periodic refresh: every menu rebuild re-probes each instance, so this
+    /// only has to wake the event loop.
+    Tick,
     Note(String),
     /// Last service-action failure (empty clears it). A failed 启动 must not look
     /// like a no-op, which is exactly what "exit 0, nothing happens" looked like.
@@ -1511,24 +2202,94 @@ enum Msg {
     Busy(u8),
     UpgradeFinished { ok: bool },
     Detected { generation: u64, detected: Detected },
+    /// Probe results from the poll/action thread; the UI thread never blocks on
+    /// sockets of its own (F10).
+    Probes(Vec<instances::Probe>),
+    /// One skill install pass finished.
+    Skills(Vec<skill::SkillResult>),
 }
 
-struct MenuHandles {
-    status: MenuItem,
-    toggle: MenuItem,
+/// Everything the tray builds from the registry at one moment. Rebuilt from
+/// scratch when the registry changes, so the menu never shows a row for an
+/// instance that no longer exists.
+struct MenuBundle {
+    menu: Menu,
+    instances: Vec<InstanceHandle>,
+    note: Option<MenuItem>,
+    install_skill: MenuItem,
+    toggle_skill: MenuItem,
     upgrade: MenuItem,
     quit: MenuItem,
 }
 
+/// Global menu ids are routed through one exhaustive dispatch. Keeping the
+/// literal mapping next to this type prevents a menu item from silently
+/// falling through the event loop when the menu is rebuilt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GlobalMenuAction {
+    InstallSkill,
+    ToggleSkillAuto,
+    Upgrade,
+    OpenReleasePage,
+    Quit,
+}
+
+impl GlobalMenuAction {
+    fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "install-skill" => Some(Self::InstallSkill),
+            "toggle-skill-auto" => Some(Self::ToggleSkillAuto),
+            "upgrade" => Some(Self::Upgrade),
+            "open-release-page" => Some(Self::OpenReleasePage),
+            "quit" => Some(Self::Quit),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpgradeClickAction {
+    Check,
+    Install,
+    Ignore,
+}
+
+fn upgrade_click_action(busy: u8, state: u8) -> UpgradeClickAction {
+    if busy != 0 {
+        return UpgradeClickAction::Ignore;
+    }
+    match state {
+        ST_IDLE | ST_LATEST | ST_FAILED | ST_CHECK_FAILED => UpgradeClickAction::Check,
+        ST_AVAILABLE => UpgradeClickAction::Install,
+        _ => UpgradeClickAction::Ignore,
+    }
+}
+
 struct App {
     tray: Option<TrayIcon>,
-    items: Option<MenuHandles>,
+    /// Handles into the *current* menu (replaced wholesale on a registry
+    /// change).
+    upgrade: Option<MenuItem>,
+    quit: Option<MenuItem>,
+    /// The tray-level note row (present only while a note is shown) and its
+    /// current text — failures must be visible *and* must update in place
+    /// when a pending label turns into an error (F1).
+    note_item: Option<MenuItem>,
+    note_text: String,
+    install_skill: Option<MenuItem>,
+    toggle_skill: Option<MenuItem>,
+    /// Short state of the managed skill pack ("已是最新"/"有用户修改"/…), shown
+    /// on the install row.
+    skill_state: String,
+    /// Whether startup auto-install is enabled (the opt-out flag is absent).
+    skill_auto: bool,
+    /// Whether `service_note` currently carries a skill message (so a clean
+    /// install pass clears only its own note, not an unrelated service one).
+    skill_note_active: bool,
     proxy: Option<Arc<EventLoopProxy<Msg>>>,
     /// Started or not: the task is `Running` / the process is alive. What the
     /// 启动服务 /停止服务 rows do is fixed; this only drives the status line.
     running: bool,
-    /// `/healthz` answered: a diagnostic shown next to `running`, never a verb.
-    healthy: bool,
     /// Last service-action failure, shown in the status line until the next one
     /// succeeds (a failed start must not look like a no-op).
     service_note: String,
@@ -1542,6 +2303,12 @@ struct App {
     available_sha: String,   // 源码升级目标
     release: Option<ReleaseInfo>,
     note: String,
+    /// Menu rows per instance, refreshed on every rebuild (I4) and disabled
+    /// while any action is in flight (I5).
+    instance_ui: Vec<InstanceHandle>,
+    probes: Vec<instances::Probe>,
+    /// Whether the tray-level note row is currently shown (menu layout swap).
+    note_shown: bool,
     detect_epoch: DetectEpoch,
     next_auto_detect: Option<Instant>,
     /// Deadline of a pending unattended install. Armed when a release is
@@ -1693,7 +2460,7 @@ impl App {
                 std::process::exit(0);
             }
             let _ = proxy.send_event(Msg::UpgradeFinished { ok: r.is_ok() });
-            let _ = proxy.send_event(status_probe());
+            let _ = proxy.send_event(Msg::Tick);
             log_line(&format!("upgrade -> {r:?}"));
         });
     }
@@ -1734,71 +2501,138 @@ impl App {
         }
     }
 
+    /// Any note from outside the installer replaces the menu note and clears
+    /// the "came from the skill installer" flag, so a later clean install
+    /// cannot wipe an unrelated service message (and vice versa).
+    fn set_service_note(&mut self, note: String) {
+        self.service_note = note;
+        self.skill_note_active = false;
+    }
+
+    /// Keep the tray note in sync with `pending`/`service_note`: appearing or
+    /// disappearing swaps the menu (the row exists only when needed); a text
+    /// change updates the row in place, so a pending label turning into an
+    /// error is actually shown (F1).
+    fn apply_note(&mut self) {
+        match note_action(
+            self.note_shown,
+            &self.note_text,
+            &self.pending,
+            &self.service_note,
+        ) {
+            NoteAction::Keep => {}
+            NoteAction::Update(text) => {
+                if let Some(item) = &self.note_item {
+                    item.set_text(menu_text(&text));
+                }
+                self.note_text = text;
+            }
+            NoteAction::Show(text) => self.swap_menu_with_note(Some(text)),
+            NoteAction::Hide => self.swap_menu_with_note(None),
+        }
+    }
+
+    /// The menu layout changes (a note appears/disappears): rebuild it and
+    /// take the new handles.
+    fn swap_menu_with_note(&mut self, note: Option<String>) {
+        let bundle = build_menu(note.as_deref(), &self.skill_state, self.skill_auto);
+        if let Some(tray) = &self.tray {
+            tray.set_menu(Some(Box::new(bundle.menu)));
+        }
+        self.instance_ui = bundle.instances;
+        self.upgrade = Some(bundle.upgrade);
+        self.quit = Some(bundle.quit);
+        self.note_item = bundle.note;
+        self.note_shown = note.is_some();
+        self.note_text = note.unwrap_or_default();
+        self.install_skill = Some(bundle.install_skill);
+        self.toggle_skill = Some(bundle.toggle_skill);
+    }
+
+    /// The registry changed: rebuild every row and swap
+    /// the tray's menu wholesale, so no stale row survives.
     fn rebuild_menu(&mut self) {
-        let Some(h) = &self.items else { return };
-        let running = self.running;
-        // 运行层警示(#73):**有意选择**的 memory 后端数据不落盘——状态行显式
-        // 标注,不再只靠配置文件注释。未配置态(无 intentional 标志)由 D43
-        // 向导接管,不显示「数据不落盘」(那态连数据都没有)。
-        let (_, backend, intentional) = deploy_config();
-        let backend_note = if backend == "memory" && intentional {
-            " · 内存后端(数据不落盘)"
-        } else {
-            ""
-        };
-        // **运行态与健康分开说**: the verbs below follow `running` (is it
-        // started), while `/healthz` answering is a diagnostic printed here — a
-        // started-but-unresponsive service is 运行中 · 无响应, not 已停止.
-        let state = if running && self.healthy {
-            format!("运行中 · 健康 {}", self.current_version())
-        } else if running {
-            "运行中 · /healthz 无响应".to_string()
-        } else {
-            "已停止".to_string()
-        };
-        let mut tail = String::new();
-        if !self.pending.is_empty() {
-            tail.push_str(&format!(" · {}…", self.pending));
+        // Probe results arrive from the poll/action threads; the UI thread only
+        // renders them (F10). The icon aggregates the outcome; each row gets
+        // its own status and verb.
+        let mut any_open = false;
+        let mut version = String::new();
+        for h in &self.instance_ui {
+            let target = h.row.listen.as_deref().and_then(instances::probe_target);
+            let probe = self.probes.iter().find(|p| p.name == h.row.name);
+            let open = probe.is_some_and(|p| p.open);
+            let healthy = probe.is_some_and(|p| p.healthy);
+            any_open |= open;
+            if version.is_empty() {
+                if let Some(p) = probe {
+                    if p.healthy && !p.version.is_empty() {
+                        version = p.version.clone();
+                    }
+                }
+            }
+            h.status
+                .set_text(menu_text(&h.row.status_text(open, healthy)));
+            #[cfg(target_os = "windows")]
+            {
+                h.toggle.set_text("启动/停止(Windows 不支持)");
+                h.toggle.set_enabled(false);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                // One row, labelled with the next action; the handler decides
+                // the verb from a live probe, so label and action cannot drift.
+                h.toggle.set_text(if open { "停止" } else { "启动" });
+                h.toggle.set_enabled(self.busy == 0 && target.is_some());
+            }
+            h.web.set_enabled(self.busy == 0 && target.is_some());
+            h.log.set_enabled(!h.row.log.is_empty());
         }
-        if !self.service_note.is_empty() {
-            tail.push_str(&format!(" · {}", self.service_note));
+        if self.instance_ui.is_empty() {
+            // No registry: the icon still reflects the legacy default instance.
+            any_open = port_open();
         }
-        h.status
-            .set_text(format!("walgit 服务:{state}{backend_note}{tail}"));
-        // One row, labelled with the **next action**. The verb is decided from live
-        // liveness at click time (see the handler), never from this cached label
-        // and never from the item's id, so label and action always agree and the
-        // row cannot offer a no-op: a running service reads 停止服务 and stops, a
-        // stopped one reads 启动服务 and starts. No 「切换中…」 text either — the row
-        // keeps saying what it will do while a call is in flight.
-        h.toggle.set_text(if running { "停止服务" } else { "启动服务" });
-        // Disabled for the whole in-flight window (`busy == 1`) and while an
-        // upgrade owns the lifecycle (`busy == 2`): repeating the click would
-        // race the first call and leave the label and the real state disagreeing.
-        h.toggle.set_enabled(self.busy == 0);
+        self.running = any_open;
+        if !version.is_empty() {
+            self.service_version = version;
+        }
         // 升级通道:macOS/Windows 装好的 Release 不需要源码仓库;
         // 开发机与 Linux 走源码仓库(#73:都没有时菜单禁点并指路)。
-        let can_upgrade = release_channel() || has_source_repo() || self.release.is_some();
-        if !can_upgrade {
-            h.upgrade
-                .set_text(format!("版本 {}(经安装器升级)", self.current_version()));
-            h.upgrade.set_enabled(false);
-        } else {
-            h.upgrade.set_text(upgrade_line(
-                self.state,
-                &self.current_version(),
-                &self.service_line(),
-                self.release.as_ref(),
-                &self.available_sha,
-                &self.note,
-            ));
-            h.upgrade.set_enabled(
-                self.busy == 0 && self.state != ST_CHECKING && self.state != ST_INSTALLING,
-            );
+        if let Some(h) = &self.upgrade {
+            let can_upgrade = release_channel() || has_source_repo() || self.release.is_some();
+            if !can_upgrade {
+                h.set_text(format!("版本 {}(经安装器升级)", self.current_version()));
+                h.set_enabled(false);
+            } else {
+                h.set_text(upgrade_line(
+                    self.state,
+                    &self.current_version(),
+                    &self.service_line(),
+                    self.release.as_ref(),
+                    &self.available_sha,
+                    &self.note,
+                ));
+                h.set_enabled(
+                    self.busy == 0 && self.state != ST_CHECKING && self.state != ST_INSTALLING,
+                );
+            }
+        }
+        if let Some(item) = &self.install_skill {
+            item.set_text(menu_text(&format!("安装/更新技能包 · {}", self.skill_state)));
+            item.set_enabled(self.busy == 0);
+        }
+        if let Some(item) = &self.toggle_skill {
+            item.set_text(if self.skill_auto {
+                "停止自动安装技能包"
+            } else {
+                "恢复自动安装技能包"
+            });
+            item.set_enabled(self.busy == 0);
         }
         // 升级中禁用退出:此刻 exit 会把升级线程杀在 停→换→起 之间,
         // 服务留下停机且再无托盘可救。
-        h.quit.set_enabled(self.busy != 2);
+        if let Some(q) = &self.quit {
+            q.set_enabled(self.busy != 2);
+        }
     }
 }
 
@@ -1815,19 +2649,22 @@ impl ApplicationHandler<Msg> for App {
 
     fn user_event(&mut self, _loop: &ActiveEventLoop, msg: Msg) {
         match msg {
-            Msg::Status {
-                running,
-                healthy,
-                version,
-            } => {
-                self.running = running;
-                self.healthy = healthy;
-                if healthy {
-                    self.service_version = version;
+            Msg::Tick => {}
+            Msg::Probes(p) => self.probes = p,
+            Msg::Skills(results) => {
+                self.skill_state = skill_state_of(&results);
+                let conflict = results.iter().any(skill::SkillResult::is_conflict);
+                if conflict {
+                    self.service_note = format!("技能包冲突: {}", skill::summary(&results));
+                    self.skill_note_active = true;
+                } else if self.skill_note_active {
+                    self.service_note.clear();
+                    self.skill_note_active = false;
                 }
+                log_line(&format!("skills: {}", skill::summary(&results)));
             }
             Msg::Note(n) => self.note = n,
-            Msg::ServiceNote(n) => self.service_note = n,
+            Msg::ServiceNote(n) => self.set_service_note(n),
             Msg::Busy(b) => {
                 self.busy = b;
                 if b == 0 {
@@ -1851,6 +2688,7 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
         }
+        self.apply_note();
         self.update_icon();
         self.rebuild_menu();
     }
@@ -1861,49 +2699,138 @@ impl ApplicationHandler<Msg> for App {
             let Some(proxy) = self.proxy.clone() else {
                 continue;
             };
-            match id.as_str() {
-                "toggle" => {
-                    if self.busy == 0 {
-                        // Read the state **now**, not the label's memory of it — that
-                        // is the whole fix. The old code took the verb from the
-                        // item's id, which was hardcoded `"stop"`, so every click ran
-                        // `service stop`, including the clicks on 「启动服务」.
-                        let verb = if port_open() { "stop" } else { "start" };
-                        self.busy = 1;
-                        self.pending = if verb == "start" {
-                            "启动中".to_string()
-                        } else {
-                            "停止中".to_string()
-                        };
-                        self.rebuild_menu();
-                        std::thread::spawn(move || {
-                            let r = if verb == "start" {
-                                service_start()
+            if let Some((verb, name)) = instances::split_item_id(&id) {
+                // Same in-flight guard as the global verbs: a second start
+                // must not race the first, and an upgrade (busy == 2) must not
+                // be downgraded to a service action (I5).
+                if self.busy != 0 {
+                    continue;
+                }
+                match verb {
+                    "log" => {
+                        let path = self
+                            .instance_ui
+                            .iter()
+                            .find(|h| h.row.name == name)
+                            .map(|h| h.row.log.clone())
+                            .unwrap_or_default();
+                        if let Err(e) = open_log(&path) {
+                            self.set_service_note(format!("{name}: {e}"));
+                        }
+                    }
+                    "web" => {
+                        let row = self
+                            .instance_ui
+                            .iter()
+                            .find(|h| h.row.name == name)
+                            .map(|h| h.row.clone());
+                        if let Some(row) = row {
+                            if let Err(e) = open_instance_web(&row) {
+                                self.set_service_note(format!("{name}: {e}"));
+                            }
+                        }
+                    }
+                    "toggle" => {
+                        // The verb comes from a live probe, never from the
+                        // label's memory of it: a running instance stops, a
+                        // stopped one starts.
+                        let row = self
+                            .instance_ui
+                            .iter()
+                            .find(|h| h.row.name == name)
+                            .map(|h| h.row.clone());
+                        if let Some(row) = row {
+                            let target = row.listen.as_deref().and_then(instances::probe_target);
+                            let verb = if target.as_deref().is_some_and(addr_open) {
+                                "stop"
                             } else {
-                                service_stop()
+                                "start"
                             };
-                            log_line(&format!("{verb} -> {r:?}"));
-                            let _ = proxy.send_event(Msg::ServiceNote(match &r {
-                                Ok(()) => String::new(),
-                                Err(e) => format!("{verb} 失败: {e}"),
-                            }));
+                            let name = name.to_string();
+                            self.busy = 1;
+                            self.pending = format!("{name} {verb}");
+                            self.apply_note();
+                            self.rebuild_menu();
+                            let proxy = proxy.clone();
+                            std::thread::spawn(move || {
+                                let r = service_cmd_instance(verb, &name);
+                                log_line(&format!("instance {name} {verb} -> {r:?}"));
+                                let _ = proxy.send_event(Msg::ServiceNote(match &r {
+                                    Ok(()) => String::new(),
+                                    Err(e) => format!("{name} {verb} 失败: {e}"),
+                                }));
+                                let _ = proxy.send_event(Msg::Busy(0));
+                                let _ = proxy.send_event(Msg::Probes(probe_rows()));
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+                self.rebuild_menu();
+                continue;
+            }
+            match GlobalMenuAction::from_id(&id) {
+                Some(GlobalMenuAction::InstallSkill) => {
+                    if self.busy == 0 {
+                        self.busy = 1;
+                        self.pending = "安装技能包".to_string();
+                        self.apply_note();
+                        self.rebuild_menu();
+                        let proxy = proxy.clone();
+                        std::thread::spawn(move || {
+                            let results = match (
+                                skill::agents_skills_dir(),
+                                skill::claude_skills_dir(),
+                            ) {
+                                (Some(agents), Some(claude)) => {
+                                    skill::install_all(&agents, &claude, &app_version())
+                                }
+                                _ => Vec::new(),
+                            };
+                            let _ = proxy.send_event(Msg::Skills(results));
                             let _ = proxy.send_event(Msg::Busy(0));
-                            let _ = proxy.send_event(status_probe());
                         });
                     }
                 }
-                "upgrade" => match self.state {
-                    ST_IDLE | ST_LATEST | ST_FAILED | ST_CHECK_FAILED => {
-                        self.start_detection(&proxy, true);
+                Some(GlobalMenuAction::ToggleSkillAuto) => {
+                    let flag = state_dir().join("skill-autoupdate-off");
+                    if flag.is_file() {
+                        match std::fs::remove_file(&flag) {
+                            Ok(()) => {
+                                self.skill_auto = true;
+                                self.set_service_note("已恢复自动安装技能包".to_string());
+                            }
+                            Err(e) => self.set_service_note(format!("恢复自动安装失败: {e}")),
+                        }
+                    } else {
+                        match std::fs::write(&flag, "") {
+                            Ok(()) => {
+                                self.skill_auto = false;
+                                self.set_service_note("已停止自动安装技能包".to_string());
+                            }
+                            Err(e) => self.set_service_note(format!("停止自动安装失败: {e}")),
+                        }
                     }
-                    ST_AVAILABLE => {
-                        self.begin_install(&proxy);
+                    self.rebuild_menu();
+                }
+                Some(GlobalMenuAction::Upgrade) => {
+                    match upgrade_click_action(self.busy, self.state) {
+                        UpgradeClickAction::Check => self.start_detection(&proxy, true),
+                        UpgradeClickAction::Install => self.begin_install(&proxy),
+                        UpgradeClickAction::Ignore => {}
                     }
-                    _ => {}
-                },
-                "web" => open_web(),
-                "quit" => std::process::exit(0), // 仅退托盘;服务是独立进程
-                _ => {}
+                }
+                Some(GlobalMenuAction::OpenReleasePage) => {
+                    log_line(&format!("release: opening {RELEASE_PAGE_URL}"));
+                    if let Err(e) = open_url(RELEASE_PAGE_URL) {
+                        let message = format!("打开下载页面失败: {e}");
+                        log_line(&message);
+                        self.set_service_note(message);
+                        self.apply_note();
+                    }
+                }
+                Some(GlobalMenuAction::Quit) => std::process::exit(0), // 仅退托盘;服务是独立进程
+                None => {}
             }
             self.rebuild_menu();
         }
@@ -2142,25 +3069,52 @@ fn main() {
 
     let icon = tray_icon::Icon::from_rgba(icon_rgba(32, state_color(false, 0)), 32, 32)
         .expect("icon rgba");
-    let menu = Menu::new();
-    let status = MenuItem::with_id("status", "walgit 服务:检查中…", false, None);
-    // One row; `rebuild_menu` rewrites its text from the live state, and the id is
-    // deliberately verb-less so nothing can pick a verb out of it again.
-    let toggle = MenuItem::with_id("toggle", "启动服务", true, None);
-    let upgrade = MenuItem::with_id("upgrade", "版本 … · 检查更新…", true, None);
-    let web = MenuItem::with_id("web", "打开 Web UI", true, None);
-    let quit = MenuItem::with_id("quit", "退出托盘(服务保持运行)", true, None);
-    let _ = menu.append_items(&[
-        &status,
-        &toggle,
-        &PredefinedMenuItem::separator(),
-        &upgrade,
-        &PredefinedMenuItem::separator(),
-        &web,
-        &PredefinedMenuItem::separator(),
-        &quit,
-    ]);
+    // Managed skills: installed at startup unless the user opted out; a
+    // conflict (user-edited file) is reported in the menu, never overwritten.
+    let skill_flag = state_dir().join("skill-autoupdate-off");
+    let skill_auto = skill::auto_install_enabled(&skill_flag);
+    let mut skill_state = "未检查".to_string();
+    let mut skill_note = String::new();
+    if skill_auto {
+        match (skill::agents_skills_dir(), skill::claude_skills_dir()) {
+            (Some(agents), Some(claude)) => {
+                let results = skill::install_all(&agents, &claude, &app_version());
+                log_line(&format!("skills: {}", skill::summary(&results)));
+                skill_state = skill_state_of(&results);
+                if results.iter().any(skill::SkillResult::is_conflict) {
+                    skill_note = format!("技能包: {}", skill::summary(&results));
+                }
+            }
+            _ => {
+                log_line("skills: no home directory; skipping the managed skills");
+            }
+        }
+    } else {
+        skill_state = "自动安装已停止".to_string();
+    }
 
+    // The legacy single-instance config is migrated into an ordinary instance
+    // before the menu is built, so it appears (and behaves) exactly like every
+    // other instance — no special row, no privileged service.
+    let mut migration_note = String::new();
+    match ensure_legacy_instance() {
+        Ok(Some(name)) => {
+            skill_note = if skill_note.is_empty() {
+                format!("默认配置已纳入实例 {name}")
+            } else {
+                format!("{}；默认配置已纳入实例 {name}", skill_note)
+            };
+        }
+        Ok(None) => {}
+        Err(e) => {
+            log_line(&format!("legacy migration: {e}"));
+            migration_note = format!("默认配置未纳入实例管理: {e}");
+        }
+    }
+    // The menu is built from the registry: every instance is an equal
+    // submenu.
+    let bundle = build_menu(None, &skill_state, skill_auto);
+    let menu = bundle.menu;
     let tray = TrayIconBuilder::new()
         .with_icon(icon)
         .with_menu(Box::new(menu))
@@ -2183,16 +3137,22 @@ fn main() {
     }
     let mut app = App {
         tray: Some(tray),
-        items: Some(MenuHandles {
-            status,
-            toggle,
-            upgrade,
-            quit,
-        }),
+        upgrade: Some(bundle.upgrade),
+        quit: Some(bundle.quit),
+        note_item: bundle.note,
+        note_text: skill_note.clone(),
+        install_skill: Some(bundle.install_skill),
+        toggle_skill: Some(bundle.toggle_skill),
+        skill_state,
+        skill_auto,
+        skill_note_active: !skill_note.is_empty(),
         proxy: Some(proxy.clone()),
-        running: port_open(),
-        healthy: healthz().is_some(),
-        service_note: String::new(),
+        running: false,
+        service_note: if migration_note.is_empty() {
+            skill_note
+        } else {
+            migration_note
+        },
         pending: String::new(),
         busy: 0,
         state: ST_IDLE,
@@ -2201,16 +3161,20 @@ fn main() {
         available_sha: String::new(),
         release: None,
         note: String::new(),
+        instance_ui: bundle.instances,
+        probes: Vec::new(),
+        note_shown: false,
         detect_epoch: DetectEpoch::default(),
         next_auto_detect: detect_enabled.then(|| Instant::now() + Duration::from_secs(30)),
         auto_install_at: None,
     };
     app.rebuild_menu();
 
-    // 状态轮询线程(5s):运行态(端口) + 健康(/healthz) + 服务版本
+    // Poll thread (5 s): rebuild_menu re-probes every instance and the icon;
+    // the message only wakes the event loop.
     let poll_proxy = proxy;
     std::thread::spawn(move || loop {
-        let _ = poll_proxy.send_event(status_probe());
+        let _ = poll_proxy.send_event(Msg::Probes(probe_rows()));
         std::thread::sleep(Duration::from_secs(5));
     });
 
@@ -2223,6 +3187,346 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "windows"))]
+    fn row(name: &str, config: &str) -> instances::Row {
+        instances::Row {
+            name: name.into(),
+            config: config.into(),
+            listen: Some("127.0.0.1:1".into()),
+            state_dir: String::new(),
+            log: String::new(),
+            bucket: None,
+            backend: None,
+            error: None,
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn a_legacy_config_is_migrated_only_once() {
+        // The registration check compares canonical paths; with a temp config
+        // the row that names it suppresses the migration.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("walgit.toml");
+        std::fs::write(&cfg, "").unwrap();
+        let r = row("default", cfg.to_str().unwrap());
+        assert!(legacy_is_registered(&[r], &cfg));
+        assert!(!legacy_is_registered(&[row("x", "/elsewhere/walgit.toml")], &cfg));
+        assert!(!legacy_is_registered(&[], &cfg));
+    }
+
+    #[test]
+    fn a_launchd_owned_listener_is_named() {
+        let table = "PID\tStatus\tLabel\n34588\t0\tcom.sqb.walgit-serve\n-\t0\tcom.sqb.other\n";
+        assert_eq!(
+            launchd_label_of(34588, table).as_deref(),
+            Some("com.sqb.walgit-serve")
+        );
+        assert_eq!(launchd_label_of(1, table), None);
+    }
+
+    /// A migration face that records every step and can fail one of them.
+    #[cfg(not(target_os = "windows"))]
+    struct FakeIo {
+        rows: Vec<instances::Row>,
+        launchd: Option<String>,
+        port_was_open: bool,
+        port_reads: std::cell::Cell<u8>,
+        fail: Option<&'static str>,
+        steps: std::cell::RefCell<Vec<String>>,
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    impl FakeIo {
+        fn new() -> Self {
+            Self {
+                rows: Vec::new(),
+                launchd: None,
+                port_was_open: true,
+                port_reads: std::cell::Cell::new(0),
+                fail: None,
+                steps: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+        fn steps(&self) -> Vec<String> {
+            self.steps.borrow().clone()
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    impl MigrationIo for FakeIo {
+        fn rows(&self) -> Result<Vec<instances::Row>, String> {
+            Ok(self.rows.clone())
+        }
+        fn register(&self, name: &str) -> Result<(), String> {
+            self.steps.borrow_mut().push(format!("register:{name}"));
+            if self.fail == Some("register") {
+                return Err("config rejected".into());
+            }
+            Ok(())
+        }
+        fn unregister(&self, name: &str) -> Result<(), String> {
+            self.steps.borrow_mut().push(format!("unregister:{name}"));
+            Ok(())
+        }
+        fn stop_legacy(&self) -> Result<(), String> {
+            self.steps.borrow_mut().push("stop-legacy".into());
+            if self.fail == Some("stop") {
+                return Err("no pidfile".into());
+            }
+            Ok(())
+        }
+        fn start_legacy(&self) -> Result<(), String> {
+            self.steps.borrow_mut().push("start-legacy".into());
+            Ok(())
+        }
+        fn start_instance(&self, name: &str) -> Result<(), String> {
+            self.steps.borrow_mut().push(format!("start-instance:{name}"));
+            if self.fail == Some("start") {
+                return Err("bind failed".into());
+            }
+            Ok(())
+        }
+        fn port_open(&self) -> bool {
+            // Only the first read sees the old server; the gate's read after
+            // the stop must show the port freed.
+            let n = self.port_reads.get();
+            self.port_reads.set(n + 1);
+            n == 0 && self.port_was_open
+        }
+        fn launchd_label(&self) -> Option<String> {
+            self.launchd.clone()
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn migration_registers_before_it_stops_anything() {
+        let io = FakeIo::new();
+        assert_eq!(migrate_legacy(&io).unwrap(), Some("default".into()));
+        assert_eq!(
+            io.steps(),
+            ["register:default", "stop-legacy", "start-instance:default"]
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn a_rejected_config_never_stops_the_old_service() {
+        let mut io = FakeIo::new();
+        io.fail = Some("register");
+        let err = migrate_legacy(&io).unwrap_err();
+        assert!(err.contains("config rejected"), "{err}");
+        assert_eq!(io.steps(), ["register:default"]);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn a_failed_instance_start_rolls_back_to_the_old_service() {
+        let mut io = FakeIo::new();
+        io.fail = Some("start");
+        let err = migrate_legacy(&io).unwrap_err();
+        assert!(err.contains("已回滚"), "{err}");
+        assert_eq!(
+            io.steps(),
+            [
+                "register:default",
+                "stop-legacy",
+                "start-instance:default",
+                "unregister:default",
+                "start-legacy"
+            ]
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn an_old_service_that_was_not_running_is_not_started_by_the_rollback() {
+        let mut io = FakeIo::new();
+        io.fail = Some("start");
+        io.port_was_open = false;
+        let _ = migrate_legacy(&io).unwrap_err();
+        assert_eq!(
+            io.steps(),
+            [
+                "register:default",
+                "stop-legacy",
+                "start-instance:default",
+                "unregister:default"
+            ]
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn a_failed_stop_rolls_the_registration_back() {
+        let mut io = FakeIo::new();
+        io.fail = Some("stop");
+        let err = migrate_legacy(&io).unwrap_err();
+        assert!(err.contains("停止旧服务失败"), "{err}");
+        assert_eq!(
+            io.steps(),
+            ["register:default", "stop-legacy", "unregister:default", "start-legacy"]
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn a_launchd_owned_service_is_named_and_left_alone() {
+        let mut io = FakeIo::new();
+        io.launchd = Some("com.example.walgit".into());
+        let err = migrate_legacy(&io).unwrap_err();
+        assert!(err.contains("com.example.walgit"), "{err}");
+        assert!(io.steps().is_empty());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn an_already_registered_legacy_config_is_left_alone() {
+        let mut io = FakeIo::new();
+        let cfg = legacy_config().display().to_string();
+        io.rows = vec![row("default", &cfg)];
+        assert_eq!(migrate_legacy(&io).unwrap(), None);
+        assert!(io.steps().is_empty());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn the_migrated_instance_gets_a_free_name() {
+        assert_eq!(legacy_instance_name(&[]), "default");
+        let taken = row("default", "/x/walgit.toml");
+        assert_eq!(legacy_instance_name(&[taken]), "default-2");
+    }
+
+    #[test]
+    fn tray_note_is_visible_while_busy_and_after_a_failure() {
+        assert_eq!(tray_note("", ""), None);
+        assert!(tray_note("web 启动", "").unwrap().contains("web 启动"));
+        assert!(tray_note("", "web 启动失败: boom").unwrap().contains("启动失败"));
+        // The transition that used to be lost: pending ends, failure begins.
+        let during = tray_note("web 启动", "").unwrap();
+        let after = tray_note("", "web 启动失败: boom").unwrap();
+        assert_ne!(during, after);
+        assert_ne!(tray_note("", ""), after.clone().into());
+    }
+
+    #[test]
+    fn note_actions_cover_the_pending_to_failure_transition() {
+        // idle, nothing shown
+        assert_eq!(note_action(false, "", "", ""), NoteAction::Keep);
+        // action starts: the row appears
+        assert_eq!(
+            note_action(false, "", "web 启动", ""),
+            NoteAction::Show("web 启动…".into())
+        );
+        // while the action is still in flight the pending label wins (the
+        // failure text arrives first; the row must not flicker)
+        assert_eq!(
+            note_action(true, "web 启动…", "web 启动", "web 启动失败: boom"),
+            NoteAction::Keep
+        );
+        // then the action ends (pending cleared): the row must be *updated*
+        // to the failure, not left as the stale pending label
+        assert_eq!(
+            note_action(true, "web 启动…", "", "web 启动失败: boom"),
+            NoteAction::Update("web 启动失败: boom".into())
+        );
+        // a clean action ends: the row disappears
+        assert_eq!(note_action(true, "web 启动…", "", ""), NoteAction::Hide);
+        // same text again: nothing to do
+        assert_eq!(
+            note_action(true, "x", "", "x"),
+            NoteAction::Keep
+        );
+    }
+
+    #[test]
+    fn notes_are_sanitised_and_bounded() {
+        let long = format!("a\u{7} b{}", "x".repeat(500));
+        let out = sanitize_note(&long);
+        assert!(!out.contains('\u{7}'));
+        assert!(out.chars().count() <= 201, "{}", out.chars().count());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn the_import_gate_refuses_a_server_it_cannot_stop() {
+        assert!(import_gate(Err("no pidfile".into()), false).is_err());
+        assert!(import_gate(Ok(()), true).is_err());
+        assert!(import_gate(Ok(()), false).is_ok());
+    }
+
+    #[test]
+    fn skill_state_is_one_short_word_for_the_menu() {
+        use skill::{LinkOutcome, Outcome, SkillResult};
+        let ok = |name: &'static str, file: Outcome| SkillResult {
+            name,
+            file: Ok(file),
+            link: Ok(LinkOutcome::Ok),
+        };
+        assert_eq!(skill_state_of(&[]), "未检查");
+        assert_eq!(
+            skill_state_of(&[
+                ok("a", Outcome::UpToDate),
+                ok("b", Outcome::UpToDate)
+            ]),
+            "已是最新"
+        );
+        assert_eq!(
+            skill_state_of(&[ok("a", Outcome::Installed), ok("b", Outcome::UpToDate)]),
+            "已安装"
+        );
+        assert_eq!(
+            skill_state_of(&[ok("a", Outcome::Updated), ok("b", Outcome::UpToDate)]),
+            "已更新"
+        );
+        assert_eq!(
+            skill_state_of(&[
+                ok("a", Outcome::KeptUserEdit("x".into())),
+                ok("b", Outcome::UpToDate)
+            ]),
+            "有用户修改"
+        );
+        assert_eq!(
+            skill_state_of(&[ok("a", Outcome::Migrated)]),
+            "已更新"
+        );
+        let with_link = |file: Outcome, link: LinkOutcome| SkillResult {
+            name: "a",
+            file: Ok(file),
+            link: Ok(link),
+        };
+        assert_eq!(
+            skill_state_of(&[with_link(Outcome::UpToDate, LinkOutcome::Copied)]),
+            "副本同步"
+        );
+        assert_eq!(
+            skill_state_of(&[with_link(Outcome::Installed, LinkOutcome::Copied)]),
+            "已安装(副本)"
+        );
+        assert_eq!(
+            skill_state_of(&[with_link(Outcome::Updated, LinkOutcome::Copied)]),
+            "已更新(副本)"
+        );
+        assert_eq!(
+            skill_state_of(&[SkillResult {
+                name: "a",
+                file: Err("boom".into()),
+                link: Ok(LinkOutcome::Ok)
+            }]),
+            "安装失败"
+        );
+    }
+
+    #[test]
+    fn dynamic_menu_text_escapes_windows_mnemonics() {
+        let text = "a&b";
+        #[cfg(target_os = "windows")]
+        assert_eq!(menu_text(text), "a&&b");
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(menu_text(text), "a&b");
+    }
 
     /// Unattended install is Windows + release-install only, and the env knob
     /// both pins (`0`) and forces (`1`) it.
@@ -2263,6 +3567,76 @@ mod tests {
             Some(r"C:\Users\me\AppData\Local"),
             Some(r"C:\Users\me")
         ));
+    }
+
+    #[test]
+    fn enabled_global_menu_ids_route_including_upgrade() {
+        assert_eq!(
+            GlobalMenuAction::from_id("install-skill"),
+            Some(GlobalMenuAction::InstallSkill)
+        );
+        assert_eq!(
+            GlobalMenuAction::from_id("toggle-skill-auto"),
+            Some(GlobalMenuAction::ToggleSkillAuto)
+        );
+        assert_eq!(
+            GlobalMenuAction::from_id("upgrade"),
+            Some(GlobalMenuAction::Upgrade)
+        );
+        assert_eq!(
+            GlobalMenuAction::from_id("open-release-page"),
+            Some(GlobalMenuAction::OpenReleasePage)
+        );
+        assert_eq!(
+            GlobalMenuAction::from_id("quit"),
+            Some(GlobalMenuAction::Quit)
+        );
+        assert_eq!(GlobalMenuAction::from_id("unknown"), None);
+    }
+
+    #[test]
+    fn upgrade_click_checks_or_installs_from_the_expected_states() {
+        for state in [ST_IDLE, ST_LATEST, ST_FAILED, ST_CHECK_FAILED] {
+            assert_eq!(upgrade_click_action(0, state), UpgradeClickAction::Check);
+        }
+        assert_eq!(
+            upgrade_click_action(0, ST_AVAILABLE),
+            UpgradeClickAction::Install
+        );
+    }
+
+    #[test]
+    fn upgrade_click_ignores_in_flight_work() {
+        for state in [ST_CHECKING, ST_INSTALLING] {
+            assert_eq!(upgrade_click_action(0, state), UpgradeClickAction::Ignore);
+        }
+        for busy in [1, 2] {
+            for state in [ST_IDLE, ST_LATEST, ST_FAILED, ST_CHECK_FAILED, ST_AVAILABLE] {
+                assert_eq!(
+                    upgrade_click_action(busy, state),
+                    UpgradeClickAction::Ignore
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn release_page_stays_routable_after_failures_and_while_busy() {
+        for state in [ST_CHECK_FAILED, ST_FAILED] {
+            assert_eq!(upgrade_click_action(0, state), UpgradeClickAction::Check);
+            assert_eq!(
+                GlobalMenuAction::from_id("open-release-page"),
+                Some(GlobalMenuAction::OpenReleasePage)
+            );
+        }
+        assert_eq!(
+            upgrade_click_action(2, ST_AVAILABLE),
+            UpgradeClickAction::Ignore
+        );
+        assert_eq!(
+            GlobalMenuAction::from_id("open-release-page"),
+            Some(GlobalMenuAction::OpenReleasePage)
+        );
     }
 
     #[test]

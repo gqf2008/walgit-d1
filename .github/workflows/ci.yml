@@ -161,9 +161,28 @@ jobs:
         run: |
           cargo build --workspace --bin walgit --bin walgit-server
           cargo build --target-dir target --manifest-path deploy/tray/tray-rs/Cargo.toml
+          # build-deb.sh packages all four binaries. wg is a separate Zig
+          # workspace, so build the same ReleaseSafe payload release.yml ships
+          # and place it where the debug-payload deb lane expects it.
+          (cd wg && zig build -Doptimize=ReleaseSafe)
+          cp wg/zig-out/bin/wg target/debug/wg
+          test -s target/debug/wg
+          test -x target/debug/wg
           deploy/linux/build-deb.sh target/debug 0.0.0-ci
           dpkg-deb --info walgit_0.0.0-ci_amd64.deb
-          dpkg-deb --contents walgit_0.0.0-ci_amd64.deb | grep -E 'usr/bin/|usr/share/walgit/walgit.example.toml|usr/share/walgit/walgit.toml.template|usr/share/applications/walgit-tray.desktop'
+          pkg_root="$(mktemp -d)"
+          dpkg-deb --extract walgit_0.0.0-ci_amd64.deb "$pkg_root"
+          for b in walgit walgit-server walgit-tray wg; do
+            member="$pkg_root/usr/bin/$b"
+            if [ ! -f "$member" ] || [ ! -s "$member" ] || [ ! -x "$member" ]; then
+              echo "deb payload is missing, empty or non-executable: usr/bin/$b" >&2
+              exit 1
+            fi
+          done
+          test -f "$pkg_root/usr/share/walgit/walgit.example.toml"
+          test -f "$pkg_root/usr/share/walgit/walgit.toml.template"
+          test -f "$pkg_root/usr/share/applications/walgit-tray.desktop"
+          rm -rf "$pkg_root"
           dpkg-deb --ctrl-tarfile walgit_0.0.0-ci_amd64.deb | tar -t | grep postinst
           postinst="$(mktemp)"
           dpkg-deb --ctrl-tarfile walgit_0.0.0-ci_amd64.deb | tar -xO ./postinst >"$postinst"
@@ -519,6 +538,14 @@ jobs:
         shell: bash
         run: |
           mkdir -p target/release
+          # wg.exe is a real release-shaped build: this validates the Zig
+          # Windows target and the exact payload installer.iss installs.
+          (cd wg && zig build -Doptimize=ReleaseSafe)
+          cp wg/zig-out/bin/wg.exe target/release/wg.exe
+          test -s target/release/wg.exe
+          # The remaining Rust payloads exist only for this pre-tag ISCC
+          # type-check. release.yml builds the real binaries; this job uploads
+          # no artifacts, so these empty files cannot enter a release.
           : > target/release/walgit.exe
           : > target/release/walgit-service-host.exe
           : > target/release/walgit-tray.exe

@@ -29,6 +29,10 @@ walgit service start     # idempotent; prints "already running (pid …)" or "st
 walgit service status    # state + /healthz + port
 walgit service stop
 walgit service restart
+walgit instance add local --config-file ~/.walgit/local/walgit.toml --port 8081 --bucket teams-acme
+walgit instance list [--format json]     # the tray reads this
+walgit instance reset                     # a broken registry: move it aside
+walgit service --instance local start    # its own pidfile + server.log (macOS/Linux)
 ```
 
 The `walgit` CLI is a symlink to the installed binary (app bundle / install dir); user state lives in
@@ -235,6 +239,13 @@ walgit repo settings show|set|clear|history <owner/name>    # per-repo TOML (D24
 wg principal register|rotate --url <host> --principal <p> --key <file>
 wg principal list            --url <host>                     # self-only
 wg principal revoke          --url <host> --principal <p>     # self-only
+wg auth register             --url <host> --invite-code <code> [--repo <checkout>]  # self-service token
+wg instance add <name> --url <host> [--default-account <a>]                     # named hosts
+wg instance remove <name> [--purge]                                             # unbind git / delete tokens
+wg instance quarantine                                                          # move a broken registry aside
+wg auth register             --instance <name> --account <a> --repo <checkout>     # per-account token
+walgit registration list|revoke|cleanup --url <host>        # admin-only; WALGIT_TOKEN in env
+walgit repo delete <owner>/<repo> --url <host> --yes        # admin, irreversible
 ```
 
 Collab-registry ops live in §5 too: `collab principal-register|revoke|fetch` and

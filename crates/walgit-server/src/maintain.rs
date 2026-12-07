@@ -1056,7 +1056,7 @@ async fn run_pass_inner(
 }
 
 /// Heartbeats older than this are a departed host, not a stale one.
-const HEARTBEAT_EXPIRY: std::time::Duration = std::time::Duration::from_hours(24);
+const HEARTBEAT_EXPIRY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
 /// Every maintainer heartbeat in the bucket (expired ones purged).
 pub async fn heartbeats(

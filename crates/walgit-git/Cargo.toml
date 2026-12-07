@@ -3,6 +3,7 @@ name = "walgit-git"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 walgit-proto.workspace = true
@@ -12,7 +13,6 @@ thiserror.workspace = true
 bytes.workspace = true
 futures.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
 tracing.workspace = true
 serde.workspace = true
 gix.workspace = true

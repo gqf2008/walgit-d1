@@ -13,16 +13,37 @@
 
 ## 菜单(三平台一致)
 
-- **状态行**:`walgit 服务:运行中 · <版本>`(5 秒轮询 /healthz)
-- **启动 / 停止服务**:统一走程序二进制里的 `walgit service start|stop|status|restart`
-  （存活判断、起停、pidfile、日志轮转都在**二进制**里）。程序来自 App
-  Bundle / 安装目录；`~/.walgit` 只放配置、cache、keys、日志和 pidfile。
-- **版本升级状态行**(abb 式状态机):
+菜单就是**实例列表**：每个实例一个子菜单，所有实例一律平等——没有“全局服务”行，
+也没有哪个实例被当作默认实例。
+
+- **实例子菜单**，标题 `名称 — 127.0.0.1:<端口>`：
+  - 状态行（只读）：`运行中 · 健康` / `运行中 · /healthz 无响应` / `已停止`；
+    配置读不出来时显示原因；配置为 memory 后端的实例额外标注「内存后端(数据不落盘)」。
+  - **一个动词行**：按实时状态显示「启动」或「停止」；点击时再以端口探测决定动作，
+    标签与动作不会不一致。
+  - **打开 Web UI**：打开该实例自己的 `http://<listen>/`（通配监听映射到回环）。
+  - **打开日志**：打开该实例的 `server.log`。
+  动作统一走 `walgit service <verb> --instance <name>`（pidfile/日志按实例隔离）；
+  一个实例配置坏、起不来或不通只影响它自己那一行。
+- **旧式单实例配置自动纳管**：启动时若 `<state dir>/walgit.toml` 存在且尚未登记，
+  托盘在建菜单之前完成一次性迁移——先 `walgit instance add default --config-file …`
+  （只校验配置、写注册表，不动在跑的旧服务），成功后再停旧单实例服务、以实例方式启动；
+  任一步失败都按相反顺序回滚（撤销登记、必要时重启旧服务），并在备注里说明原因。
+  迁移后 `default` 就是一个普通实例，与其它实例完全平级，没有特权入口。
+  - 旧服务若由 launchd 等外部 supervisor 托管（停掉会被拉回），托盘不擅自停用它：
+    备注里点名该 job，先 `launchctl bootout`/`disable` 再启动托盘。
+  - 空注册表时显示“未登记实例 — `walgit instance add …`”。
+- **版本/升级行**（托盘级，与实例无关，abb 式状态机）：
   `版本 <version> · 检查更新…` → `正在检查更新…` → `已是最新 ✓(点击重查)`
   → `⬆️ 下载并升级到 v<version>(当前 <version>)` 或 `⬆️ 从源码升级到 <sha>`
   → `升级中… · 下载/校验/换装` → 成功回「已是最新」/ 失败保留旧版本
-- **打开 Web UI**:直接打开页面(三平台一致)
 - **退出托盘(服务保持运行)**
+- **Windows**：实例的启动/停止行显示“不支持”并禁用——任务计划程序只承载一个
+  `walgit` 任务(D48)，Windows 的多实例需要每个实例各自的任务（未实现）。
+
+注册表由 `walgit instance add|list|show|remove` 维护；托盘只读
+`walgit instance list --format json`，**从不解析或改写实例的 walgit 配置内容**。
+菜单在托盘启动时读取注册表；旧配置的迁移发生在建菜单之前，所以 `default` 一出现就是普通行。
 
 > macOS 入口(D63,取代 #197 的 Dock 方案):App Bundle 声明 `LSUIElement=true`,
 > 托盘只驻留**菜单栏**,不占 Dock、不进 Cmd+Tab——它就是一个后台 agent。
@@ -35,7 +56,72 @@
 > 运行时的 activation policy 也设成 `Accessory`,所以裸 `cargo run`(没有
 > Info.plist)同样不弹 Dock 图标。
 
+### 多实例的语义与限制
+
+- **注册表边界**:`~/.walgit/instances.toml` 管本机**服务实例**(host instance);
+  `wg` 的 `client-instances.toml` 管**远端 profile**(client instance,连哪台服务器/
+  用哪个账户)。两者是不同信任边界,保持分离、不双写;将来只做单向导入。
+- **名字与路径**:实例名 1..=64 个 `[A-Za-z0-9._-]`、首字符字母数字、不能 `.`/`..`;
+  config/state_dir 入库前展开 `~` 并转绝对路径。名字会变成路径,穿越名会被拒绝。
+- **冲突**:两个实例不得共用 config、监听地址或 `[cache]` 目录;`instance add` 时
+  加载两份配置文档核对,`WALGIT__*`/`PORT` 环境覆盖不参与判断。
+- **动作与守卫**:任何动作在途时全部实例行禁用(同一个 busy 守卫);状态行每次重建时
+  重新探测(监听 + `/healthz`),不会停在旧状态。
+- **env 与凭据**:`service --instance start` 剔除继承的 `PORT`/`WALGIT__*`,只按实例
+  config 文档运行;对象存储凭据优先 `<state_dir>/.r2-credentials`,否则回退部署目录
+  同名文件。`stop` 发信号前用 `ps` 校验 pid 确实是 walgit 进程,pidfile 不再等于
+  杀任意同用户进程。
+- **删除**:`walgit instance remove <name>` 在实例仍监听时拒绝(先 stop,或 `--force`);
+  注册表写入带锁文件,损坏时 `walgit instance reset` 把文件挪到
+  `.broken-<ts>` 而不是删除。
+- **Windows**:`walgit service --instance` 会被明确拒绝——任务计划程序只承载一个
+  `walgit` 任务(D48);托盘里实例的启动/停止行在 Windows 上显示为不支持并禁用。
+- 注册表在托盘启动时读取一次;增删实例后重启托盘生效。
+- 托盘调用 `walgit instance list --format json` 只读 stdout,CLI 的 stderr 警告不会
+  再把解析打坏(否则托盘会显示零实例)。
+
+## 托管技能包（Claude Code）
+
+托盘启动时（除非停用）安装两个**跨智能体共享**的技能。两层结构，与钉钉等技能同构：
+
+- **共享层（唯一事实源）**：`<home>/.agents/skills/<name>/SKILL.md`
+  （环境提供绝对路径的 `AGENTS_HOME` 时用它作根，否则 `~/.agents`）。
+- **发现层**：`CLAUDE_CONFIG_DIR/skills/<name>`（默认 `~/.claude/skills`，
+  Windows `%USERPROFILE%\.claude\skills`）是**相对软链**
+  `../../.agents/skills/<name>`；Claude Code 按自己的约定发现它。
+
+安装的两个技能：
+
+- `walgit-instances` —— 本机实例配置：注册表格式、`walgit instance` /
+  `walgit service --instance`、`[store]`（S3/R2 endpoint、bucket、凭据位置）、
+  自助注册与常见故障；
+- `wg` —— 协作命令（collab/principal/ci/mcp/auth）。
+
+正文分别来自仓库的 `skills/walgit-instances/SKILL.md` 与 `skills/wg/SKILL.md`，
+构建时 `include_str!` 进二进制（运行时不依赖检出，也没有第二份副本）。
+
+**版本与冲突**：每份共享层文件最后一行是
+`<!-- walgit-tray-skill: sha256=<正文哈希>; app=<版本> -->`。缺失则写；内容相同
+不动；旧版且正文哈希与标记一致才更新；用户改过、标记后追加、无标记、非普通文件
+或符号链接时**不覆盖**，菜单显示「有用户修改」。发现层是软链且指向共享层则保持；
+指向别处、或是个真实目录时保留原样并报冲突——只有一个例外：**只含我们 pristine
+副本的真实目录**（Windows 无软链权限时的回退形态）会被重试链接，仍不行则原子刷新
+副本，菜单显示「副本同步 / 已安装(副本) / 已更新(副本)」，不报用户修改。共享层目录/文件若本身是软链同样拒绝，
+写入走同目录临时文件 + rename。
+
+**迁移**：旧版本（只写 `~/.claude/skills` 真实目录）首次运行新托盘时，带合法标记
+的真实目录会被搬到共享层、原位置换成软链；无标记或用户改过的目录保留不动并提示。
+
+标记里的 sha256 是**完整性**校验（判断“是不是我们写的那份”），不是签名：刻意伪造
+一个自洽标记等同于自己改文件，托盘会把它当作我们的版本；这不会带来越权（只能写
+这两个技能目录）。
+
+菜单：`安装/更新技能包 · <状态>` 手动执行一次；`停止自动安装技能包` /
+`恢复自动安装技能包` 切换启动时自动安装（标记文件
+`<状态目录>/skill-autoupdate-off`）。
+
 ## 升级语义
+
 
 自动的只有「检测」:启动 30 秒后、此后每 30 分钟检查一次。macOS App Bundle
 与 Windows 安装目录用已安装 app 版本比对 GitHub latest release(机器上不需要

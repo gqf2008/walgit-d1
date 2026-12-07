@@ -31,7 +31,7 @@ pub async fn list(
     }
     let principal = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(|e| ApiError::from(e).git_lane())?;
     // This principal tried bundle-uri (see `smart::bundle_fallback_allowed`).
@@ -121,7 +121,7 @@ pub async fn object(
 ) -> Result<Response, ApiError> {
     let _ = st
         .auth
-        .require_read(headers)
+        .require_read_repo(headers, route.id.owner())
         .await
         .map_err(|e| ApiError::from(e).git_lane())?;
     let handle = open_repo(st, &route.id, false).await?;

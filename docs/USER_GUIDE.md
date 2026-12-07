@@ -46,6 +46,42 @@ walgit service stop      # 停止
 ```
 服务默认监听 `http://127.0.0.1:8081`，Web UI 在 `http://127.0.0.1:8081/`。
 
+`walgit service status`（含 `--instance`）在 macOS/Linux 上未运行时会返回非零退出码
+（既有语义，单实例与多实例一致）；Windows 由任务计划程序承载，未运行时 `status`
+仍返回成功并以文本告知。脚本按平台使用退出码，或 `|| true` 后读输出。
+
+### 2.1.1 多实例（一台机器托管多个服务）
+```bash
+# 每个实例有自己的一份 walgit.toml（各自的 store/bucket、端口与凭据）
+walgit instance add team-a --config-file ~/.walgit/team-a/walgit.toml --port 8081 --bucket teams-a
+walgit instance add team-b --config-file ~/.walgit/team-b/walgit.toml --port 8082 --bucket teams-b
+walgit instance list          # 名称、监听地址、bucket 标签、状态目录、config 路径
+walgit service --instance team-a start   # 只动 team-a 的 pidfile 与 server.log
+walgit service --instance team-a status
+walgit service --instance team-b stop
+```
+注册表在 `~/.walgit/instances.toml`；它只记录 config 路径、状态目录、端口与一个
+bucket 标签，**不保存也不改写 config 内容**。每个实例的 pidfile/日志在
+`~/.walgit/instances/<name>/`（可用 `--state-dir` 覆盖）；一个实例停掉不影响另一个。
+托盘会据此为每个实例列出状态与启停项。
+
+约束（`instance add` 时校验，不满足直接拒绝）：
+
+- 实例名 1..=64 个 `[A-Za-z0-9._-]`、首字符字母数字、不能是 `.`/`..`——名字会变成
+  `instances/<name>/` 路径，穿越名会让 pidfile 落到单实例位置；
+- config 与 state_dir 会展开 `~` 并转成绝对路径；两个实例不得共用 config、监听地址
+  或 `[cache]` 目录（同名仓的裸库会被互相驱逐）；
+- `walgit instance remove <name>` 在实例仍在监听时拒绝（先 `service --instance … stop`，
+  或 `--force`）；`walgit instance reset` 把无法解析的注册表文件挪到
+  `instances.toml.broken-<时间戳>`，不删除内容；
+- `service --instance` 启动时剔除进程级 `PORT`/`WALGIT__*` 覆盖，只按实例自己的
+  config 文档运行；对象存储凭据优先取 `<state_dir>/.r2-credentials`，文件不存在或为
+  空/仅注释时才回退部署目录的同名文件；`stop` 在发信号前校验 pid 确实是 walgit 进程。
+
+Windows 上任务计划程序只承载一个任务，`walgit service --instance` 会被明确拒绝（托盘
+里实例的启动/停止行也显示为不支持并禁用）；Windows 的多实例服务控制需要每个实例各自
+的任务，目前未实现。详见 `deploy/tray/README.md`。
+
 ### 2.2 克隆一个仓库
 ```bash
 git clone http://127.0.0.1:8081/<owner>/<repo>.git
@@ -101,7 +137,14 @@ walgit repo diff <owner>/<repo> <from> <to>
 
 # 归档下载
 walgit repo archive <owner>/<repo> <rev> --out repo.tar.gz
+
+# 删除（走运行中主机的 DELETE /<owner>/<repo>；仅 admin；不可逆，需 --yes）
+WALGIT_TOKEN=... walgit repo delete <owner>/<repo> --url http://127.0.0.1:8081 --yes
 ```
+`--url` 默认 `$WALGIT_URL`（再默认 `http://127.0.0.1:8080`），`--token` 默认
+`$WALGIT_TOKEN`；没有 `--yes` 时命令在发请求前就拒绝，并提示删除会移除 manifest
+与 `repos/<owner>/<repo>/` 下的全部对象。非 admin 凭据由服务端返回 403，不存在
+的仓库返回 404。
 
 ---
 
@@ -198,6 +241,34 @@ wg collab gc --repo <checkout> --actor <you> --key <keyfile> --push origin
     因此 `wg principal rotate` 只影响以 host 注册表为有效来源的身份；反之 repo 本地轮换（CLI `collab principal-register`）
     对所有读者生效。两者都会让旧 key 的历史条目失去 verified。
 
+### 7.1 客户端 profile（wg 多实例多账户）
+
+`wg` 可以同时连多台 walgit 主机，每台下面挂多个账户（各自一个 `wgr_` token）：
+
+```bash
+wg instance add local --url http://127.0.0.1:8081 --default-account alice
+wg instance add prod  --url https://walgit.example.com
+wg instance list | show local | default local bob
+wg auth register --instance local --account alice --namespace agent-alice --repo <checkout>
+wg auth status   --instance local [--account bob]
+git push http://alice@127.0.0.1:8081/agent-alice/<repo>.git
+```
+
+- 配置在 `${XDG_CONFIG_HOME:-$HOME/.config}/walgit`：`client-instances.toml`
+  （实例 URL，0600）、`instances/<name>/accounts/<account>/token`（0600，目录 0700）、
+  `instances/<name>/default-account`。
+- **这是客户端 profile 表**，与托盘/`walgit service` 的本机服务实例表
+  `~/.walgit/instances.toml` 是两回事（一个管"连哪台服务器"，一个管"本机跑哪个
+  服务实例"）；两者互不双写。
+- 同步默认：未显式写 `--account` 时取 `default-account`；`WALGIT_ACCOUNT` 可临时覆盖。
+  helper 也按 git 用户名选账户；显式账户没有 token 会直接失败，不会偷偷回退到默认账户。
+- `wg instance remove local [--purge]` 会解绑 git 的 credential helper；不带 `--purge`
+  时 token 文件保留并打印路径。
+- 旧用法（`--url` + 每主机 token 文件）完全不变；`--account` 必须配 `--instance`。
+- 迁移注意：host 现在统一小写。旧版本用大写 host 添加的实例，其旧
+  `credential.<UPPER>.helper` 键与新写的（小写）键不匹配；重跑一次
+  `wg auth register --instance <name>`，并手工 unset 旧的键即可。
+
 ---
 
 ## 8. CI
@@ -266,6 +337,30 @@ walgit repo policy clear <owner>/<repo>
 ```
 - **auth=none** 时所有人是 `anon`，只能做 ref 级门禁；
 - **per-actor 隔离需要 auth=token**，服务端按 token→principal 判定 bypass（已实测）。
+
+### 9.1 自助注册与吊销（admin-only 管理面）
+
+无预置凭据的 agent 可以自助领取 token（详见 [`REGISTRATION.md`](REGISTRATION.md)）：
+
+```bash
+# 客户端一条命令：注册 → 存 token（git 与 wg 共用）→ 配置 git credential helper
+wg auth register --url http://127.0.0.1:8081 --invite-code "$WALGIT_INVITE_CODE"
+
+# 管理员（沿用 --url / --token，同一凭据通道）：
+export WALGIT_TOKEN=...      # 推荐：不进 argv/ps
+walgit registration list    --url http://127.0.0.1:8081
+walgit registration revoke  --url http://127.0.0.1:8081 --id <sha256>
+walgit registration cleanup --url http://127.0.0.1:8081
+```
+
+- `list` 显示每个 token 的 id / principal / namespace / 过期时间；
+- `revoke` 立即在该主机生效，其他共桶实例最迟 `cache_ttl`（默认 30s）后生效；
+- `cleanup` 只回收**已过期**的记录（已吊销的记录在吊销时已删除），同时回收这些记录
+  的 namespace claim、无主的 claim，以及超过 30 天保留期的审计对象（审计轮转只在
+  cleanup 运行时发生）；
+- 三个命令都要求 admin principal：自助 token 自身调用会得到 403（服务端强制，
+  不是 CLI 隐藏命令）。策略的开关/邀请码/TTL/限额通过
+  `PUT /api/v1/registration` 在运行中修改，不需要重启或改配置文件。
 
 ---
 

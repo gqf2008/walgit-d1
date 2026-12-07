@@ -163,20 +163,48 @@ pub fn write_private_file(alloc: std.mem.Allocator, io: Io, path: []const u8, by
 pub fn make_private_dir(alloc: std.mem.Allocator, io: Io, dir: []const u8) !void {
     _ = alloc;
     var d = std.Io.Dir.cwd();
-    if (d.createDirPathOpen(io, dir, .{})) |_| {} else |e| switch (e) {
-        error.PathAlreadyExists => {},
+    // Keep the create-open handle instead of leaking it and reopening. On
+    // Linux, `openDir` with `iterate = false` uses O_PATH and the std
+    // `setPermissions` lane then calls fchmod on that handle; fchmod rejects
+    // O_PATH with EBADF, which Zig 0.17 treats as a programmer-bug panic (not
+    // a catchable error). An iterable handle is a regular directory fd and is
+    // safe to fchmod, including under the tests' concurrent runner.
+    var dir_handle = d.createDirPathOpen(io, dir, .{ .open_options = .{ .iterate = true } }) catch |e| switch (e) {
+        error.PathAlreadyExists => d.openDir(io, dir, .{ .iterate = true }) catch return error.WriteFailed,
         else => return error.WriteFailed,
-    }
-    // POSIX chmod on the directory handle (`std.Io.Dir.setPermissions` is the
-    // 0.17 lane; the old `@hasDecl` probe never fired). On Windows the mode
-    // bits do not exist — the 0600 files still protect the seed.
+    };
+    defer dir_handle.close(io);
+    // On Windows the mode bits do not exist — the 0600 files still protect
+    // the seed.
     if (@import("builtin").os.tag == .windows) {
         return;
     } else {
-        var dir_handle = d.openDir(io, dir, .{}) catch return;
-        defer dir_handle.close(io);
         dir_handle.setPermissions(io, std.Io.File.Permissions.fromMode(0o700)) catch {};
     }
+}
+
+test "make_private_dir opens a real directory handle and applies 0700" {
+    const t = std.testing;
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var nonce_bytes: [16]u8 = undefined;
+    io.random(&nonce_bytes);
+    const nonce = util.to_hex(t.allocator, &nonce_bytes);
+    defer t.allocator.free(nonce);
+    const path = try std.fmt.allocPrint(t.allocator, "/tmp/wg-private-dir-{s}", .{nonce});
+    defer t.allocator.free(path);
+    defer std.Io.Dir.cwd().deleteTree(io, path) catch {};
+
+    try make_private_dir(t.allocator, io, path);
+    // A second call exercises the existing-directory branch (the old second
+    // open + O_PATH fchmod is what panicked on Linux).
+    try make_private_dir(t.allocator, io, path);
+
+    var d = std.Io.Dir.cwd();
+    const st = try d.statFile(io, path, .{});
+    try t.expectEqual(@as(std.posix.mode_t, 0o700), st.permissions.toMode() & 0o777);
 }
 
 /// 16 random bytes hex — the inbox `<entry-seg>` (§3.1: any unique

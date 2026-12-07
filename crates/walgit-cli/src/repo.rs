@@ -17,7 +17,8 @@ pub async fn run(action: RepoAction, cfg: &Arc<Config>) -> Result<()> {
     // Issue #61: the HTTP read surface runs against a running host — no
     // bucket credentials, no local cache dir. Everything else stays
     // store-direct (the maintaining-host shape).
-    if let RepoAction::Refs { .. }
+    if let RepoAction::Delete { .. }
+    | RepoAction::Refs { .. }
     | RepoAction::Ref { .. }
     | RepoAction::MergeBase { .. }
     | RepoAction::Diff { .. }
@@ -116,7 +117,8 @@ pub async fn run(action: RepoAction, cfg: &Arc<Config>) -> Result<()> {
         RepoAction::Settings { .. } => unreachable!(),
         // Host-backed reads never reach here: `repo::run` routes them to
         // `http::run` before the store is opened.
-        RepoAction::Refs { .. }
+        RepoAction::Delete { .. }
+        | RepoAction::Refs { .. }
         | RepoAction::Ref { .. }
         | RepoAction::MergeBase { .. }
         | RepoAction::Diff { .. }
@@ -291,6 +293,46 @@ mod http {
             }
         }
         Ok(())
+    }
+
+    /// `DELETE /{owner}/{name}` — admin-only and irreversible. The server
+    /// removes the manifest and every object under the repo prefix; a `--yes`
+    /// gate is enforced here so a mistyped argument cannot delete a repo.
+    async fn delete_repo(repo: &str, conn: &Conn, yes: bool) -> Result<()> {
+        let (owner, name) = parse_repo_id(repo)?;
+        if !yes {
+            bail!(
+                "refusing to delete {owner}/{name}: this removes the manifest and every object under \
+                 repos/{owner}/{name}/ and cannot be undone. Re-run with --yes to confirm."
+            );
+        }
+        let token = conn.token.as_deref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "deleting {owner}/{name} needs an admin token: pass --token or set WALGIT_TOKEN"
+            )
+        })?;
+        let url = format!("{}/{owner}/{name}", base(conn));
+        let resp = reqwest::Client::new()
+            .delete(&url)
+            .bearer_auth(token)
+            .send()
+            .await?;
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        match status.as_u16() {
+            204 | 200 | 202 => {
+                println!("deleted {owner}/{name}");
+                Ok(())
+            }
+            401 => bail!(
+                "HTTP 401 from {url} — an admin credential is required; pass --token or set WALGIT_TOKEN"
+            ),
+            403 => {
+                bail!("HTTP 403 from {url} — the token authenticated but is not an admin principal")
+            }
+            404 => bail!("no such repository: {owner}/{name}"),
+            other => bail!("HTTP {other} from {url}\n{body}"),
+        }
     }
 
     pub async fn run(action: RepoAction) -> Result<()> {
@@ -486,6 +528,7 @@ mod http {
                     print_json(&conn, &format!("/api/v1/owners/{}/repos", enc(&o, false))).await
                 }
             },
+            RepoAction::Delete { repo, conn, yes } => delete_repo(&repo, &conn, yes).await,
             // repo::run filters the store-backed actions out before calling
             // here; an anyhow message instead of a panic keeps the binary
             // honest even if that filter ever drifts.

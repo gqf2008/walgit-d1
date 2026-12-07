@@ -231,6 +231,7 @@ mod tests {
             write: true,
             admin: false,
             anonymous: false,
+            namespace: None,
         };
         receive_pack(
             broker_url,
