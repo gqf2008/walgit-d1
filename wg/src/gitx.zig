@@ -232,15 +232,19 @@ pub fn push(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: []const 
     }
 }
 
-/// The watch/gc fetch: entries and meta only — deliberately NOT
+/// The watch/claim/gc fetch: entries and meta only — deliberately NOT
 /// `refs/collab/ci-artifacts/*` (those blobs are up to 16 MiB each and are
-/// pulled on demand). `--prune` lets remote deletions (revoked registry
-/// refs, folded inbox refs) vanish locally, so a revoked key stops
-/// verifying in long-lived checkouts (§11.1).
+/// pulled on demand).
+///
+/// **No `--prune`** (card `openmir2-wg-collab-claim-prunes-origin`): with a
+/// wildcard refspec, one fetch against a momentarily incomplete
+/// advertisement deletes the whole local `refs/collab/{inbox,meta}/*` cache
+/// (observed 2026-12-07: 15,958 → 0 refs within two minutes, from
+/// concurrent readers). A read path must never delete a local ref.
 pub fn fetch_collab(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: []const u8) Error!void {
     _ = try run_ok(alloc, io, repo, &.{
         "fetch",                                    "-q",
-        "--prune",                                  remote,
+        remote,
         "+refs/collab/inbox/*:refs/collab/inbox/*", "+refs/collab/meta/*:refs/collab/meta/*",
     });
 }
@@ -252,7 +256,7 @@ pub fn fetch_collab(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: 
 pub fn fetch_collab_bounded(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: []const u8) Error!void {
     _ = try run_ok_timeout(alloc, io, repo, &.{
         "fetch",                                    "-q",
-        "--prune",                                  remote,
+        remote,
         "+refs/collab/inbox/*:refs/collab/inbox/*", "+refs/collab/meta/*:refs/collab/meta/*",
     }, NET_TIMEOUT);
 }
