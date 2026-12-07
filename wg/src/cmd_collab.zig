@@ -155,7 +155,7 @@ pub fn entry_value(alloc: std.mem.Allocator, e: *const Entry) Value {
 pub fn thread_heads(c: *Ctx, p: *args.Parsed) !u8 {
     const repo = p.get("repo", ".");
     const reader = collabreader.Reader.init(c.alloc, c.io, repo);
-    const loaded = try reader.load(c.alloc);
+    const loaded = try thread_heads_load(collabreader.Reader.load, &reader, c.alloc);
     const heads = try collab.thread_head_map(c.alloc, loaded.entries);
     var o = jsonio.new_object();
     for (heads) |h| {
@@ -163,6 +163,19 @@ pub fn thread_heads(c: *Ctx, p: *args.Parsed) !u8 {
     }
     c.stdout_line(jsonio.to_string(c.alloc, .{ .object = o }));
     return 0;
+}
+
+/// `thread-heads` 的读入口必须 fail-closed：它的输出被脚本当作 `--parent` 回读，
+/// 读失败若被降级成空文档（`{}` 或空行），下一条就会签成根。`loader` 用 comptime
+/// 参数注入，牙才能喂一个失败读（卡 openmir2-wg-entry-empty-parent-on-read-fail）。
+fn thread_heads_load(comptime loader: anytype, reader: *const collabreader.Reader, alloc: std.mem.Allocator) anyerror!collabreader.Loaded {
+    return loader(reader, alloc) catch |err| {
+        std.debug.print(
+            "wg: thread-heads: reading refs/collab/* failed ({t}) — the result cannot serve as a --parent readback; fetch refs/collab/* and retry\n",
+            .{err},
+        );
+        return error.ThreadReadFailed;
+    };
 }
 
 pub fn pr(c: *Ctx, p: *args.Parsed) !u8 {
@@ -411,6 +424,18 @@ pub fn entry(c: *Ctx, p: *args.Parsed) !u8 {
         .body = .{ .object = body },
         .sig = "",
     };
+
+    // **Kind-aware root rule** (D1_PROTOCOL §6.1/§8.4)：只有 `issue` / `card_claim`
+    // 是根条目。其余 kind 拿到空 parent，绝大多数是 `--parent "$(…)"` 的回读失败
+    // （读空/读错被 shell 降级成 ""）；放行会签成第二个根（幽灵卡，卡
+    // openmir2-wg-entry-empty-parent-on-read-fail）。在签名/写 blob 之前拒绝。
+    if (collab.entry_parent_gate(e.kind, e.parent) != .ok) {
+        std.debug.print(
+            "wg: kind {s} is not a root kind — an empty parent is only allowed for issue and card_claim; parent is not a visible collab entry here (an empty --parent usually means the readback that produces it failed), so nothing was signed or pushed\n",
+            .{e.kind},
+        );
+        return error.ParentRequired;
+    }
 
     // The write-side done gate (§7.5): identical to the server's — the
     // thread must be at needs-review with a verified non-author approve.
@@ -1432,4 +1457,14 @@ fn exec_sh(c: *Ctx, cmd: []const u8, stdin_text: []const u8, child_env: *std.pro
         .exited => |code| if (code != 0) return error.ExecFailed,
         else => return error.ExecFailed,
     }
+}
+
+test "thread-heads fails closed when the collab read fails" {
+    const Boom = struct {
+        fn load(_: *const collabreader.Reader, _: std.mem.Allocator) anyerror!collabreader.Loaded {
+            return error.GitFailed;
+        }
+    };
+    const reader = collabreader.Reader.init(std.testing.allocator, undefined, ".");
+    try std.testing.expectError(error.ThreadReadFailed, thread_heads_load(Boom.load, &reader, std.testing.allocator));
 }
