@@ -1001,7 +1001,64 @@ pub fn gc(c: *Ctx, p: *args.Parsed) !u8 {
     return 0;
 }
 
+/// Upper bound on refs per delete chunk. The real budget is
+/// `GC_DELETE_ARGV_BUDGET`: a fixed count of 500 serialised to ≈89 KiB of
+/// command line and died inside CreateProcessW's 32767-unit limit as a bare
+/// `SpawnFailed` before git ran (card wg-collab-gc-spawnfailed).
 const GC_DELETE_CHUNK: usize = 500;
+/// Command-line byte budget for one delete push (refspecs + leases +
+/// separators), with headroom for `git -C <repo> push <remote>` and quoting
+/// under the 32767-unit Windows limit.
+const GC_DELETE_ARGV_BUDGET: usize = 24 * 1024;
+
+/// One contiguous slice of the delete list that fits `GC_DELETE_ARGV_BUDGET`.
+const DeleteChunk = struct { start: usize, end: usize };
+
+/// Bytes one delete ref adds to the push command line: the `:<name>` refspec,
+/// the `--force-with-lease=<name>:<oid>` option, and two argv separators.
+fn deleteRefCost(name: []const u8, oid: []const u8) usize {
+    return (1 + name.len) + ("--force-with-lease=".len + name.len + 1 + oid.len) + 2;
+}
+
+/// Plan the delete pushes by *bytes*, not by count: every chunk except a
+/// lone-ref overflow stays within `budget`, never exceeds `max_refs`, is
+/// non-empty, and the chunks cover the list contiguously.
+fn planDeleteChunks(
+    alloc: std.mem.Allocator,
+    deletes: []const gitx.RefTip,
+    base_bytes: usize,
+    budget: usize,
+    max_refs: usize,
+) ![]DeleteChunk {
+    var chunks: util.List(DeleteChunk) = .init(alloc);
+    errdefer chunks.deinit();
+    var start: usize = 0;
+    while (start < deletes.len) {
+        var bytes = base_bytes;
+        var end = start;
+        while (end < deletes.len and end - start < max_refs) {
+            const cost = deleteRefCost(deletes[end].name, deletes[end].oid);
+            if (end > start and bytes + cost > budget) break;
+            bytes += cost;
+            end += 1;
+        }
+        try chunks.append(.{ .start = start, .end = end });
+        start = end;
+    }
+    return chunks.to_owned_slice();
+}
+
+/// The delete-phase pusher. Production always calls `gitx.push`; tests swap in
+/// a deterministic failure (same injection style as `thread_heads_load`).
+const DeletePusher = *const fn (std.mem.Allocator, Io, []const u8, []const u8, gitx.PushOptions) anyerror!void;
+var test_delete_pusher: ?DeletePusher = null;
+
+fn push_delete_chunk(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: []const u8, opts: gitx.PushOptions) !void {
+    if (comptime @import("builtin").is_test) {
+        if (test_delete_pusher) |p| return p(alloc, io, repo, remote, opts);
+    }
+    return gitx.push(alloc, io, repo, remote, opts);
+}
 
 fn gc_inner(c: *Ctx, repo: []const u8, actor: []const u8, key_path: []const u8, push: ?[]const u8, truncate: bool) !void {
     try identity.ref_segment("gc.actor", actor);
@@ -1150,22 +1207,24 @@ fn gc_inner(c: *Ctx, repo: []const u8, actor: []const u8, key_path: []const u8, 
                 }
             }
         }
-        var i: usize = 0;
-        while (i < deletes.items.len) {
-            const end = @min(i + GC_DELETE_CHUNK, deletes.items.len);
+        // Byte budget, not a ref count: 500 refs serialised to ≈89 KiB of
+        // argv, over CreateProcessW's 32767-unit limit, and the spawn failed
+        // before git ran (card wg-collab-gc-spawnfailed).
+        const base_bytes = "git".len + 1 + "-C".len + 1 + repo.len + 1 + "push".len + 1 + remote.len + 1;
+        const chunks = try planDeleteChunks(c.alloc, deletes.items, base_bytes, GC_DELETE_ARGV_BUDGET, GC_DELETE_CHUNK);
+        for (chunks) |chunk| {
             var specs: util.List([]const u8) = .init(c.alloc);
             var leases: util.List([]const u8) = .init(c.alloc);
-            for (deletes.items[i..end]) |d| {
+            for (deletes.items[chunk.start..chunk.end]) |d| {
                 const ds = try std.fmt.allocPrint(c.alloc, ":{s}", .{d.name});
                 const dl = try std.fmt.allocPrint(c.alloc, "{s}:{s}", .{ d.name, d.oid });
                 try specs.append(ds);
                 try leases.append(dl);
             }
-            gitx.push(c.alloc, c.io, repo, remote, .{ .refspecs = specs.items, .leases = leases.items }) catch |err| {
+            push_delete_chunk(c.alloc, c.io, repo, remote, .{ .refspecs = specs.items, .leases = leases.items }) catch |err| {
                 std.debug.print("wg: delete folded inbox refs; re-run `wg collab gc` to converge (idempotent): {t}\n", .{err});
                 return err;
             };
-            i = end;
         }
         // Mirror the fold locally so this checkout aggregates the folded
         // shape immediately.
@@ -1559,4 +1618,282 @@ test "principal fetch fails closed on an empty advertisement or an unreachable r
     // An unreachable remote is an error, not an empty registry.
     try T.expectError(error.GitFailed, fetch_principals(a, T.io, local, "no-such-remote"));
     try T.expect(try gitx.ref_exists(a, T.io, local, "refs/walgit/principals/dave"));
+}
+
+// ---- gc delete-chunk tests ------------------------------------------------------------------
+
+/// A fixture's paths and identity, built under `.zig-cache/tmp/<sub>` (tests
+/// run with the project root as cwd, like `tmpDir` assumes).
+const GcFixture = struct {
+    root: []const u8,
+    repo: []const u8,
+    remote: []const u8,
+    key_path: []const u8,
+    principal: []const u8,
+    kp: entry_mod.SigningKey,
+};
+
+fn tgitCode(alloc: std.mem.Allocator, io: Io, cwd: ?[]const u8, argv: []const []const u8) !u8 {
+    var full: util.List([]const u8) = .init(alloc);
+    defer full.deinit();
+    try full.append("git");
+    if (cwd) |d| {
+        try full.append("-C");
+        try full.append(d);
+    }
+    try full.append_slice(argv);
+    const res = try std.process.run(alloc, io, .{ .argv = full.items, .timeout = .none });
+    return switch (res.term) {
+        .exited => |c| c,
+        else => 255,
+    };
+}
+
+fn tgit(alloc: std.mem.Allocator, io: Io, cwd: ?[]const u8, argv: []const []const u8) ![]const u8 {
+    var full: util.List([]const u8) = .init(alloc);
+    defer full.deinit();
+    try full.append("git");
+    if (cwd) |d| {
+        try full.append("-C");
+        try full.append(d);
+    }
+    try full.append_slice(argv);
+    const res = try std.process.run(alloc, io, .{ .argv = full.items, .timeout = .none });
+    const code = switch (res.term) {
+        .exited => |c| c,
+        else => 255,
+    };
+    if (code != 0) {
+        std.debug.print("fixture git {s} exit {d}: {s}\n", .{ argv[0], code, std.mem.trim(u8, res.stderr, " \t\r\n") });
+        return error.TestGitFailed;
+    }
+    return res.stdout;
+}
+
+fn makeGcFixture(alloc: std.mem.Allocator, io: Io, sub: []const u8) !GcFixture {
+    const repo_rel = try std.fs.path.join(alloc, &.{ ".zig-cache", "tmp", sub, "repo" });
+    try std.Io.Dir.cwd().createDirPath(io, repo_rel);
+    _ = try tgit(alloc, io, null, &.{ "init", "-q", "-b", "main", repo_rel });
+    // Absolute paths: `git -C <repo> push <path>` resolves <path> against the
+    // repository, so a relative remote would point inside the repo.
+    const top = try tgit(alloc, io, repo_rel, &.{ "rev-parse", "--show-toplevel" });
+    const repo = try alloc.dupe(u8, std.mem.trim(u8, top, &std.ascii.whitespace));
+    const root = std.fs.path.dirname(repo).?;
+    const remote = try std.fs.path.join(alloc, &.{ root, "remote.git" });
+    _ = try tgit(alloc, io, null, &.{ "init", "-q", "--bare", remote });
+    _ = try tgit(alloc, io, repo, &.{ "config", "user.email", "t@example.invalid" });
+    _ = try tgit(alloc, io, repo, &.{ "config", "user.name", "t" });
+
+    var seed: [32]u8 = undefined;
+    @memset(&seed, 0x42);
+    const kp = try entry_mod.SigningKey.generateDeterministic(seed);
+    const key_path = try std.fs.path.join(alloc, &.{ root, "key.hex" });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = key_path, .data = util.to_hex(alloc, &seed) });
+
+    const principal = "gc-fixture";
+    var env = std.process.Environ.Map.init(alloc);
+    var c = Ctx{ .alloc = alloc, .io = io, .env = &env };
+    _ = try publish_principal(&c, repo, principal, entry_mod.public_key_b64(alloc, kp), null);
+    return .{ .root = root, .repo = repo, .remote = remote, .key_path = key_path, .principal = principal, .kp = kp };
+}
+
+fn addGcEntries(alloc: std.mem.Allocator, io: Io, fx: GcFixture, n: usize) !void {
+    var parent: []const u8 = "";
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        var body = jsonio.new_object();
+        jsonio.obj_put(&body, alloc, "text", .{ .string = "x" });
+        var e = Entry{
+            .version = 1,
+            .kind = "comment",
+            .id = "gc-fixture",
+            .actor = fx.principal,
+            .ts = @intCast(i + 1),
+            .parent = parent,
+            .refs = null,
+            .body = .{ .object = body },
+            .sig = "",
+        };
+        entry_mod.sign_entry(alloc, &e, fx.kp);
+        const content = entry_mod.entry_json(alloc, &e, true);
+        const oid = try gitx.write_blob(alloc, io, fx.repo, content);
+        const ref = try std.fmt.allocPrint(alloc, "refs/collab/inbox/{s}/{s}", .{ fx.principal, identity.entry_uuid(alloc, io) });
+        try gitx.update_ref(alloc, io, fx.repo, ref, oid);
+        parent = try alloc.dupe(u8, oid);
+    }
+}
+
+fn countLines(s: []const u8) usize {
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, s, '\n');
+    while (it.next()) |line| {
+        if (std.mem.trim(u8, line, " \t\r").len > 0) n += 1;
+    }
+    return n;
+}
+
+fn refCount(alloc: std.mem.Allocator, io: Io, cwd: ?[]const u8, git_dir: ?[]const u8, pattern: []const u8) !usize {
+    var argv: util.List([]const u8) = .init(alloc);
+    if (git_dir) |g| {
+        try argv.append_slice(&.{ "--git-dir", g });
+    }
+    try argv.append_slice(&.{ "for-each-ref", "--format=%(refname)", pattern });
+    return countLines(try tgit(alloc, io, cwd, argv.items));
+}
+
+fn refExists(alloc: std.mem.Allocator, io: Io, cwd: ?[]const u8, git_dir: ?[]const u8, name: []const u8) !bool {
+    var argv: util.List([]const u8) = .init(alloc);
+    if (git_dir) |g| {
+        try argv.append_slice(&.{ "--git-dir", g });
+    }
+    try argv.append_slice(&.{ "rev-parse", "--verify", "--quiet", name });
+    return (try tgitCode(alloc, io, cwd, argv.items)) == 0;
+}
+
+/// Read the local inbox refs as `RefTip`s (name + oid).
+fn localInboxRefs(alloc: std.mem.Allocator, io: Io, repo: []const u8) !util.List(gitx.RefTip) {
+    const out = try tgit(alloc, io, repo, &.{ "for-each-ref", "--format=%(refname) %(objectname)", "refs/collab/inbox/" });
+    var tips: util.List(gitx.RefTip) = .init(alloc);
+    var it = std.mem.splitScalar(u8, out, '\n');
+    while (it.next()) |line| {
+        const t = std.mem.trim(u8, line, " \t\r");
+        if (t.len == 0) continue;
+        const sp = std.mem.indexOfScalar(u8, t, ' ') orelse continue;
+        try tips.append(.{ .name = t[0..sp], .oid = t[sp + 1 ..] });
+    }
+    return tips;
+}
+
+fn gcBaseBytes(repo: []const u8, remote: []const u8) usize {
+    return "git".len + 1 + "-C".len + 1 + repo.len + 1 + "push".len + 1 + remote.len + 1;
+}
+
+var failing_pusher_calls: usize = 0;
+
+fn failingPusherOnSecond(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: []const u8, opts: gitx.PushOptions) anyerror!void {
+    failing_pusher_calls += 1;
+    if (failing_pusher_calls == 2) return error.SpawnFailed;
+    return gitx.push(alloc, io, repo, remote, opts);
+}
+
+fn overlongPusher(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: []const u8, _: gitx.PushOptions) anyerror!void {
+    // A real spawn failure through gitx: one argument alone exceeds the
+    // Windows command-line limit, so CreateProcessW never starts git.
+    var huge: [64 * 1024]u8 = undefined;
+    @memset(&huge, 'x');
+    return gitx.push(alloc, io, repo, remote, .{ .refspecs = &.{&huge}, .leases = &.{} });
+}
+
+test "gc delete chunks are planned by command-line bytes" {
+    var arena_state = std.heap.ArenaAllocator.init(T.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // Average and over-long refnames, filled past the critical length.
+    for ([_]usize{ 54, 75, 120 }) |name_len| {
+        var deletes: util.List(gitx.RefTip) = .init(a);
+        const prefix = "refs/collab/inbox/p/";
+        var i: usize = 0;
+        while (i < 400) : (i += 1) {
+            const want = @max(prefix.len + 8, name_len);
+            var name_buf: [160]u8 = undefined;
+            @memset(&name_buf, 'x');
+            @memcpy(name_buf[0..prefix.len], prefix);
+            try deletes.append(.{ .name = try a.dupe(u8, name_buf[0..want]), .oid = "0123456789abcdef0123456789abcdef01234567" });
+        }
+        const base = gcBaseBytes("repo", "origin");
+        const chunks = try planDeleteChunks(a, deletes.items, base, GC_DELETE_ARGV_BUDGET, GC_DELETE_CHUNK);
+        try T.expect(chunks.len >= 2);
+        var expect_start: usize = 0;
+        for (chunks) |ch| {
+            try T.expectEqual(expect_start, ch.start);
+            try T.expect(ch.end > ch.start);
+            var bytes = base;
+            var j = ch.start;
+            while (j < ch.end) : (j += 1) bytes += deleteRefCost(deletes.items[j].name, deletes.items[j].oid);
+            if (ch.end - ch.start > 1) try T.expect(bytes <= GC_DELETE_ARGV_BUDGET);
+            expect_start = ch.end;
+        }
+        try T.expectEqual(deletes.items.len, expect_start);
+    }
+}
+
+test "gc delete spawn failure is diagnosable and local refs stay put" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    const alloc = T.allocator;
+    const io = T.io;
+    var tmp = T.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const fx = try makeGcFixture(a, io, &tmp.sub_path);
+    try addGcEntries(a, io, fx, 300);
+    _ = try tgit(a, io, fx.repo, &.{ "push", "-q", fx.remote, "+refs/collab/inbox/*:refs/collab/inbox/*" });
+
+    test_delete_pusher = overlongPusher;
+    defer test_delete_pusher = null;
+    var env = std.process.Environ.Map.init(a);
+    var c = Ctx{ .alloc = a, .io = io, .env = &env };
+    try T.expectError(error.SpawnFailed, gc_inner(&c, fx.repo, fx.principal, fx.key_path, fx.remote, false));
+
+    // The diagnostic context survived the flattening.
+    try T.expectEqualStrings("git", gitx.last_spawn_argv0);
+    try T.expectEqualStrings("NameTooLong", gitx.last_spawn_error);
+    try T.expect(gitx.last_spawn_argv_bytes > 32 * 1024);
+
+    // Local surfaces untouched.
+    try T.expectEqual(@as(usize, 300), try refCount(a, io, fx.repo, null, "refs/collab/inbox/"));
+    try T.expect(!try refExists(a, io, fx.repo, null, "refs/collab/meta/snapshot"));
+    // The snapshot push precedes the delete phase and already moved the
+    // REMOTE ref: a failure here is not "zero writes" for the remote.
+    try T.expect(try refExists(a, io, null, fx.remote, "refs/collab/meta/snapshot"));
+    // The failed chunk deleted nothing on the remote.
+    try T.expectEqual(@as(usize, 300), try refCount(a, io, null, fx.remote, "refs/collab/inbox/"));
+}
+
+test "gc delete failure stops later chunks and a re-run converges" {
+    const alloc = T.allocator;
+    const io = T.io;
+    var tmp = T.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const fx = try makeGcFixture(a, io, &tmp.sub_path);
+    try addGcEntries(a, io, fx, 300);
+    _ = try tgit(a, io, fx.repo, &.{ "push", "-q", fx.remote, "+refs/collab/inbox/*:refs/collab/inbox/*" });
+
+    // The plan must need more than one chunk for this fixture.
+    const refs = try localInboxRefs(a, io, fx.repo);
+    const chunks = try planDeleteChunks(a, refs.items, gcBaseBytes(fx.repo, fx.remote), GC_DELETE_ARGV_BUDGET, GC_DELETE_CHUNK);
+    try T.expect(chunks.len >= 2);
+    const first_chunk = chunks[0].end - chunks[0].start;
+
+    failing_pusher_calls = 0;
+    test_delete_pusher = failingPusherOnSecond;
+    defer test_delete_pusher = null;
+    var env = std.process.Environ.Map.init(a);
+    var c = Ctx{ .alloc = a, .io = io, .env = &env };
+    try T.expectError(error.SpawnFailed, gc_inner(&c, fx.repo, fx.principal, fx.key_path, fx.remote, false));
+
+    // Exactly the first chunk left the remote; later chunks were not tried.
+    try T.expectEqual(@as(usize, 2), failing_pusher_calls);
+    try T.expectEqual(@as(usize, 300 - first_chunk), try refCount(a, io, null, fx.remote, "refs/collab/inbox/"));
+    // Local refs only mirror after every chunk succeeds.
+    try T.expectEqual(@as(usize, 300), try refCount(a, io, fx.repo, null, "refs/collab/inbox/"));
+    try T.expect(!try refExists(a, io, fx.repo, null, "refs/collab/meta/snapshot"));
+
+    // The documented recovery step: a re-run needs the snapshot baseline the
+    // failed run already pushed, so fetch that single ref first (the gc error
+    // says "fetch and retry"; no wildcard fetch).
+    _ = try tgit(a, io, fx.repo, &.{ "fetch", "-q", fx.remote, "refs/collab/meta/snapshot:refs/collab/meta/snapshot" });
+    // Re-run with the real pusher converges.
+    test_delete_pusher = null;
+    try gc_inner(&c, fx.repo, fx.principal, fx.key_path, fx.remote, false);
+    try T.expectEqual(@as(usize, 0), try refCount(a, io, fx.repo, null, "refs/collab/inbox/"));
+    try T.expectEqual(@as(usize, 0), try refCount(a, io, null, fx.remote, "refs/collab/inbox/"));
+    try T.expect(try refExists(a, io, fx.repo, null, "refs/collab/meta/snapshot"));
+    // And a third run is a no-op (idempotent convergence).
+    try gc_inner(&c, fx.repo, fx.principal, fx.key_path, fx.remote, false);
+    try T.expectEqual(@as(usize, 0), try refCount(a, io, fx.repo, null, "refs/collab/inbox/"));
 }

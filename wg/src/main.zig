@@ -233,6 +233,13 @@ fn eq(a: []const u8, b: []const u8) bool {
 fn report_failure(ctx: *cmd_collab.Ctx, group: []const u8, action: []const u8, err: anyerror) void {
     _ = ctx;
     const gitx = @import("gitx.zig");
+    // A spawn failure happens before git runs, so `git stderr` is necessarily
+    // empty; without this branch the operator saw only "SpawnFailed" (card
+    // wg-collab-gc-spawnfailed).
+    if (err == error.SpawnFailed and gitx.last_spawn_argv0.len > 0) {
+        std.debug.print("wg: {s} {s}: could not start `{s}` ({s}); repo={s} argv_bytes={d} — the command line or the process launch failed before git ran\n", .{ group, action, gitx.last_spawn_argv0, gitx.last_spawn_error, gitx.last_spawn_repo, gitx.last_spawn_argv_bytes });
+        return;
+    }
     if (gitx.last_stderr.len > 0) {
         std.debug.print("wg: {s} {s}: git: {s}\n", .{ group, action, gitx.last_stderr });
         gitx.last_stderr = "";
