@@ -56,7 +56,12 @@ pub const Reader = struct {
     /// the map and objects over `max_bytes` are drained and skipped (the
     /// stream must stay aligned for the objects behind them).
     pub fn blobs_batch(self: *const Reader, oids: []const []const u8, max_bytes: ?usize) gitx.Error!std.StringHashMap([]const u8) {
-        const CHUNK: usize = 512;
+        // 512 × 41B ≈ 21KiB per burst exceeds the Windows anonymous-pipe
+        // buffer: git fills stdout and stops reading stdin while wg is still
+        // writing, so stdin fills too — the read/write interlock this batch
+        // reader exists to avoid (GitFailed after wg's timeout on ~16k inbox
+        // refs). 64 × 41B ≈ 2.6KiB stays inside the buffer on every write.
+        const CHUNK: usize = 64;
         var out = std.StringHashMap([]const u8).init(self.alloc);
         errdefer out.deinit();
         if (oids.len == 0) return out;
@@ -339,7 +344,7 @@ pub fn ensure_actor_key_binding(
     }
     const owner = key_owners(arena, io, repo, principals, key);
     std.debug.print(
-        \\wg: cannot sign as actor {s} with the key at {s}: {s}, and this repository has no collab key registered for {s}, so the signature cannot be checked here (this is a local view, not proof that {s} is unregistered elsewhere). If {s} is registered on the host, run `wg collab principal-fetch` to cache the host registry under refs/walgit/principals/* — writes then verify against the host-registered key. Otherwise register the seed you already hold: `wg join --principal {s} --key <registered seed> --push origin` — `--key` is required, because join without it generates a fresh random seed, and a repo-local registration overrides the host registry, silently shadowing {s}'s host identity (whose past entries then turn unverified). In a fresh clone, fetch the collab refs first (`git fetch <remote> '+refs/collab/*:refs/collab/*'`) so an existing registration is visible
+        \\wg: cannot sign as actor {s} with the key at {s}: {s}, and this repository has no collab key registered for {s}, so the signature cannot be checked here (this is a local view, not proof that {s} is unregistered elsewhere). If {s} is registered on the host, run `wg collab principal-fetch` to cache the repository registry (its remote's refs/collab/meta/principals/*) under refs/walgit/principals/* — writes then verify against the registered key. Otherwise register the seed you already hold: `wg join --principal {s} --key <registered seed> --push origin` — `--key` is required, because join without it generates a fresh random seed, and a repo-local registration overrides the host registry, silently shadowing {s}'s host identity (whose past entries then turn unverified). In a fresh clone, fetch the collab refs first (`git fetch <remote> '+refs/collab/*:refs/collab/*'`) so an existing registration is visible
         \\
     , .{ actor, key_path, owner, actor, actor, actor, actor, actor });
     return error.ActorUnregistered;

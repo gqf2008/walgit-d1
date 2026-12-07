@@ -214,7 +214,7 @@ const Server = struct {
 
 pub fn run(c: *Ctx, p: *args.Parsed) !u8 {
     const repo = p.get("repo", ".");
-    const remote = p.get("remote", "origin");
+    const remote = try gitx.resolve_collab_remote(c.alloc, c.io, repo, p.opt("remote"));
     const interval = p.u64_of("subscribe-interval", DEFAULT_SUBSCRIBE_INTERVAL_SECS) catch return error.BadFlagValue;
     if (interval < MIN_SUBSCRIBE_INTERVAL_SECS) {
         std.debug.print("wg mcp: --subscribe-interval must be >= {d}s (D55: each tick is one refs read per subscription)\n", .{MIN_SUBSCRIBE_INTERVAL_SECS});
@@ -1480,7 +1480,7 @@ fn toolPublish(s: *Server, a: std.mem.Allocator, o: std.json.ObjectMap) ToolCall
             }
             const ordered = collab.thread(a, group.items) catch |e| return .{ .out = .{ .err = aggError(a, e) } };
             collab.validate_status_transition(a, ordered, loaded.principals) catch {
-                return .{ .out = .{ .err = "status transition rejected: transition → done requires the thread at needs-review with a verified non-author approve (D1_PROTOCOL §7.5); if the reviewer's key lives only in the host registry, run `wg collab principal-fetch` and retry" } };
+                return .{ .out = .{ .err = "status transition rejected: transition → done requires the thread at needs-review with a verified non-author approve (D1_PROTOCOL §7.5); if the reviewer's key lives only in the remote repository registry (refs/collab/meta/principals/*), run `wg collab principal-fetch` and retry" } };
             };
         }
     }
