@@ -77,7 +77,8 @@ wg collab gc --actor alice --push origin            # fold the inbox into the si
 Write-side gates the server does not have: `status=done` needs the thread at
 `needs-review` with a verified non-author approve (§7.5); a signature that
 does not match the actor's registered key is refused before it enters the
-append-only log; only root kinds (`issue`, `card_claim`) may publish with an
+append-only log; only root kinds (`issue`, `card_claim`, `ci_claim` — the CI
+writer publishes its own root) may publish with an
 empty `--parent` — every other kind is refused before signing, so a failed
 `--parent "$(…)"` readback cannot mint a second root. `--auto-fold`
 opportunistically folds past a threshold.

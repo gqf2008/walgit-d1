@@ -171,7 +171,7 @@ pub fn thread_heads(c: *Ctx, p: *args.Parsed) !u8 {
 fn thread_heads_load(comptime loader: anytype, reader: *const collabreader.Reader, alloc: std.mem.Allocator) anyerror!collabreader.Loaded {
     return loader(reader, alloc) catch |err| {
         std.debug.print(
-            "wg: thread-heads: reading refs/collab/* failed ({t}) — the result cannot serve as a --parent readback; fetch refs/collab/* and retry\n",
+            "wg: thread-heads: reading refs/collab/* failed ({t}) — the result cannot serve as a --parent readback; refetch the writer's inbox with a single-principal, non-wildcard refspec (git fetch walgit '+refs/collab/inbox/<principal>/*:refs/collab/inbox/<principal>/*') or read the thread with tools/orchestration/collab_read.py, then retry\n",
             .{err},
         );
         return error.ThreadReadFailed;
@@ -425,13 +425,13 @@ pub fn entry(c: *Ctx, p: *args.Parsed) !u8 {
         .sig = "",
     };
 
-    // **Kind-aware root rule** (D1_PROTOCOL §6.1/§8.4)：只有 `issue` / `card_claim`
-    // 是根条目。其余 kind 拿到空 parent，绝大多数是 `--parent "$(…)"` 的回读失败
+    // **Kind-aware root rule** (D1_PROTOCOL §6.1/§8.4)：根种类 = `issue` / `card_claim` /
+    // `ci_claim`（CI 写者 `cmd_ci.zig` 自带发布路径，不经本命令）。其余 kind 拿到空 parent，绝大多数是 `--parent "$(…)"` 的回读失败
     // （读空/读错被 shell 降级成 ""）；放行会签成第二个根（幽灵卡，卡
     // openmir2-wg-entry-empty-parent-on-read-fail）。在签名/写 blob 之前拒绝。
     if (collab.entry_parent_gate(e.kind, e.parent) != .ok) {
         std.debug.print(
-            "wg: kind {s} is not a root kind — an empty parent is only allowed for issue and card_claim; parent is not a visible collab entry here (an empty --parent usually means the readback that produces it failed), so nothing was signed or pushed\n",
+            "wg: kind {s} is not a root kind — an empty parent is only allowed for issue, card_claim and ci_claim; parent is not a visible collab entry here (an empty --parent usually means the readback that produces it failed), so nothing was signed or pushed\n",
             .{e.kind},
         );
         return error.ParentRequired;

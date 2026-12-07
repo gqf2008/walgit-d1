@@ -211,7 +211,7 @@ is_verified(er) =
 | `id` | string | 线程键，**不要求 refname-safe**（不进 ref 名）；同线程全部条目共用 |
 | `actor` | principal（§4.2） | 必须等于所在收件箱属主才可能 verified |
 | `ts` | i64 | unix 秒；写入端取当前时间。**不被认证**：只影响排序与展示（及 CI 子协议的 TTL 活性判断），不参与签名/身份等安全判定 |
-| `parent` | string | 上一条目 blob oid；根为 `""`。**写侧校验**：`""`，或命中 `refs/collab/inbox/*` 的 oid，或折叠快照中通过 §9.2 重算校验的记录（§6.1/§6.3）。**根种类才可为空**：只有 `issue` / `card_claim` 允许 `parent=""`；其余 kind 传空 parent 一律拒（`wg collab entry` rc≠0，不签名不推送——空 parent 多半是 `--parent "$(…)"` 回读失败）。已接线 = 服务端薄 API 与 Zig `wg` 写路径；直接 `git push` 仍绕过 |
+| `parent` | string | 上一条目 blob oid；根为 `""`。**写侧校验**：`""`，或命中 `refs/collab/inbox/*` 的 oid，或折叠快照中通过 §9.2 重算校验的记录（§6.1/§6.3）。**根种类才可为空**：只有 `issue` / `card_claim` / `ci_claim` 允许 `parent=""`（`ci_claim` 由 CI 写者自带发布路径）；其余 kind 传空 parent 一律拒（`wg collab entry` rc≠0，不签名不推送——空 parent 多半是 `--parent "$(…)"` 回读失败）。已接线 = 服务端薄 API 与 Zig `wg` 写路径；直接 `git push` 仍绕过 |
 | `refs` | object? | 可省略；`{base?, head?}`，patch 用 |
 | `body` | JSON | 协议约定为对象；字段抽取值仅对对象生效 |
 | `sig` | string | `ed25519:<base64>`，覆盖 canonical 形（§5.3/§5.4）；缺失/空 = 验签必然失败 |
@@ -362,7 +362,7 @@ verify = Ed25519_verify_strict( pubkey(actor), canonical(entry with sig="") , si
     （`web/api.rs::collab_entries`：不可见或非规范 oid ⇒ 400）。该端点平时是 refs 级视图，
     **只在 tail 落空且快照不在本地时**按需升级到对象视图（`need_objects`）再读快照——tail 命中
     不产生任何对象访问，不要把发布端点当成始终只有 refs。**Zig `wg` 的写路径同样已接线**：
-    C25 可见性校验 + 根规则（只有 `issue` / `card_claim` 允许空 parent；其余 kind 空 parent ⇒
+    C25 可见性校验 + 根规则（只有 `issue` / `card_claim` / `ci_claim` 允许空 parent；其余 kind 空 parent ⇒
     rc≠0、不签名不推送，见 §6.3）；直接 `git push` 到 `refs/collab/inbox/*` 不经条目解析，
     仍绕过本校验（§14）。
 - **链头**（tip）= 输出末条，`last_oid`；后续条目以它为 `parent`。
