@@ -16,7 +16,6 @@ const identity = @import("identity.zig");
 const jsonio = @import("jsonio.zig");
 const collabreader = @import("collabreader.zig");
 const render = @import("render.zig");
-const httpc = @import("httpc.zig");
 const util = @import("util.zig");
 
 const Io = std.Io;
@@ -426,7 +425,7 @@ pub fn entry(c: *Ctx, p: *args.Parsed) !u8 {
                 const ordered = try collab.thread(c.alloc, group.items);
                 collab.validate_status_transition(c.alloc, ordered, loaded.principals) catch |err| {
                     if (err == error.TransitionNoApprove) {
-                        std.debug.print("wg: status transition rejected: transition → done requires a verified approve review in the thread\n提示: approve reviewer 的 key 若仅在 host registry,先 `wg collab principal-fetch` 再试\n", .{});
+                        std.debug.print("wg: status transition rejected: transition → done requires a verified approve review in the thread\n提示: approve reviewer 的 key 若只在远端仓库注册表,先 `wg collab principal-fetch` 再试\n", .{});
                     } else {
                         std.debug.print("wg: status transition rejected: transition → done requires current status needs-review (got {s})\n", .{collab.card_status(ordered)});
                     }
@@ -660,67 +659,63 @@ pub fn principal_revoke(c: *Ctx, p: *args.Parsed) !u8 {
 
 pub fn principal_fetch(c: *Ctx, p: *args.Parsed) !u8 {
     const repo = p.get("repo", ".");
-    const remote = p.get("remote", "origin");
-    const remote_url = gitx.remote_url(c.alloc, c.io, repo, remote) catch return error.RemoteUrlFailed;
-    const root = gitx.host_root(c.alloc, remote_url) catch {
-        std.debug.print("wg: remote URL \"{s}\" has no scheme\n", .{remote_url});
-        return error.NoScheme;
-    };
-    const url = try std.fmt.allocPrint(c.alloc, "{s}/api/v1/principals", .{root});
-    var headers: util.List(std.http.Header) = .init(c.alloc);
-    defer headers.deinit();
-    var auth_buf: ?[]u8 = null;
-    if (c.token_opt(p.opt("token"))) |t| {
-        auth_buf = try std.fmt.allocPrint(c.alloc, "Bearer {s}", .{t});
-        try headers.append(.{ .name = "authorization", .value = auth_buf.? });
+    const remote = try gitx.resolve_collab_remote(c.alloc, c.io, repo, p.opt("remote"));
+    if (p.opt("token") != null) {
+        std.debug.print("wg: note: --token is no longer used by principal-fetch; the registry is read over git from {s}'s refs/collab/meta/principals/* (git credentials apply)\n", .{remote});
     }
-    try headers.append(.{ .name = "accept", .value = "application/json" });
-    const resp = httpc.request(c.alloc, c.io, .GET, url, null, headers.items) catch |err| {
-        std.debug.print("wg: GET {s} failed: {t}\n", .{ url, err });
+    const n = try fetch_principals(c.alloc, c.io, repo, remote);
+    c.stdout_line(try std.fmt.allocPrint(c.alloc, "cached {d} principal(s) from {s} refs/collab/meta/principals/* under refs/walgit/principals/*", .{ n, remote }));
+    return 0;
+}
+
+/// Cache the repository's principal registry from the remote's own refs.
+///
+/// The source is `refs/collab/meta/principals/*` on `<remote>` — **not** the
+/// walgit host's `/api/v1/principals` endpoint, which is instance-global: on
+/// a shared host it returned 13 principals from other repositories
+/// (verba-*/agent-shiyan) while this repository's registry held 136 (card
+/// `openmir2-wg-collab-claim-prunes-origin`, evidence from openmir2-84).
+///
+/// Fail-closed: an unreachable remote or an advertisement with no
+/// principals is an error and leaves the local cache untouched; stale cache
+/// entries are purged only after every advertised ref was fetched.
+pub fn fetch_principals(alloc: std.mem.Allocator, io: std.Io, repo: []const u8, remote: []const u8) !usize {
+    const pattern = entry_mod.PRINCIPALS_PREFIX ++ "*";
+    const tips = gitx.ls_remote_pattern(alloc, io, repo, remote, pattern) catch |err| {
+        std.debug.print("wg: cannot list {s} on {s}: {t} (local principal cache kept)\n", .{ pattern, remote, err });
         return err;
     };
-    if (resp.status / 100 != 2) {
-        std.debug.print("wg: GET {s} -> {d}: {s}\n", .{ url, resp.status, resp.body });
-        return error.HttpFailed;
+    if (tips.len == 0) {
+        std.debug.print("wg: {s} advertises no {s} — refusing to purge the local principal cache (fail closed; cache kept)\n", .{ remote, pattern });
+        return error.RegistryEmpty;
     }
-    const v = std.json.parseFromSliceLeaky(Value, c.alloc, resp.body, .{}) catch return error.BadRegistryJson;
-    const o = switch (v) {
-        .object => |o| o,
-        else => return error.BadRegistryJson,
-    };
+    var refspecs: util.List([]const u8) = .init(alloc);
+    defer refspecs.deinit();
+    var names: util.List([]const u8) = .init(alloc);
+    defer names.deinit();
+    for (tips) |tip| {
+        const principal = tip.name[entry_mod.PRINCIPALS_PREFIX.len..];
+        try identity.ref_segment("principal", principal);
+        try names.append(principal);
+        try refspecs.append(try std.fmt.allocPrint(alloc, "+{s}:{s}{s}", .{ tip.name, entry_mod.HOST_PRINCIPALS_PREFIX, principal }));
+    }
+    try gitx.fetch_refspecs_bounded(alloc, io, repo, remote, refspecs.items);
 
-    // Purge cached principals the host no longer lists — otherwise the
-    // offline cache would keep trusting a revoked key.
-    const cached = try gitx.for_each_ref(c.alloc, c.io, repo, &.{"refs/walgit/principals"});
+    // Purge only after a complete, successful fetch: a cached principal the
+    // remote no longer advertises is gone (revocation hygiene).
+    const cached = try gitx.for_each_ref(alloc, io, repo, &.{"refs/walgit/principals"});
     for (cached) |tip| {
         const principal = tip.name[entry_mod.HOST_PRINCIPALS_PREFIX.len..];
-        if (!o.contains(principal)) {
-            try gitx.update_ref(c.alloc, c.io, repo, tip.name, null);
+        var live = false;
+        for (names.items) |n| {
+            if (std.mem.eql(u8, n, principal)) {
+                live = true;
+                break;
+            }
         }
+        if (!live) try gitx.update_ref(alloc, io, repo, tip.name, null);
     }
-
-    var n: usize = 0;
-    var it = o.iterator();
-    while (it.next()) |kv| {
-        const principal = kv.key_ptr.*;
-        const public_key = switch (kv.value_ptr.*) {
-            .string => |s| s,
-            else => continue,
-        };
-        try identity.ref_segment("principal", principal);
-        var doc = jsonio.new_object();
-        jsonio.obj_put(&doc, c.alloc, "version", .{ .integer = 1 });
-        jsonio.obj_put(&doc, c.alloc, "principal", .{ .string = principal });
-        jsonio.obj_put(&doc, c.alloc, "public_key", .{ .string = public_key });
-        jsonio.obj_put(&doc, c.alloc, "registered_at", .{ .integer = 0 });
-        const content = jsonio.to_string_pretty(c.alloc, .{ .object = doc });
-        const oid = try gitx.write_blob(c.alloc, c.io, repo, content);
-        const ref_name = try std.fmt.allocPrint(c.alloc, "refs/walgit/principals/{s}", .{principal});
-        try gitx.update_ref(c.alloc, c.io, repo, ref_name, oid);
-        n += 1;
-    }
-    c.stdout_line(try std.fmt.allocPrint(c.alloc, "cached {d} host principal(s) under refs/walgit/principals/*", .{n}));
-    return 0;
+    return names.items.len;
 }
 
 // ---- card claims (§8.4) ---------------------------------------------------------------------
@@ -730,7 +725,7 @@ const CLAIM_STAND_DOWN_EXIT: u8 = 2;
 pub fn claim(c: *Ctx, p: *args.Parsed) !u8 {
     const repo = p.get("repo", ".");
     const id = try p.required("id");
-    const remote = p.get("push", "origin");
+    const remote = try gitx.resolve_collab_remote(c.alloc, c.io, repo, p.opt("push"));
     const ttl = p.u64_of("ttl", collab.CARD_CLAIM_TTL_DEFAULT_SECS) catch return error.BadTtl;
     const format = p.get("format", "text");
     if (ttl < collab.CARD_CLAIM_TTL_MIN_SECS or ttl > collab.CARD_CLAIM_TTL_MAX_SECS) {
@@ -1251,7 +1246,7 @@ fn build_capped_snapshot(alloc: std.mem.Allocator, actor: []const u8, ts: i64, r
 
 pub fn watch(c: *Ctx, p: *args.Parsed) !u8 {
     const repo = p.get("repo", ".");
-    const remote = p.get("remote", "origin");
+    const remote = try gitx.resolve_collab_remote(c.alloc, c.io, repo, p.opt("remote"));
     const interval = p.u64_of("interval", 10) catch 10;
     const once = p.boolean("once");
     const exec = p.opt("exec");
@@ -1432,4 +1427,101 @@ fn exec_sh(c: *Ctx, cmd: []const u8, stdin_text: []const u8, child_env: *std.pro
         .exited => |code| if (code != 0) return error.ExecFailed,
         else => return error.ExecFailed,
     }
+}
+
+// ---- principal registry source (card `openmir2-wg-collab-claim-prunes-origin`) ----
+
+const T = std.testing;
+
+fn tScratch(alloc: std.mem.Allocator, tag: []const u8) ![]u8 {
+    var raw: [8]u8 = undefined;
+    T.io.random(&raw);
+    const path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/wg{s}-{x}", .{ tag, std.mem.readInt(u64, &raw, .little) });
+    try std.Io.Dir.cwd().createDirPath(T.io, path);
+    return path;
+}
+
+fn tGit(alloc: std.mem.Allocator, repo: ?[]const u8, argv: []const []const u8) !void {
+    const out = try gitx.run(alloc, T.io, repo, argv);
+    if (!out.ok()) {
+        std.debug.print("test git {any} failed: {s}\n", .{ argv, out.stderr });
+        return error.TestGitFailed;
+    }
+}
+
+fn tTopLevel(alloc: std.mem.Allocator, repo: []const u8) ![]u8 {
+    const out = try gitx.run(alloc, T.io, repo, &.{ "rev-parse", "--show-toplevel" });
+    try T.expect(out.ok());
+    return alloc.dupe(u8, std.mem.trim(u8, out.stdout, " \t\r\n")) catch error.OutOfMemory;
+}
+
+test "principal fetch reads the repository registry refs, purges only after a complete fetch" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const base = try tScratch(a, "prin");
+    const local = try std.fs.path.join(a, &.{ base, "local" });
+    try tGit(a, null, &.{ "init", "-q", local });
+    const local_abs = try tTopLevel(a, local);
+    const base_abs = std.fs.path.dirname(local_abs).?;
+    const remote = try std.fs.path.join(a, &.{ base_abs, "remote.git" });
+    try tGit(a, null, &.{ "init", "-q", "--bare", remote });
+    try tGit(a, local, &.{ "remote", "add", "collab", remote });
+
+    const alice = try gitx.write_blob(a, T.io, local, "{\"version\":1,\"principal\":\"alice\",\"public_key\":\"ALICE\",\"registered_at\":7}");
+    const carol = try gitx.write_blob(a, T.io, local, "{\"version\":1,\"principal\":\"carol\",\"public_key\":\"CAROL\",\"registered_at\":8}");
+    try gitx.update_ref(a, T.io, local, "refs/collab/meta/principals/alice", alice);
+    try gitx.update_ref(a, T.io, local, "refs/collab/meta/principals/carol", carol);
+    try gitx.push(a, T.io, local, "collab", .{ .refspecs = &.{
+        "refs/collab/meta/principals/alice:refs/collab/meta/principals/alice",
+        "refs/collab/meta/principals/carol:refs/collab/meta/principals/carol",
+    } });
+
+    // A stale cache: alice holds an older key, bob no longer exists remotely.
+    const stale = try gitx.write_blob(a, T.io, local, "{\"public_key\":\"OLD-ALICE\"}");
+    try gitx.update_ref(a, T.io, local, "refs/walgit/principals/alice", stale);
+    try gitx.update_ref(a, T.io, local, "refs/walgit/principals/bob", stale);
+
+    const n = try fetch_principals(a, T.io, local, "collab");
+    try T.expectEqual(@as(usize, 2), n);
+
+    const tips = try gitx.for_each_ref(a, T.io, local, &.{"refs/walgit/principals"});
+    try T.expectEqual(@as(usize, 2), tips.len);
+    var saw_alice_remote = false;
+    var saw_carol = false;
+    for (tips) |tip| {
+        if (std.mem.eql(u8, tip.name, "refs/walgit/principals/alice")) {
+            try T.expectEqualStrings(alice, tip.oid);
+            saw_alice_remote = true;
+        }
+        if (std.mem.eql(u8, tip.name, "refs/walgit/principals/carol")) saw_carol = true;
+    }
+    try T.expect(saw_alice_remote);
+    try T.expect(saw_carol);
+    try T.expect(!try gitx.ref_exists(a, T.io, local, "refs/walgit/principals/bob"));
+}
+
+test "principal fetch fails closed on an empty advertisement or an unreachable remote" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const base = try tScratch(a, "prinfc");
+    const local = try std.fs.path.join(a, &.{ base, "local" });
+    try tGit(a, null, &.{ "init", "-q", local });
+    const local_abs = try tTopLevel(a, local);
+    const base_abs = std.fs.path.dirname(local_abs).?;
+    const remote = try std.fs.path.join(a, &.{ base_abs, "empty.git" });
+    try tGit(a, null, &.{ "init", "-q", "--bare", remote });
+    try tGit(a, local, &.{ "remote", "add", "collab", remote });
+
+    const dave = try gitx.write_blob(a, T.io, local, "{\"public_key\":\"DAVE\"}");
+    try gitx.update_ref(a, T.io, local, "refs/walgit/principals/dave", dave);
+
+    // An empty registry advertisement must not purge the cache.
+    try T.expectError(error.RegistryEmpty, fetch_principals(a, T.io, local, "collab"));
+    try T.expect(try gitx.ref_exists(a, T.io, local, "refs/walgit/principals/dave"));
+
+    // An unreachable remote is an error, not an empty registry.
+    try T.expectError(error.GitFailed, fetch_principals(a, T.io, local, "no-such-remote"));
+    try T.expect(try gitx.ref_exists(a, T.io, local, "refs/walgit/principals/dave"));
 }

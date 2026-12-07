@@ -82,7 +82,7 @@
 
 不存在的 ref 不作为协议的一部分：设计文档提过的 `refs/collab/meta/protocol` **未实现**，读方
 不应把它当版本协商点（版本在对象内，§15）。`refs/walgit/principals/*` 是**客户端本地缓存**
-（`collab principal-fetch` 写入，不进仓库协议、不推送），只在验签时作为 host 注册表的离线副本。
+（`collab principal-fetch` 写入，不进仓库协议、不推送），只在验签时作为仓库注册表（远端 `refs/collab/meta/principals/*`）的离线副本。
 
 ### 3.1 段名规则（refname-safe segment，normative）
 
@@ -161,8 +161,11 @@ CLI 用 16 随机字节 hex，SDK 用 `crypto.randomUUID()`，薄 API 用 UUIDv4
   （注册/轮换同形），DELETE 即吊销。响应缓存 60s，写后立即失效（issue #104）。
 - 存储键 `host/principals/<principal>`；内容与 §4.3 同形。
 - CLI：`wg principal register|rotate|list|revoke --url <host> [--token]`（HTTP-only）。
-- `wg collab principal-fetch` 把 host 注册表拉成本地 `refs/walgit/principals/*` 缓存，
-  并**清除 host 已不再列出的缓存 principal**（吊销在副本上立即结束）。
+- `wg collab principal-fetch` 把**本仓库远端**的 `refs/collab/meta/principals/*` 逐条取成本地
+  `refs/walgit/principals/*` 缓存（host 级 `GET /api/v1/principals` 是整机口径；共享 host 上
+  会取到别的仓库的 principal，不再是来源）。**完整取回后**才清除远端已不再列出的缓存
+  principal（吊销在副本上立即结束）；远端不可达或一条都不声明 ⇒ 报错且不动本地缓存
+  （fail-closed）。
 - **优先级：仓库本地 `refs/collab/meta/principals/*` 永远覆盖 host 注册表**（CLI 与 server 同
   规则：先本地 `or_insert`，host 只填空缺）。repo 本地缺 key 时才回落 host。
 
@@ -733,9 +736,11 @@ D46：服务端不推送事件；事实源是 ref 变化与 WAL。至少一次�
 
 每轮（默认 `--interval 10` 秒，`--once` 单轮）：
 
-1. `git fetch -q --prune <remote> '+refs/collab/inbox/*:refs/collab/inbox/*' '+refs/collab/meta/*:refs/collab/meta/*'`
-   ——**刻意不取 `refs/collab/ci-artifacts/*`**；`--prune` 让远端已删的 ref（吊销的注册表
-   ref、gc 剪掉的收件箱 ref）在本地同步消失，否则已吊销 key 会在长期 checkout 里继续验签。
+1. `git fetch -q <remote> '+refs/collab/inbox/*:refs/collab/inbox/*' '+refs/collab/meta/*:refs/collab/meta/*'`
+   ——**刻意不取 `refs/collab/ci-artifacts/*`**；**也不带 `--prune`**（2026-12-07 起，卡
+   `openmir2-wg-collab-claim-prunes-origin`）：通配 refspec + prune 在远端一次不完整公告
+   （并发读、pack-refs 抖动）下会删光本地 `refs/collab/{inbox,meta}/*`（实测 15,958 → 0），
+   读路径不得删除本地 ref。吊销卫生改由 `principal-fetch` 在完整成功取回后清理缓存项承担。
 2. 以 `for-each-ref refs/collab` 取当前 `refname → oid`，与状态文件
    （默认 `<gitdir>/collab-watch.json`，可 `--state` 覆盖）逐 ref 比对：新出现或 oid 变了的
    ref 为事件，按 refname 排序。**ref 删除不产生事件**（状态文件随轮覆盖）。
@@ -854,7 +859,7 @@ body。`resources/subscribe` 的初始版本与随后每次轮询都走同一 fe
 | 恶意遮蔽（同一 oid 植入他人收件箱、或同名 sha 遮蔽 CI 产物） | EntrySet 保留属主副本；产物读取在命名空间内逐候选验哈希，错的跳过 |
 | 折叠覆盖（并发 gc） | CAS lease（基线 oid；无快照用空 expect）；绝不 `+`；先快照后删除 |
 | 快照文档损坏/超大 | fail-closed，读整体报错；超 64 MiB 拒绝物化 |
-| 撤销 key 的残留信任 | 服务端随 WAL 立即生效；客户端 fetch（`collab watch` 与 `ci run` 共用）带 `--prune`，远端已删的注册 ref 在本地同步消失；自行 `git fetch`（不带 prune）的 checkout 仍可能残留旧 key——聚合前需 `git fetch --prune`；`collab principal-fetch` 的 host 缓存会主动清除已消失项 |
+| 撤销 key 的残留信任 | 服务端随 WAL 立即生效；客户端 fetch 不 prune（防不完整公告删光本地 ref），撤下的注册 ref 只由 `collab principal-fetch` 在完整成功取回后清除缓存副本；聚合以远端注册表为准，本地残留只影响本机视图 |
 | 浏览器私钥 | WebCrypto 密钥存 localStorage（可导出 JWK）：同源 XSS 可盗用签名身份（签名函数就在页面里，改不可导出只防「把 key 带走」，拦不住即时滥用），服务端只能人工 tombstone。**可导出是刻意的**：验证只认此刻注册表里的那一把 key，key 丢失后换新 key（轮换）会让该身份的历史条目全部变 unverified，用旧 key 备份回注是唯一恢复路径；SPA 写入口提供「备份密钥」导出与「导入密钥」恢复（导入前完整校验、失败不覆盖现有 key），`docs/USER_GUIDE.md` §7 写明后果。 |
 | 排序投毒（`ts`/`parent` 不被认证） | 顺序是协作约定、不是安全边界（§6.2）。与代码核对后的现状：链序由 `parent` 拓扑决定，回拨 `ts` 只影响平行候选次序与 `last_ts`/`created_ts` 展示；卡片身份取 **首个 verified 根**（`canonical_root`），未注册者的回填根不能改写身份；已验证参与者能影响投影——等价于他们直接发条目的能力，边界仍是写权限（§3）。写侧**已校验** `parent` 可见性（`""` / inbox oid / 快照中通过 §9.2 校验的记录；只按 ref 校验会误拒折叠后的合法追加）——当前强制点 = 服务端薄 API，CLI 与 Zig `wg` 写路径未接线（C25 阻塞项），直接 `git push` 到 inbox 仍绕过。**不再计划**服务器时间戳/单调序号类防线（收益低、要改 schema）。 |
 | 自审/重复批准 | **已收紧**：merge 规则按**去重后的非作者**批准者数计（§7.3），`done` 门禁同样排除 patch 作者；同伙串谋刷 approve 仍是流程边界内的事（写权限与身份是安全边界） |
@@ -902,7 +907,8 @@ $W collab report [--format text|markdown|html] [--rules r.json]
 $W collab board  [--format text|markdown|json|hash] [--board f] [--rules r.json]
 ```
 
-写（`--key` 缺省取项目身份，传则必须是**文件路径**；`--push <remote>` 才上服务器）：
+写（`--key` 缺省取项目身份，传则必须是**文件路径**；`--push <remote>` 才上服务器）。
+读/认领命令省略 remote 时按 `branch.<当前分支>.remote` → `remote.pushDefault` → `walgit`（存在时）→ `origin` 解析：
 
 ```sh
 $W collab join --principal alice [--push origin]     # 建本项目身份 + 注册（key 在 <git-dir>/walgit/keys/）
@@ -911,11 +917,11 @@ $W collab entry --kind issue --id cc-ai-demo --actor alice --parent "" \
    [--auto-fold --fold-threshold 10000]     # 机会式折叠（阈值默认 10000）
 # 后续条目：--parent 填上一条命令输出第二列的 oid
 $W collab principal-revoke  --principal alice [--push origin]
-$W collab principal-fetch   [--remote origin] [--token $WALGIT_TOKEN]
-$W collab watch --remote origin --interval 10 [--once] [--exec '<cmd>'] [--state <file>]
+$W collab principal-fetch   [--remote <remote>]   # 缺省按 branch.<当前>.remote → remote.pushDefault → walgit → origin
+$W collab watch --remote <remote> --interval 10 [--once] [--exec '<cmd>'] [--state <file>]
 $W collab gc --actor alice [--push origin] [--truncate]
 # 工作卡收敛认领（§8.4）：退出 0 = 我持有；2 = 别人持有（stand down，禁止开工）；1 = 错误
-$W collab claim --id <thread> [--ttl 300] [--push origin] \
+$W collab claim --id <thread> [--ttl 300] [--push <remote>] \
    [--worktree wt-x --branch feat/x --work '…'] [--format text|json]
 ```
 

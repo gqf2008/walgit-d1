@@ -226,7 +226,7 @@ wg collab gc --repo <checkout> --actor <you> --key <keyfile> --push origin
   wg principal list --url http://host:8081
   wg principal rotate --url ... --principal <you> --key <newkey> --token ...
   wg principal revoke --url ... --principal <you> --token ...
-  # 在仓库 B 离线可验：把 host registry 拉进本地缓存
+  # 在仓库 B 离线可验：把该仓库远端的 principal 注册表（refs/collab/meta/principals/*）拉进本地缓存
   wg collab principal-fetch --repo <checkout>
   ```
 - 密钥是 **32 字节 hex** 的 Ed25519 种子；妥善保管，谁持有谁就是该身份。

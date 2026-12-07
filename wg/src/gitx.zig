@@ -240,12 +240,14 @@ pub fn push(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: []const 
 /// wildcard refspec, one fetch against a momentarily incomplete
 /// advertisement deletes the whole local `refs/collab/{inbox,meta}/*` cache
 /// (observed 2026-12-07: 15,958 → 0 refs within two minutes, from
-/// concurrent readers). A read path must never delete a local ref.
+/// concurrent readers). A read path must never delete a local ref; revoked
+/// keys stay a registry concern — `principal-fetch` purges only after a
+/// complete, successful registry advertisement.
 pub fn fetch_collab(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: []const u8) Error!void {
     _ = try run_ok(alloc, io, repo, &.{
-        "fetch",                                    "-q",
-        remote,
-        "+refs/collab/inbox/*:refs/collab/inbox/*", "+refs/collab/meta/*:refs/collab/meta/*",
+        "fetch",                                  "-q",
+        remote,                                   "+refs/collab/inbox/*:refs/collab/inbox/*",
+        "+refs/collab/meta/*:refs/collab/meta/*",
     });
 }
 
@@ -255,10 +257,109 @@ pub fn fetch_collab(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: 
 /// are the offline escape hatch.
 pub fn fetch_collab_bounded(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: []const u8) Error!void {
     _ = try run_ok_timeout(alloc, io, repo, &.{
-        "fetch",                                    "-q",
-        remote,
-        "+refs/collab/inbox/*:refs/collab/inbox/*", "+refs/collab/meta/*:refs/collab/meta/*",
+        "fetch",                                  "-q",
+        remote,                                   "+refs/collab/inbox/*:refs/collab/inbox/*",
+        "+refs/collab/meta/*:refs/collab/meta/*",
     }, NET_TIMEOUT);
+}
+
+/// `git config --get <key>`: null when unset (exit 1), `GitFailed` on any
+/// other failure. Callers never treat an unreadable config as a value.
+pub fn config_get(alloc: std.mem.Allocator, io: Io, repo: []const u8, key: []const u8) Error!?[]u8 {
+    const out = try run(alloc, io, repo, &.{ "config", "--get", key });
+    if (out.ok()) {
+        const v = std.mem.trim(u8, out.stdout, " \t\r\n");
+        if (v.len == 0) return null;
+        return alloc.dupe(u8, v) catch error.OutOfMemory;
+    }
+    if (out.exit_code != null and out.exit_code.? == 1) return null;
+    last_stderr = std.mem.trim(u8, out.stderr, " \t\r\n");
+    return error.GitFailed;
+}
+
+/// `git symbolic-ref --quiet --short HEAD`: null on a detached/unborn HEAD.
+pub fn current_branch(alloc: std.mem.Allocator, io: Io, repo: []const u8) Error!?[]u8 {
+    const out = try run(alloc, io, repo, &.{ "symbolic-ref", "--quiet", "--short", "HEAD" });
+    if (!out.ok()) return null;
+    const v = std.mem.trim(u8, out.stdout, " \t\r\n");
+    if (v.len == 0) return null;
+    return alloc.dupe(u8, v) catch error.OutOfMemory;
+}
+
+/// Whether the checkout has a remote by this name.
+pub fn has_remote(alloc: std.mem.Allocator, io: Io, repo: []const u8, name: []const u8) Error!bool {
+    const out = try run(alloc, io, repo, &.{ "remote", "get-url", name });
+    return out.ok();
+}
+
+/// The collaboration remote a read/claim path uses when the caller names
+/// none: `branch.<current>.remote` → `remote.pushDefault` → `walgit` (when
+/// it exists) → `origin`.
+///
+/// Hardcoding `origin` (the pre-fix behaviour) ignored the checkout's D1
+/// configuration: in the OpenMir2 layout `origin` is GitHub and the collab
+/// refs live on `walgit` (`remote.pushdefault=walgit`,
+/// `branch.card.*.remote=walgit`), so `wg collab claim` fetched from the
+/// wrong remote and then reported ActorUnregistered (card
+/// `openmir2-wg-collab-claim-prunes-origin`).
+pub fn resolve_collab_remote(alloc: std.mem.Allocator, io: Io, repo: []const u8, explicit: ?[]const u8) Error![]u8 {
+    if (explicit) |r| {
+        if (r.len > 0) return alloc.dupe(u8, r) catch error.OutOfMemory;
+    }
+    if (try current_branch(alloc, io, repo)) |branch| {
+        defer alloc.free(branch);
+        const key = std.fmt.allocPrint(alloc, "branch.{s}.remote", .{branch}) catch return error.OutOfMemory;
+        defer alloc.free(key);
+        if (try config_get(alloc, io, repo, key)) |remote| {
+            defer alloc.free(remote);
+            // `.` marks a local rebase base, not a remote — fall through.
+            if (!std.mem.eql(u8, remote, ".")) return alloc.dupe(u8, remote) catch error.OutOfMemory;
+        }
+    }
+    if (try config_get(alloc, io, repo, "remote.pushDefault")) |remote| {
+        defer alloc.free(remote);
+        return alloc.dupe(u8, remote) catch error.OutOfMemory;
+    }
+    if (try has_remote(alloc, io, repo, "walgit")) return alloc.dupe(u8, "walgit") catch error.OutOfMemory;
+    return alloc.dupe(u8, "origin") catch error.OutOfMemory;
+}
+
+/// `git ls-remote --refs <remote> <pattern>` — only the advertised refs
+/// matching the pattern (peeled tag lines are not advertised with `--refs`).
+pub fn ls_remote_pattern(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: []const u8, pattern: []const u8) Error![]RefTip {
+    const out = try run_ok_timeout(alloc, io, repo, &.{ "ls-remote", "--refs", remote, pattern }, NET_TIMEOUT);
+    var tips: util.List(RefTip) = .init(alloc);
+    errdefer tips.deinit();
+    var lines = std.mem.splitScalar(u8, out, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (trimmed.len == 0) continue;
+        const tab = std.mem.indexOfScalar(u8, trimmed, '\t') orelse continue;
+        try tips.append(.{
+            .name = alloc.dupe(u8, trimmed[tab + 1 ..]) catch return error.OutOfMemory,
+            .oid = alloc.dupe(u8, trimmed[0..tab]) catch return error.OutOfMemory,
+        });
+    }
+    return tips.to_owned_slice();
+}
+
+/// Fetch exact refspecs, in chunks small enough for the Windows command
+/// line. No wildcard, no `--prune`: the caller names every ref it wants, so
+/// an incomplete advertisement cannot delete anything local.
+pub fn fetch_refspecs_bounded(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote: []const u8, refspecs: []const []const u8) Error!void {
+    var i: usize = 0;
+    while (i < refspecs.len) : (i += 100) {
+        const end = @min(i + 100, refspecs.len);
+        var full: util.List([]const u8) = .init(alloc);
+        defer full.deinit();
+        try full.append_slice(&.{ "git", "-C", repo, "fetch", "-q", "--no-tags", remote });
+        try full.append_slice(refspecs[i..end]);
+        const out = try run_args(alloc, io, full.items, NET_TIMEOUT);
+        if (!out.ok()) {
+            last_stderr = std.mem.trim(u8, out.stderr, " \t\r\n");
+            return error.GitFailed;
+        }
+    }
 }
 
 /// On-demand pull of one CI artifact ref; `false` = the remote does not
@@ -496,4 +597,133 @@ test "host_root strips scheme and path" {
     defer a.free(r2);
     try std.testing.expectEqualStrings("https://walgit.localhost:8080", r2);
     try std.testing.expectError(error.GitFailed, host_root(a, "git@host:repo.git"));
+}
+
+// ---- collab fetch safety (card `openmir2-wg-collab-claim-prunes-origin`) ----
+
+const T = std.testing;
+
+/// A fresh scratch directory under the build cache. Tests never delete the
+/// tree (they only add files inside it).
+fn tBaseDir(alloc: std.mem.Allocator) ![]u8 {
+    var raw: [8]u8 = undefined;
+    T.io.random(&raw);
+    const path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/wgtest-{x}", .{std.mem.readInt(u64, &raw, .little)});
+    try std.Io.Dir.cwd().createDirPath(T.io, path);
+    return path;
+}
+
+fn tGit(alloc: std.mem.Allocator, repo: ?[]const u8, argv: []const []const u8) !void {
+    const out = try run(alloc, T.io, repo, argv);
+    if (!out.ok()) {
+        std.debug.print("test git {any} failed: {s}\n", .{ argv, out.stderr });
+        return error.TestGitFailed;
+    }
+}
+
+fn tInitRepo(alloc: std.mem.Allocator, path: []const u8) !void {
+    try tGit(alloc, null, &.{ "init", "-q", path });
+}
+
+fn tInitBare(alloc: std.mem.Allocator, path: []const u8) !void {
+    try tGit(alloc, null, &.{ "init", "-q", "--bare", path });
+}
+
+/// The absolute path of a repo (git resolves a relative remote URL against
+/// the repository, not the caller's cwd — fixtures must use absolute paths).
+fn tTopLevel(alloc: std.mem.Allocator, repo: []const u8) ![]u8 {
+    const out = try run(alloc, T.io, repo, &.{ "rev-parse", "--show-toplevel" });
+    try T.expect(out.ok());
+    return alloc.dupe(u8, std.mem.trim(u8, out.stdout, " \t\r\n")) catch error.OutOfMemory;
+}
+
+fn tCommitEmpty(alloc: std.mem.Allocator, repo: []const u8) !void {
+    try tGit(alloc, repo, &.{ "-c", "user.name=wg-test", "-c", "user.email=wg@test", "commit", "-q", "--allow-empty", "-m", "init" });
+}
+
+test "collab fetch keeps local refs an incomplete remote advertisement lacks" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const base = try tBaseDir(a);
+    const local = try std.fs.path.join(a, &.{ base, "local" });
+    try tInitRepo(a, local);
+    const local_abs = try tTopLevel(a, local);
+    const base_abs = std.fs.path.dirname(local_abs).?;
+    const remote = try std.fs.path.join(a, &.{ base_abs, "remote.git" });
+    try tInitBare(a, remote);
+    try tGit(a, local, &.{ "remote", "add", "collab", remote });
+
+    const blob = try write_blob(a, T.io, local, "{\"version\":1}");
+    try update_ref(a, T.io, local, "refs/collab/inbox/alice/0001", blob);
+    try update_ref(a, T.io, local, "refs/collab/meta/principals/alice", blob);
+
+    // The remote advertises no refs/collab/*: the momentarily incomplete
+    // advertisement that used to prune 15,958 local refs to 0 (with
+    // `--prune` + wildcard refspec).
+    try fetch_collab(a, T.io, local, "collab");
+    try T.expect(try ref_exists(a, T.io, local, "refs/collab/inbox/alice/0001"));
+    try T.expect(try ref_exists(a, T.io, local, "refs/collab/meta/principals/alice"));
+
+    try fetch_collab_bounded(a, T.io, local, "collab");
+    try T.expect(try ref_exists(a, T.io, local, "refs/collab/inbox/alice/0001"));
+    try T.expect(try ref_exists(a, T.io, local, "refs/collab/meta/principals/alice"));
+}
+
+test "resolve_collab_remote: branch remote, then pushDefault, then walgit, then origin" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const base = try tBaseDir(a);
+    const local = try std.fs.path.join(a, &.{ base, "local" });
+    try tInitRepo(a, local);
+    try tCommitEmpty(a, local);
+    try tGit(a, local, &.{ "remote", "add", "walgit", "nowhere-walgit" });
+    try tGit(a, local, &.{ "remote", "add", "origin", "nowhere-origin" });
+
+    // No config: the D1-named remote wins over the hardcoded origin.
+    try T.expectEqualStrings("walgit", try resolve_collab_remote(a, T.io, local, null));
+
+    // remote.pushDefault beats the name.
+    try tGit(a, local, &.{ "config", "remote.pushDefault", "origin" });
+    try T.expectEqualStrings("origin", try resolve_collab_remote(a, T.io, local, null));
+
+    // branch.<current>.remote beats remote.pushDefault.
+    const branch = (try current_branch(a, T.io, local)).?;
+    const key = try std.fmt.allocPrint(a, "branch.{s}.remote", .{branch});
+    try tGit(a, local, &.{ "config", key, "walgit" });
+    try T.expectEqualStrings("walgit", try resolve_collab_remote(a, T.io, local, null));
+
+    // `.` is a local rebase base, not a remote: fall through to pushDefault.
+    try tGit(a, local, &.{ "config", key, "." });
+    try T.expectEqualStrings("origin", try resolve_collab_remote(a, T.io, local, null));
+
+    // An explicit remote wins over every default.
+    try T.expectEqualStrings("custom", try resolve_collab_remote(a, T.io, local, "custom"));
+}
+
+test "fetch_refspecs_bounded fetches exactly the named refs" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const base = try tBaseDir(a);
+    const local = try std.fs.path.join(a, &.{ base, "local" });
+    try tInitRepo(a, local);
+    const local_abs = try tTopLevel(a, local);
+    const base_abs = std.fs.path.dirname(local_abs).?;
+    const remote = try std.fs.path.join(a, &.{ base_abs, "remote.git" });
+    try tInitBare(a, remote);
+    try tGit(a, local, &.{ "remote", "add", "collab", remote });
+
+    const doc = "{\"version\":1,\"principal\":\"alice\",\"public_key\":\"AAAA\",\"registered_at\":0}";
+    const oid = try write_blob(a, T.io, local, doc);
+    try update_ref(a, T.io, local, "refs/collab/meta/principals/alice", oid);
+    try push(a, T.io, local, "collab", .{ .refspecs = &.{"refs/collab/meta/principals/alice:refs/collab/meta/principals/alice"} });
+    try update_ref(a, T.io, local, "refs/collab/meta/principals/alice", null);
+
+    try fetch_refspecs_bounded(a, T.io, local, "collab", &.{"+refs/collab/meta/principals/alice:refs/walgit/principals/alice"});
+    try T.expect(try ref_exists(a, T.io, local, "refs/walgit/principals/alice"));
+    const tips = try for_each_ref(a, T.io, local, &.{"refs/walgit/principals"});
+    try T.expectEqual(@as(usize, 1), tips.len);
+    try T.expectEqualStrings(oid, tips[0].oid);
 }
