@@ -51,7 +51,7 @@ takes a file path, never the key material.
 git fetch origin '+refs/collab/inbox/*:refs/collab/inbox/*' '+refs/collab/meta/*:refs/collab/meta/*'
 wg collab ls                        # thread ids
 wg collab thread <id>               # chain-ordered entries + per-entry verification (JSON)
-wg collab thread-heads              # thread id -> tip oid
+wg collab thread-heads              # thread id -> tip oid (read failure: rc≠0, not an empty parent)
 wg collab pr <id>                   # PR view + merge-rule verdict (JSON)
 wg collab board                     # the work-unit board (text|markdown|json|hash)
 wg collab report                    # threads, PRs, verification health, CI runs (text|markdown|html)
@@ -77,7 +77,11 @@ wg collab gc --actor alice --push origin            # fold the inbox into the si
 Write-side gates the server does not have: `status=done` needs the thread at
 `needs-review` with a verified non-author approve (§7.5); a signature that
 does not match the actor's registered key is refused before it enters the
-append-only log. `--auto-fold` opportunistically folds past a threshold.
+append-only log; only root kinds (`issue`, `card_claim`, `ci_claim` — the CI
+writer publishes its own root) may publish with an
+empty `--parent` — every other kind is refused before signing, so a failed
+`--parent "$(…)"` readback cannot mint a second root. `--auto-fold`
+opportunistically folds past a threshold.
 
 ## 3. Claim a card (§8.4 — read → publish → re-read)
 

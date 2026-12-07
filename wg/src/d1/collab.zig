@@ -105,6 +105,32 @@ pub fn parent_rejected_text(v: ParentVerdict) []const u8 {
     };
 }
 
+// ---- kind-aware root rule (D1_PROTOCOL §6.1/§8.4) -------------------------------------------
+
+/// Which kinds may open a thread with `parent = ""`. `issue` opens a card,
+/// `card_claim` opens a new round of claim competition (§8.4), and `ci_claim`
+/// (ci.CI_CLAIM_KIND) opens a CI attempt — the CI writer publishes that root
+/// itself (`cmd_ci.zig`), not through `wg collab entry`, so this predicate is
+/// the shared statement of which roots the protocol admits, not just a gate
+/// for the CLI. Every other kind continues an existing thread.
+pub fn is_root_kind(kind: []const u8) bool {
+    return std.mem.eql(u8, kind, "issue") or
+        std.mem.eql(u8, kind, CARD_CLAIM_KIND) or
+        std.mem.eql(u8, kind, "ci_claim");
+}
+
+/// Checked before signing: a non-root kind publishing with an empty parent is
+/// refused. The usual way an empty parent reaches the writer is a readback that
+/// failed (`--parent "$(…)"` collapsing to "") — publishing it would mint a
+/// second root, the phantom-card accident of card
+/// openmir2-wg-entry-empty-parent-on-read-fail.
+pub const RootKindGate = enum { ok, empty_parent_on_non_root_kind };
+
+pub fn entry_parent_gate(kind: []const u8, parent: []const u8) RootKindGate {
+    if (parent.len != 0 or is_root_kind(kind)) return .ok;
+    return .empty_parent_on_non_root_kind;
+}
+
 /// Full-length lowercase hex in the repository's object format.
 pub fn is_canonical_oid(oid: []const u8, format: entry_mod.ObjectFormat) bool {
     if (oid.len != format.oid_len()) return false;
@@ -1821,4 +1847,24 @@ test "parent gate: a truncated snapshot does not vouch for dropped parents" {
     const empty = no_inbox;
     // The record was dropped at the fold; complete=false proves nothing about it.
     try testing.expectEqual(ParentVerdict.unknown, parent_visible(arena, e.oid, empty, &snap, .sha1));
+}
+
+test "root rule: issue, card_claim and ci_claim may open a thread with an empty parent" {
+    try testing.expect(is_root_kind("issue"));
+    try testing.expect(is_root_kind(CARD_CLAIM_KIND));
+    try testing.expect(is_root_kind("ci_claim"));
+    try testing.expectEqual(RootKindGate.ok, entry_parent_gate("issue", ""));
+    try testing.expectEqual(RootKindGate.ok, entry_parent_gate(CARD_CLAIM_KIND, ""));
+    try testing.expectEqual(RootKindGate.ok, entry_parent_gate("ci_claim", ""));
+    // ci_result continues its ci_claim: not a root.
+    try testing.expectEqual(RootKindGate.empty_parent_on_non_root_kind, entry_parent_gate("ci_result", ""));
+}
+
+test "root rule: non-root kinds refuse an empty parent and accept a real one" {
+    const oid = "0123456789abcdef0123456789abcdef01234567";
+    for ([_][]const u8{ "status", "patch", "review", "comment", "merge_result" }) |kind| {
+        try testing.expect(!is_root_kind(kind));
+        try testing.expectEqual(RootKindGate.empty_parent_on_non_root_kind, entry_parent_gate(kind, ""));
+        try testing.expectEqual(RootKindGate.ok, entry_parent_gate(kind, oid));
+    }
 }
