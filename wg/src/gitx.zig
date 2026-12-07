@@ -12,6 +12,33 @@ pub const Io = std.Io;
 /// includes it (Rust's anyhow context chain carried the same text).
 pub var last_stderr: []const u8 = "";
 
+/// Diagnostic context for the last failed `git` spawn: which command, which
+/// repository, how big the command line was, and the OS-level error name.
+/// `error.SpawnFailed` alone told operators none of that (card
+/// wg-collab-gc-spawnfailed).
+pub var last_spawn_argv0: []const u8 = "";
+pub var last_spawn_repo: []const u8 = "";
+pub var last_spawn_argv_bytes: usize = 0;
+pub var last_spawn_error: []const u8 = "";
+
+fn resetSpawnDiagnostics() void {
+    last_spawn_argv0 = "";
+    last_spawn_repo = "";
+    last_spawn_argv_bytes = 0;
+    last_spawn_error = "";
+}
+
+/// Record why a spawn failed and keep the caller-facing error narrow.
+fn noteSpawnFailure(argv: []const []const u8, repo: ?[]const u8, err: anyerror) Error {
+    last_spawn_argv0 = if (argv.len > 0) argv[0] else "";
+    last_spawn_repo = if (repo) |r| r else "";
+    var bytes: usize = 0;
+    for (argv) |arg| bytes += arg.len + 1;
+    last_spawn_argv_bytes = bytes;
+    last_spawn_error = @errorName(err);
+    return error.SpawnFailed;
+}
+
 pub const Error = error{
     GitFailed,
     SpawnFailed,
@@ -66,12 +93,13 @@ fn runWithTimeout(alloc: std.mem.Allocator, io: Io, repo: ?[]const u8, argv: []c
     }
     try full.append_slice(argv);
     last_stderr = "";
+    resetSpawnDiagnostics();
     // A duration is turned into an absolute deadline once: every read of the
     // child's output must share the one bound, not restart it.
     const res = std.process.run(alloc, io, .{ .argv = full.items, .timeout = timeout.toDeadline(io) }) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Timeout => return error.Timeout,
-        else => return error.SpawnFailed,
+        else => return noteSpawnFailure(full.items, repo, e),
     };
     const code: ?u8 = switch (res.term) {
         .exited => |c| c,
@@ -84,10 +112,11 @@ fn runWithTimeout(alloc: std.mem.Allocator, io: Io, repo: ?[]const u8, argv: []c
 /// that build the command themselves (`push`).
 fn run_args(alloc: std.mem.Allocator, io: Io, argv: []const []const u8, timeout: Io.Timeout) Error!Out {
     last_stderr = "";
+    resetSpawnDiagnostics();
     const res = std.process.run(alloc, io, .{ .argv = argv, .timeout = timeout.toDeadline(io) }) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Timeout => return error.Timeout,
-        else => return error.SpawnFailed,
+        else => return noteSpawnFailure(argv, null, e),
     };
     const code: ?u8 = switch (res.term) {
         .exited => |c| c,
@@ -144,7 +173,7 @@ pub fn write_blob(alloc: std.mem.Allocator, io: Io, repo: []const u8, content: [
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .pipe,
-    }) catch return error.SpawnFailed;
+    }) catch |e| return noteSpawnFailure(full.items, repo, e);
     defer child.kill(io);
 
     // Feed the content, then drain the outputs (a pipe can fill while the
@@ -534,7 +563,7 @@ pub fn credential_fill(alloc: std.mem.Allocator, io: Io, repo: []const u8, url: 
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .ignore,
-    }) catch return error.SpawnFailed;
+    }) catch |e| return noteSpawnFailure(full.items, repo, e);
     defer child.kill(io);
     {
         var wbuf: [4096]u8 = undefined;
