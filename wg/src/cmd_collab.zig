@@ -1060,6 +1060,20 @@ fn push_delete_chunk(alloc: std.mem.Allocator, io: Io, repo: []const u8, remote:
     return gitx.push(alloc, io, repo, remote, opts);
 }
 
+/// The delete-phase failure banner.
+///
+/// gc pushes the snapshot (single refspec) **before** deleting inbox refs. When
+/// a delete chunk fails, the remote snapshot may already have moved while the
+/// local ref was never written, so a bare re-run pushes from the stale baseline
+/// and loses the `--force-with-lease` CAS. Name the exact single-ref fetch that
+/// repairs the baseline - deliberately no wildcard fetch (card
+/// `wg-gc-retry-hint-snapshot-fetch`).
+fn gcDeleteFailureHint(alloc: std.mem.Allocator, remote: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(alloc, "wg: delete folded inbox refs; this run already pushed the snapshot, so the remote may have moved on.\n" ++
+        "wg: fetch that single ref first (no wildcard), then re-run `wg collab gc` (idempotent):\n" ++
+        "wg:   git fetch {s} {s}:{s}\n", .{ remote, entry_mod.SNAPSHOT_REF, entry_mod.SNAPSHOT_REF });
+}
+
 fn gc_inner(c: *Ctx, repo: []const u8, actor: []const u8, key_path: []const u8, push: ?[]const u8, truncate: bool) !void {
     try identity.ref_segment("gc.actor", actor);
     const reader = collabreader.Reader.init(c.alloc, c.io, repo);
@@ -1222,7 +1236,8 @@ fn gc_inner(c: *Ctx, repo: []const u8, actor: []const u8, key_path: []const u8, 
                 try leases.append(dl);
             }
             push_delete_chunk(c.alloc, c.io, repo, remote, .{ .refspecs = specs.items, .leases = leases.items }) catch |err| {
-                std.debug.print("wg: delete folded inbox refs; re-run `wg collab gc` to converge (idempotent): {t}\n", .{err});
+                const hint = gcDeleteFailureHint(c.alloc, remote) catch @panic("oom");
+                std.debug.print("{s}wg: delete folded inbox refs failed: {t}\n", .{ hint, err });
                 return err;
             };
         }
@@ -1883,9 +1898,18 @@ test "gc delete failure stops later chunks and a re-run converges" {
     try T.expectEqual(@as(usize, 300), try refCount(a, io, fx.repo, null, "refs/collab/inbox/"));
     try T.expect(!try refExists(a, io, fx.repo, null, "refs/collab/meta/snapshot"));
 
+    // The failure banner must name the exact recovery step: `fetch` and the
+    // snapshot ref, with no wildcard fetch (card
+    // wg-gc-retry-hint-snapshot-fetch). Reverting the banner text turns this
+    // red.
+    const hint = try gcDeleteFailureHint(a, fx.remote);
+    try T.expect(std.mem.indexOf(u8, hint, "fetch") != null);
+    try T.expect(std.mem.indexOf(u8, hint, entry_mod.SNAPSHOT_REF) != null);
+    try T.expect(std.mem.indexOf(u8, hint, "*") == null);
+
     // The documented recovery step: a re-run needs the snapshot baseline the
-    // failed run already pushed, so fetch that single ref first (the gc error
-    // says "fetch and retry"; no wildcard fetch).
+    // failed run already pushed, so fetch that single ref first (no wildcard
+    // fetch).
     _ = try tgit(a, io, fx.repo, &.{ "fetch", "-q", fx.remote, "refs/collab/meta/snapshot:refs/collab/meta/snapshot" });
     // Re-run with the real pusher converges.
     test_delete_pusher = null;
