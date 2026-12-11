@@ -1,6 +1,6 @@
 import { useState, useTransition } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api, type Commit } from "../api";
+import { api, ApiError, type Commit } from "../api";
 import { useData } from "../data";
 import { Box } from "../components/Layout";
 import { RefHistory } from "../components/RefHistory";
@@ -16,7 +16,7 @@ type IssuePageData = { rows: Issue[]; more: boolean };
 export function IssuesPage() {
   const { full } = useRepo();
   const rest = (useParams()["*"] ?? "").replace(/^\/+|\/+$/g, "");
-  return rest ? <IssueDetail repo={full} id={rest} /> : <IssueList repo={full} />;
+  return rest ? <IssueDetail repo={full} id={rest} /> : <IssueList key={full} repo={full} />;
 }
 
 function IssueList({ repo }: { repo: string }) {
@@ -72,8 +72,10 @@ async function loadIssues(repo: string, after?: string): Promise<IssuePageData> 
       try {
         const c = await api.commits(repo, r.name, "", 0);
         return { name: r.name, id, commit: c.commits[0] };
-      } catch {
-        return { name: r.name, id };
+      } catch (e) {
+        // A non-commit ref has no subject; auth/server failures must surface.
+        if (e instanceof ApiError && e.status === 404) return { name: r.name, id };
+        throw e;
       }
     }),
   );
@@ -94,7 +96,7 @@ function IssueDetail({ repo, id }: { repo: string; id: string }) {
         <code className="muted small">{refName}</code>
       </div>
       <div style={{ height: 12 }} />
-      <RefHistory key={refName} repo={repo} refName={refName} />
+      <RefHistory key={`${repo}:${refName}`} repo={repo} refName={refName} />
     </>
   );
 }

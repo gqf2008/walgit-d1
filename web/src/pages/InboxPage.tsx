@@ -17,12 +17,12 @@ type InboxPageData = { rows: Agent[]; more: boolean };
 export function InboxPage() {
   const { full } = useRepo();
   const rest = (useParams()["*"] ?? "").replace(/^\/+|\/+$/g, "");
-  return rest ? <InboxDetail repo={full} agent={rest} /> : <InboxList repo={full} />;
+  return rest ? <InboxDetail repo={full} agent={rest} /> : <InboxList key={full} repo={full} />;
 }
 
 function InboxList({ repo }: { repo: string }) {
   const { t } = useI18n();
-  const first = useData(`inboxes:${repo}`, () => loadInboxes(repo), 30_000);
+  const first = useData(`inboxes:${repo}`, () => loadInboxes(repo, "refs/agent"), 30_000);
   const [extra, setExtra] = useState<InboxPageData | null>(null);
   const [isPending, startTransition] = useTransition();
   const rows = extra ? [...first.rows, ...extra.rows] : first.rows;
@@ -86,7 +86,7 @@ function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
         <code className="muted small">{refName}</code>
       </div>
       <div style={{ height: 12 }} />
-      <RefHistory key={refName} repo={repo} refName={refName} />
+      <RefHistory key={`${repo}:${refName}`} repo={repo} refName={refName} />
     </>
   );
 }

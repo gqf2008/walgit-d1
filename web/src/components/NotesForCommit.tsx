@@ -39,7 +39,7 @@ function NotesBody({ repo, sha }: { repo: string; sha: string }) {
             {n.blob.contents ? (
               <pre className="commit-body-full" style={{ margin: 0 }}>{n.blob.contents}</pre>
             ) : (
-              <span className="muted small">{n.blob.binary ? t("notes.binary") : t("notes.blank")}</span>
+              <span className="muted small">{n.blob.too_large ? t("notes.tooLarge") : n.blob.binary ? t("notes.binary") : t("notes.blank")}</span>
             )}
           </div>
         ))
