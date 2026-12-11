@@ -595,7 +595,7 @@ const en = {
   "apipage.row.commit.a": "— unified diff against the first parent; any revision accepted.",
   "apipage.row.policy.a": "Push policy document (",
   "apipage.row.policy.b": ", write).",
-  "apipage.row.overview": "WAL health, manifest, packs, bundles (what the WAL tab shows).",
+  "apipage.row.overview": "WAL health, manifest, packs and bundles (Settings → WAL page).",
   "apipage.row.tasks.a": "What the answering instance is doing to the repo (",
   "apipage.row.tasks.b": "); attach to a task or start a maintenance op as an SSE stream.",
   "apipage.lanes.title": "Lanes & auth",
