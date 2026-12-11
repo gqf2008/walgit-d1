@@ -2,10 +2,11 @@ import { useState, useTransition } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadInboxIndex, loadMessages, type InboxRow } from "../issue-data";
-import type { InboxMessage } from "../workflow";
+import { loadInboxIndex, loadMessages } from "../issue-data";
+import { capText, type InboxMessage } from "../workflow";
 import { ClaimName, GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfHero } from "../components/wf";
 import { Linkified } from "../components/CommitMessage";
+import { OptionalBoundary } from "../components/Loading";
 import { relTime } from "../format";
 import { useI18n } from "../i18n";
 
@@ -15,13 +16,17 @@ const PAGE = 100;
 
 export function InboxPage() {
   const { full } = useRepo();
+  // Route params arrive decoded; keep the name as the ref spells it (a legal
+  // ref/agent name may contain "%" — decoding again would throw).
   const rest = (useParams()["*"] ?? "").replace(/^\/+|\/+$/g, "");
-  return rest ? <InboxDetail key={rest} repo={full} agent={decodeURIComponent(rest)} /> : <InboxIndex key={full} repo={full} />;
+  return rest ? <InboxDetail key={rest} repo={full} agent={rest} /> : <InboxIndex key={full} repo={full} />;
 }
 
-/** The agents' inbox card, shared by the index and the detail sidebar. */
-function AgentLinks({ repo, rows, current }: { repo: string; rows: InboxRow[]; current?: string }) {
+/** The agents' inbox card of the detail sidebar (optional data: a failed
+ * index lookup degrades to "—", it never blanks the page). */
+function AgentLinks({ repo, current }: { repo: string; current: string }) {
   const { t } = useI18n();
+  const rows = useData(`inbox-index:${repo}`, () => loadInboxIndex(repo), 30_000);
   return (
     <SideCard title={t("wf.inbox.inboxes")} note={t("wf.inbox.onePerAgent")}>
       {rows.length === 0 ? (
@@ -49,7 +54,7 @@ function InboxIndex({ repo }: { repo: string }) {
   return (
     <>
       <WfHero eyebrow={t("wf.inbox.eyebrowIndex")} title={t("wf.inbox.indexTitle")}>
-        <KindPill>ref</KindPill>
+        <KindPill>{t("refbar.kind.ref")}</KindPill>
         <RefChip value="refs/agent-*/inbox" />
         <Sep />
         <span>{t("wf.inbox.agents", { n: rows.length })}</span>
@@ -91,7 +96,6 @@ function InboxIndex({ repo }: { repo: string }) {
         ]}
         note={t("wf.inbox.notApprovals")}
       />
-      <AgentLinks repo={repo} rows={rows} />
     </>
   );
 }
@@ -110,12 +114,12 @@ function MessageCard({ repo, m }: { repo: string; m: InboxMessage }) {
           .filter(([, v]) => v)
           .map(([k, v]) => (
             <span key={k}>
-              {k}: {k === "From" ? <ClaimName name={v} /> : v}
+              {k}: {k === "From" ? <ClaimName name={v} /> : capText(v, 300)}
             </span>
           ))}
       </div>
       <p>
-        <Linkified text={m.body} />
+        <Linkified text={capText(m.body)} />
       </p>
       <div className="wf-trailers">
         <span className="wf-trailer">
@@ -129,21 +133,22 @@ function MessageCard({ repo, m }: { repo: string; m: InboxMessage }) {
 function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
   const { t } = useI18n();
   const refName = `${PREFIX}${agent}${SUFFIX}`;
-  const rows = useData(`inbox-index:${repo}`, () => loadInboxIndex(repo), 30_000);
-  const first = useData(`inbox:${repo}:${agent}:0`, () => loadMessages(repo, agent, PAGE), 30_000);
+  const first = useData(`inbox:${repo}:${agent}:0`, () => loadMessages(repo, agent, PAGE, 0), 30_000);
+  // Appended pages only — `first` is prepended exactly once at render time.
   const [extra, setExtra] = useState<{ messages: InboxMessage[]; more: boolean } | null>(null);
   const [isPending, startTransition] = useTransition();
   const messages = [...first.messages, ...(extra?.messages ?? [])];
   const more = extra ? extra.more : first.more;
   const loadMore = () =>
     startTransition(async () => {
-      const next = await loadMessages(repo, agent, PAGE, messages.length);
-      setExtra((prev) => ({ messages: [...(prev?.messages ?? first.messages), ...next.messages], more: next.more }));
+      // Next page starts after every message already shown.
+      const next = await loadMessages(repo, agent, PAGE, first.messages.length + (extra?.messages.length ?? 0));
+      setExtra((prev) => ({ messages: [...(prev?.messages ?? []), ...next.messages], more: next.more }));
     });
   return (
     <>
       <WfHero eyebrow={t("wf.inbox.eyebrow")} title={t("wf.inbox.for", { agent })}>
-        <KindPill>ref</KindPill>
+        <KindPill>{t("refbar.kind.ref")}</KindPill>
         <RefChip value={refName} />
         <Sep />
         <span>{t("wf.inbox.appendOnly")}</span>
@@ -172,7 +177,9 @@ function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
           )}
         </main>
         <aside className="wf-side" aria-label={t("wf.inbox.sideAria")}>
-          <AgentLinks repo={repo} rows={rows} current={agent} />
+          <OptionalBoundary loading={null} error={<SideCard title={t("wf.inbox.inboxes")}>—</SideCard>}>
+            <AgentLinks repo={repo} current={agent} />
+          </OptionalBoundary>
           <SideCard title={t("wf.inbox.agent")} note={t("wf.inbox.claimNote")}>
             <KvRow label={t("wf.inbox.name")}>{agent}</KvRow>
             <KvRow label={t("wf.inbox.identity")}>{t("wf.inbox.claim")}</KvRow>
@@ -192,6 +199,3 @@ function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
     </>
   );
 }
-
-/** Kept for the old import site (tests): the loadInboxIndex row shape. */
-export type { InboxRow };

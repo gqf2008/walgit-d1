@@ -86,13 +86,23 @@ export interface IssueDerived {
   codeBranch: string | null;
   /** Latest `Stage:` trailer on the ref, if any. */
   stage: string | null;
-  /** Review advice for the sidebar/card (same event as `decision` when advice). */
-  review: { reviewer: string | null; verdict: string | null; target: string | null; findings: string | null } | null;
+  /** Review advice for the sidebar/card (same event as `decision` when advice).
+   * `onCurrentTip` is null when the item has no code branch (nothing to
+   * compare against), true/false when Review-Of is/ is not the current
+   * `feat/<id>` tip. */
+  review: {
+    reviewer: string | null;
+    verdict: string | null;
+    target: string | null;
+    findings: string | null;
+    onCurrentTip: boolean | null;
+  } | null;
 }
 
 export interface DeriveOpts {
-  /** branch name → tip sha, for `feat/<id>` presence and the final-tip check. */
-  branchTips?: Record<string, string>;
+  /** Tip of `feat/<id>` when that branch exists (else null/absent): code-branch
+   * presence, the CI final-tip check and the review-target comparison. */
+  codeTip?: string | null;
   /** Work-item title from the card artifact; overrides the subject heuristic. */
   title?: string;
 }
@@ -109,7 +119,8 @@ export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: 
   const mergedEvent = events.find((e) => e.kind === "merge_result") ?? null;
   const reviewEvent = events.find((e) => e.kind === "review") ?? null;
   const ciEvent = events.find((e) => e.kind === "ci") ?? null;
-  const codeBranch = `feat/${id}` in (opts.branchTips ?? {}) ? `feat/${id}` : null;
+  const codeTip = opts.codeTip ?? null;
+  const codeBranch = codeTip ? `feat/${id}` : null;
 
   // The seed (first event) is the oldest commit of the ref; it is only in the
   // fetched page when the page holds the whole history.
@@ -129,8 +140,7 @@ export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: 
   if (ciEvent) {
     const commitTrailer = trailerOf(ciEvent, "Commit") ?? null;
     const mergeCommit = mergedEvent ? trailerOf(mergedEvent, "Commit") : null;
-    const branchTip = codeBranch ? (opts.branchTips ?? {})[codeBranch] : undefined;
-    const onFinalTip = !!commitTrailer && (commitTrailer === mergeCommit || commitTrailer === branchTip);
+    const onFinalTip = !!commitTrailer && (commitTrailer === mergeCommit || commitTrailer === codeTip);
     ci = {
       event: ciEvent,
       conclusion: trailerOf(ciEvent, "Conclusion") ?? "",
@@ -143,11 +153,13 @@ export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: 
 
   let review: IssueDerived["review"] = null;
   if (reviewEvent) {
+    const target = trailerOf(reviewEvent, "Review-Of") ?? null;
     review = {
       reviewer: trailerOf(reviewEvent, "Reviewer") ?? reviewEvent.commit.author,
       verdict: trailerOf(reviewEvent, "Decision") ?? null,
-      target: trailerOf(reviewEvent, "Review-Of") ?? null,
+      target,
       findings: trailerOf(reviewEvent, "Findings") ?? null,
+      onCurrentTip: codeTip && target ? target === codeTip : null,
     };
   }
 
@@ -156,7 +168,9 @@ export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: 
   return {
     id,
     title,
-    author: (seed ?? newest)?.commit.author ?? "",
+    // Truncated history: the seed is not in the page, so the claimed author is
+    // unknown — never present the newest event's author as the item's author.
+    author: seed?.commit.author ?? "",
     updated: newest?.commit.commit_date ?? "",
     events,
     count: events.length,

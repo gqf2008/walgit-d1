@@ -59,14 +59,14 @@ describe("trailerOf", () => {
 
 describe("deriveIssue", () => {
   const tip = "c".repeat(40);
-  const branchTips = { "feat/w-01": tip };
+  const codeTip = tip;
 
   it("is merged when a merge_result exists, whatever came later", () => {
     const commits = [
       c({ subject: "design(w-01): x", trailers: [t("Stage", "design")] }),
       c({ subject: "merge_result(w-01): ff", trailers: [t("Commit", tip), t("Main", tip), t("Mode", "ff-only")] }),
     ];
-    const d = deriveIssue("w-01", commits, false, { branchTips });
+    const d = deriveIssue("w-01", commits, false, { codeTip });
     expect(d.merged).toBe(true);
     expect(d.decision.state).toBe("confirmed");
   });
@@ -80,14 +80,27 @@ describe("deriveIssue", () => {
     expect(deriveIssue("w-01", design, false).decision.state).toBe("awaiting");
   });
 
+  it("marks advice whose Review-Of is not the current code tip", () => {
+    const review = c({
+      subject: "review(w-01): approve",
+      trailers: [t("Decision", "approve"), t("Review-Of", "a".repeat(40))],
+    });
+    const stale = deriveIssue("w-01", [review], false, { codeTip });
+    expect(stale.review?.onCurrentTip).toBe(false);
+    const current = deriveIssue("w-01", [c({ subject: "review(w-01): approve", trailers: [t("Decision", "approve"), t("Review-Of", tip)] })], false, { codeTip });
+    expect(current.review?.onCurrentTip).toBe(true);
+    // docs-only item: nothing to compare against
+    expect(deriveIssue("w-09", [c({ subject: "review(w-09): approve", trailers: [t("Decision", "approve"), t("Review-Of", "a".repeat(40))] })], false).review?.onCurrentTip).toBeNull();
+  });
+
   it("marks CI onFinalTip only on the merged/branch tip", () => {
     const mk = (bound: string) => [
       c({ subject: "merge_result(w-01): ff", trailers: [t("Commit", tip)] }),
       c({ subject: "ci(w-01): gates", trailers: [t("Commit", bound), t("Conclusion", "success"), t("Runner", "runner-a")] }),
     ];
-    const on = deriveIssue("w-01", mk(tip), false, { branchTips });
+    const on = deriveIssue("w-01", mk(tip), false, { codeTip });
     expect(on.ci?.onFinalTip).toBe(true);
-    const off = deriveIssue("w-01", mk("a".repeat(40)), false, { branchTips });
+    const off = deriveIssue("w-01", mk("a".repeat(40)), false, { codeTip });
     expect(off.ci?.onFinalTip).toBe(false);
     expect(off.ci?.conclusion).toBe("success");
     expect(off.ci?.runner).toBe("runner-a");
@@ -104,9 +117,9 @@ describe("deriveIssue", () => {
   });
 
   it("sees the code branch only when it exists", () => {
-    const d = deriveIssue("w-09", [c({ subject: "design(w-09): x" })], false, { branchTips });
+    const d = deriveIssue("w-09", [c({ subject: "design(w-09): x" })], false);
     expect(d.codeBranch).toBeNull();
-    expect(deriveIssue("w-01", [c({ subject: "design(w-01): x" })], false, { branchTips }).codeBranch).toBe("feat/w-01");
+    expect(deriveIssue("w-01", [c({ subject: "design(w-01): x" })], false, { codeTip }).codeBranch).toBe("feat/w-01");
   });
 
   it("sorts newest first and filters by title/id/author", () => {

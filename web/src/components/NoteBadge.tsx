@@ -1,22 +1,29 @@
-import { Suspense } from "react";
 import { Link } from "react-router-dom";
 import { useData } from "../data";
 import { loadNotes, loadNotesRefIndex } from "../notes";
 import { KvRow, WfBadge } from "./wf";
+import { OptionalBoundary } from "./Loading";
 import { useI18n } from "../i18n";
 
 /**
  * The note badge/excerpt on commit rows (commits page, issue timeline) —
  * design §9: commit rows show a note badge for the same target the commit
  * page shows. One implementation (notes.ts) and one cache entry per commit
- * (`notes-for:<repo>:<sha>` — the same key the commit page reads).
+ * (`notes-for:<repo>:<sha>` — the same key the commit page reads). The badge
+ * is optional data: a failed lookup renders nothing, never the page's error.
  */
 function NoteBadgeBody({ repo, sha }: { repo: string; sha: string }) {
   const { t } = useI18n();
   const notes = useData(`notes-for:${repo}:${sha}`, () => loadNotes(repo, sha), 30_000);
   const first = notes[0];
   if (!first) return null;
-  const text = first.blob.contents ? (first.blob.contents.trim().split("\n")[0] ?? "").slice(0, 140) : t("notes.blank");
+  const text = first.blob.contents
+    ? (first.blob.contents.trim().split("\n")[0] ?? "").slice(0, 140)
+    : first.blob.too_large
+      ? t("notes.tooLarge")
+      : first.blob.binary
+        ? t("notes.binary")
+        : t("notes.blank");
   return (
     <div className="wf-note-inline">
       <WfBadge tone="ref">{t("wf.commit.noteBadge")}</WfBadge>
@@ -28,17 +35,28 @@ function NoteBadgeBody({ repo, sha }: { repo: string; sha: string }) {
   );
 }
 
-/** Suspense-isolated so a slow note lookup never holds the row. */
+/** Suspense + error isolated: a slow/failed note lookup never holds the row. */
 export function NoteBadge({ repo, sha }: { repo: string; sha: string }) {
   return (
-    <Suspense fallback={null}>
+    <OptionalBoundary loading={null} error={null}>
       <NoteBadgeBody repo={repo} sha={sha} />
-    </Suspense>
+    </OptionalBoundary>
   );
 }
 
-/** Per-ref note count; a flat tree counts exactly, a fanout shows "N+". */
-export function NoteRefCount({ repo, name }: { repo: string; name: string }) {
+function NoteRefCountValue({ repo, name }: { repo: string; name: string }) {
   const idx = useData(`notes-index:${repo}:${name}`, () => loadNotesRefIndex(repo, name), 30_000);
-  return <KvRow label={name}>{idx.flat.size + (idx.dirs.size > 0 ? "+" : "")}</KvRow>;
+  // A fanout tree is not enumerated for a count: show an honest bound, never a
+  // misleading "0+".
+  const value = idx.dirs.size > 0 ? (idx.flat.size > 0 ? `${idx.flat.size}+` : "…") : String(idx.flat.size);
+  return <KvRow label={name}>{value}</KvRow>;
+}
+
+/** Per-ref note count for the sidebars; optional and failure-isolated. */
+export function NoteRefCount({ repo, name }: { repo: string; name: string }) {
+  return (
+    <OptionalBoundary loading={<KvRow label={name}>…</KvRow>} error={<KvRow label={name}>—</KvRow>}>
+      <NoteRefCountValue repo={repo} name={name} />
+    </OptionalBoundary>
+  );
 }

@@ -56,7 +56,7 @@ function ErrorBox({ error }: { error: unknown }) {
   );
 }
 
-type EBProps = { children: ReactNode; resetKey: string };
+type EBProps = { children: ReactNode; resetKey: string; fallback?: ReactNode };
 type EBState = { error?: unknown; key: string };
 
 class ErrorBoundary extends Component<EBProps, EBState> {
@@ -72,7 +72,8 @@ class ErrorBoundary extends Component<EBProps, EBState> {
     if (!(error instanceof ApiError)) console.error(error, info.componentStack);
   }
   render() {
-    return this.state.error !== undefined ? <ErrorBox error={this.state.error} /> : this.props.children;
+    if (this.state.error === undefined) return this.props.children;
+    return this.props.fallback ?? <ErrorBox error={this.state.error} />;
   }
 }
 
@@ -87,6 +88,28 @@ export function RouteBoundary({ children, fallback }: { children: ReactNode; fal
   return (
     <ErrorBoundary resetKey={pathname}>
       <Suspense fallback={fallback ?? <Skeleton />}>{children}</Suspense>
+    </ErrorBoundary>
+  );
+}
+
+/**
+ * Boundary for an optional surface (a sidebar card, a badge, a counter): a
+ * slow load shows `loading` and a failed load shows `error` — either way the
+ * surface never blanks the page around it and never rethrows to the route.
+ */
+export function OptionalBoundary({
+  children,
+  loading = null,
+  error = null,
+}: {
+  children: ReactNode;
+  loading?: ReactNode;
+  error?: ReactNode;
+}) {
+  const { pathname } = useLocation();
+  return (
+    <ErrorBoundary resetKey={pathname} fallback={error}>
+      <Suspense fallback={loading}>{children}</Suspense>
     </ErrorBoundary>
   );
 }

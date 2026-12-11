@@ -1,18 +1,19 @@
-import { Suspense, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { parsePatchFiles } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
 import { api } from "../api";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadBranchTips } from "../issue-data";
+import { loadBranchTip } from "../issue-data";
 import { loadNotesRefs } from "../notes";
-import { parseSubject } from "../workflow";
+import { capText, parseSubject } from "../workflow";
 import { Box } from "../components/Layout";
 import { Avatar } from "../components/CommitRow";
 import { Linkified } from "../components/CommitMessage";
 import { NotesForCommit } from "../components/NotesForCommit";
 import { NoteRefCount } from "../components/NoteBadge";
+import { OptionalBoundary } from "../components/Loading";
 import { ClaimName, KvRow, SectionHead, Sep, SideCard, WfBadge, WfHero } from "../components/wf";
 import { relTime } from "../format";
 import { useI18n } from "../i18n";
@@ -37,6 +38,7 @@ export function CommitPage() {
   const del = stats.reduce((n, s) => n + Math.max(0, s.deletions), 0);
   const typed = parseSubject(c.subject);
   const short = c.sha.slice(0, 7);
+  const committerDiffers = c.committer !== c.author || c.commit_date !== c.author_date;
   return (
     <>
       <WfHero eyebrow={t("wf.commit.eyebrow", { sha: short })} title={c.subject}>
@@ -48,7 +50,15 @@ export function CommitPage() {
           </span>
         </span>
         <Sep />
-        <span>{relTime(c.commit_date)}</span>
+        <span>{t("commit.authored", { time: relTime(c.author_date) })}</span>
+        {committerDiffers && (
+          <>
+            <Sep />
+            <span>
+              {t("wf.commit.committerKv")} <ClaimName name={c.committer} /> {relTime(c.commit_date)}
+            </span>
+          </>
+        )}
         {c.parents.length > 0 && (
           <>
             <Sep />
@@ -65,9 +75,9 @@ export function CommitPage() {
             </span>
           </>
         )}
-        {(c.trailers ?? []).map((tr) => (
-          <WfBadge key={tr.key}>
-            {tr.key}: {tr.value}
+        {(c.trailers ?? []).map((tr, i) => (
+          <WfBadge key={`${tr.key}:${i}`}>
+            {capText(tr.key, 40)}: {capText(tr.value, 200)}
           </WfBadge>
         ))}
         <Sep />
@@ -80,7 +90,7 @@ export function CommitPage() {
         <main className="wf-main">
           {c.body && (
             <p className="wf-body" style={{ marginBottom: 8 }}>
-              <Linkified text={c.body} />
+              <Linkified text={capText(c.body)} />
             </p>
           )}
           <NotesForCommit repo={full} sha={c.sha} />
@@ -91,7 +101,13 @@ export function CommitPage() {
               <KvRow label={t("wf.commit.author")}>
                 <ClaimName name={c.author} /> {c.author_email && `<${c.author_email}>`}
               </KvRow>
+              <KvRow label={t("wf.commit.authoredKv")}>{relTime(c.author_date)}</KvRow>
               <KvRow label={t("wf.commit.committed")}>{relTime(c.commit_date)}</KvRow>
+              {committerDiffers && (
+                <KvRow label={t("wf.commit.committerKv")}>
+                  <ClaimName name={c.committer} />
+                </KvRow>
+              )}
               <KvRow label={t("wf.commit.parentKv")}>
                 {c.parents.length === 0 ? "—" : c.parents.map((p) => p.slice(0, 7)).join(" ")}
               </KvRow>
@@ -127,12 +143,20 @@ export function CommitPage() {
         </main>
 
         <aside className="wf-side" aria-label={t("wf.commit.sideAria")}>
-          <SideCard title={t("wf.commit.noteRefs")} note={t("wf.commit.noteRefsNote")}>
-            <NoteRefs repo={full} />
-          </SideCard>
-          <Suspense fallback={<SideCard title={t("wf.commit.related")}>…</SideCard>}>
+          <OptionalBoundary
+            loading={<SideCard title={t("wf.commit.noteRefs")}>…</SideCard>}
+            error={<SideCard title={t("wf.commit.noteRefs")}>—</SideCard>}
+          >
+            <SideCard title={t("wf.commit.noteRefs")} note={t("wf.commit.noteRefsNote")}>
+              <NoteRefs repo={full} />
+            </SideCard>
+          </OptionalBoundary>
+          <OptionalBoundary
+            loading={<SideCard title={t("wf.commit.related")}>…</SideCard>}
+            error={<SideCard title={t("wf.commit.related")}>—</SideCard>}
+          >
             <RelatedCard repo={full} id={typed.kind === "plain" ? null : typed.id} />
-          </Suspense>
+          </OptionalBoundary>
           <SideCard title={t("wf.commit.readGit")}>
             <KvRow label={t("wf.commit.cmdCommit")}>git show {short}</KvRow>
             <KvRow label={t("wf.commit.cmdNote")}>git notes --ref=&lt;name&gt; show {short}</KvRow>
@@ -179,23 +203,30 @@ function NoteRefs({ repo }: { repo: string }) {
   );
 }
 
-/** Related issue / code branch, derived from the typed subject prefix. */
+/** Related issue / code branch, derived from the typed subject prefix and
+ * checked with per-ref lookups (no truncated branch list). */
 function RelatedCard({ repo, id }: { repo: string; id: string | null }) {
   const { t } = useI18n();
-  const refs = useData(`issue-refs:${repo}`, () => api.refsAll(repo, { prefix: "refs/issues", n: 1000 }), 30_000);
-  const branches = useData(`branchtips:${repo}`, () => loadBranchTips(repo, 200), 30_000);
   const issueRef = id ? `refs/issues/${id}` : null;
-  const hasIssue = !!issueRef && refs.refs.some((r) => r.name === issueRef);
-  const branch = id && `feat/${id}` in branches ? `feat/${id}` : null;
-  if (!hasIssue && !branch) return <SideCard title={t("wf.commit.related")}>—</SideCard>;
+  const issue = useData(`issue-exists:${repo}:${id ?? ""}`, async () => {
+    if (!issueRef) return false;
+    try {
+      await api.refByName(repo, issueRef);
+      return true;
+    } catch {
+      return false;
+    }
+  }, 30_000);
+  const branch = useData(`branch-tip:${repo}:feat/${id ?? ""}`, () => (id ? loadBranchTip(repo, `feat/${id}`) : Promise.resolve(null)), 30_000);
+  if (!issue && !branch) return <SideCard title={t("wf.commit.related")}>—</SideCard>;
   return (
     <SideCard title={t("wf.commit.related")}>
-      {hasIssue && (
+      {issue && (
         <KvRow label={t("wf.commit.issue")}>
           <Link to={`/${repo}/issues/${encodeURIComponent(id ?? "")}`}>{issueRef}</Link>
         </KvRow>
       )}
-      {branch && <KvRow label={t("wf.commit.codeBranch")}>{branch}</KvRow>}
+      {branch && <KvRow label={t("wf.commit.codeBranch")}>{`feat/${id}`}</KvRow>}
     </SideCard>
   );
 }

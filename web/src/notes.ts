@@ -6,7 +6,8 @@ import { noteExcerpt } from "./workflow";
  * sha; a notes ref is a tree of those shas. git notes fans out to
  * `<2 hex>/<rest>` once the tree grows, so both layouts are handled here —
  * one implementation shared by the commit page, the row badges and the audit
- * page, one cache entry per question (index per ref, lookup per sha).
+ * page. Every subtree read and per-sha lookup is memoized, so a page of rows
+ * costs one index per notes ref plus one blob per annotated commit.
  */
 
 export interface Note {
@@ -27,10 +28,9 @@ export interface NotesRefIndex {
   dirs: Set<string>;
 }
 
-// The ref list and per-ref index are shared by every row badge on a page, so
-// they get a small module-level memo (name-addressed: short TTL). The per-sha
-// answers stay in the `useData` cache (`notes-for:<repo>:<sha>`) — one entry
-// per commit, shared by rows and the commit page.
+// One short-lived memo for name-addressed answers (ref list, per-ref index,
+// fanout subtrees). The per-sha `notes-for:<repo>:<sha>` entries stay in the
+// `useData` cache and are shared by rows and the commit page.
 const memo = new Map<string, { at: number; p: Promise<unknown> }>();
 const INDEX_TTL = 15_000;
 function cached<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -66,12 +66,19 @@ export function loadNotesRefIndex(repo: string, refName: string): Promise<NotesR
   });
 }
 
+/** Blob names under one fanout directory, memoized by (repo, ref, dir). */
+function loadFanoutDir(repo: string, refName: string, dir: string): Promise<Set<string>> {
+  return cached(`notes-fanout:${repo}:${refName}:${dir}`, async () => {
+    const tree = await api.tree(repo, refName, dir);
+    return new Set(tree.entries.filter((e) => e.type === "blob").map((e) => e.name));
+  });
+}
+
 async function hasFanoutEntry(repo: string, refName: string, sha: string): Promise<boolean> {
   const dir = sha.slice(0, 2);
   const rest = sha.slice(2);
   if (!rest) return false;
-  const sub = await api.tree(repo, refName, dir);
-  return sub.entries.some((e) => e.name === rest && e.type === "blob");
+  return (await loadFanoutDir(repo, refName, dir)).has(rest);
 }
 
 /** The tree path that holds `sha`'s note in `refName`, or null. */
@@ -116,25 +123,41 @@ export function noteBadgeText(blob: Blob): { text: string; muted: boolean } {
   return { text: blob.too_large ? "…" : blob.binary ? "…" : "", muted: true };
 }
 
-/** Every annotated target of one notes ref (audit page), capped by the page size. */
+/** A bounded page of one notes ref, with an honest total when it is cheap to
+ * know (flat trees) and null when the ref fans out (the fanout is not
+ * enumerated past the page). */
 export interface NoteEntry {
   path: string;
   target: string;
   size: number;
 }
 
-export async function loadNoteEntries(repo: string, refName: string): Promise<NoteEntry[]> {
+export interface NoteEntryPage {
+  entries: NoteEntry[];
+  /** Exact number of entries when known; null when the ref fans out. */
+  total: number | null;
+}
+
+export async function loadNoteEntries(repo: string, refName: string, max = 100): Promise<NoteEntryPage> {
   const idx = await loadNotesRefIndex(repo, refName);
-  const parts = await Promise.all([
-    ...[...idx.flat].map((sha) => ({ path: sha, target: sha, size: idx.sizes.get(sha) ?? 0 })),
-    ...[...idx.dirs].map(async (dir) => {
-      const sub = await api.tree(repo, refName, dir);
-      return sub.entries
-        .filter((e) => e.type === "blob")
-        .map((e) => ({ path: `${dir}/${e.name}`, target: `${dir}${e.name}`, size: e.size }));
-    }),
-  ]);
-  return parts.flat().toSorted((a, b) => a.target.localeCompare(b.target));
+  const entries: NoteEntry[] = [...idx.flat]
+    .toSorted()
+    .slice(0, max)
+    .map((sha) => ({ path: sha, target: sha, size: idx.sizes.get(sha) ?? 0 }));
+  if (idx.dirs.size === 0) return { entries, total: entries.length };
+  // Fanout: the flat part is complete; read directories only until the page is
+  // full, and never claim an exact total we did not enumerate.
+  for (const dir of [...idx.dirs].toSorted()) {
+    if (entries.length >= max) break;
+    // oxlint-disable-next-line no-await-in-loop -- bounded: stop at the page size
+    const names = [...(await loadFanoutDir(repo, refName, dir))].toSorted();
+    for (const name of names) {
+      if (entries.length >= max) break;
+      entries.push({ path: `${dir}/${name}`, target: `${dir}${name}`, size: 0 });
+    }
+  }
+  entries.sort((a, b) => a.target.localeCompare(b.target));
+  return { entries, total: null };
 }
 
 /** The audit page's notes, each with its blob text (bounded to `max` entries). */
@@ -144,9 +167,16 @@ export interface NoteContent {
   blob: Blob;
 }
 
-export async function loadNoteContents(repo: string, refName: string, max = 100): Promise<NoteContent[]> {
-  const entries = (await loadNoteEntries(repo, refName)).slice(0, max);
-  return Promise.all(
+export interface NoteContentPage {
+  notes: NoteContent[];
+  total: number | null;
+  capped: boolean;
+}
+
+export async function loadNoteContents(repo: string, refName: string, max = 100): Promise<NoteContentPage> {
+  const { entries, total } = await loadNoteEntries(repo, refName, max);
+  const notes = await Promise.all(
     entries.map(async (e) => ({ target: e.target, path: e.path, blob: await api.blob(repo, refName, e.path) })),
   );
+  return { notes, total, capped: total === null || total > notes.length };
 }

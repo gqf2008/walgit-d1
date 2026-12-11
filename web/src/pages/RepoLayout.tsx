@@ -2,7 +2,7 @@ import { Suspense, createContext, useContext, useEffect, useMemo, useRef, useSta
 import { Link, NavLink, Outlet, useLocation, useParams } from "react-router-dom";
 import { api, type Refs } from "../api";
 import { useData } from "../data";
-import { RouteBoundary, Skeleton } from "../components/Loading";
+import { OptionalBoundary, RouteBoundary, Skeleton } from "../components/Loading";
 import { CloneSetup } from "../components/CloneSetup";
 import { TasksOverlay } from "../components/TasksOverlay";
 import { useI18n, type I18nKey } from "../i18n";
@@ -58,6 +58,16 @@ export function useRepo(): RepoCtx {
  * tab bar never waits for it.
  */
 function TabCount({ repo, kind }: { repo: string; kind: "issues" | "inbox" }) {
+  // Optional data outside the body's route boundary: never let it blank the
+  // shell — a failed lookup shows "—".
+  return (
+    <OptionalBoundary loading={null} error={<span className="counter">—</span>}>
+      <TabCountValue repo={repo} kind={kind} />
+    </OptionalBoundary>
+  );
+}
+
+function TabCountValue({ repo, kind }: { repo: string; kind: "issues" | "inbox" }) {
   const n = useData(`tabcount:${kind}:${repo}`, async () => {
     const page =
       kind === "issues"
@@ -74,6 +84,15 @@ function TabCount({ repo, kind }: { repo: string; kind: "issues" | "inbox" }) {
   );
 }
 
+/** Decode a path segment without letting a stray "%" blank the route. */
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 /** The breadcrumb section for the current path (owner / repo / section). */
 function crumbFor(pathname: string, full: string): { section: string; sub?: string } {
   const rest = pathname.startsWith(`/${full}/`) ? pathname.slice(full.length + 2) : "";
@@ -82,7 +101,7 @@ function crumbFor(pathname: string, full: string): { section: string; sub?: stri
   const sub = segs.slice(1).join("/");
   switch (head) {
     case "commits":
-      return { section: head, sub: sub ? decodeURIComponent(sub.split("/")[0] ?? "").slice(0, 24) : undefined };
+      return { section: head, sub: sub ? safeDecode(sub.split("/")[0] ?? "").slice(0, 24) : undefined };
     case "commit":
       return { section: head, sub: segs[1]?.slice(0, 7) };
     case "issues":
@@ -121,7 +140,8 @@ export function RepoLayout() {
   const inboxActive = pathname === `/${full}/inbox` || pathname.startsWith(`/${full}/inbox/`);
   const commitsActive = /\/commits?(\/|$)/.test(pathname) || /\/commit\//.test(pathname);
   const settingsActive = pathname.endsWith("/settings");
-  const other = pathname.endsWith("/wal") || pathname.includes("/collab") || pathname === `/${full}/notes`;
+  const collabActive = pathname === `/${full}/collab` || pathname.startsWith(`/${full}/collab/`);
+  const other = pathname.endsWith("/wal") || collabActive || pathname === `/${full}/notes`;
   const codeActive = !issuesActive && !inboxActive && !commitsActive && !settingsActive && !other;
 
   const { section, sub } = crumbFor(pathname, full);
@@ -160,15 +180,11 @@ export function RepoLayout() {
           </NavLink>
           <NavLink to={`/${full}/issues`} className={() => (issuesActive ? "tab active" : "tab")}>
             {t("tab.issues")}
-            <Suspense fallback={null}>
-              <TabCount repo={full} kind="issues" />
-            </Suspense>
+            <TabCount repo={full} kind="issues" />
           </NavLink>
           <NavLink to={`/${full}/inbox`} className={() => (inboxActive ? "tab active" : "tab")}>
             {t("tab.inbox")}
-            <Suspense fallback={null}>
-              <TabCount repo={full} kind="inbox" />
-            </Suspense>
+            <TabCount repo={full} kind="inbox" />
           </NavLink>
           <NavLink to={`/${full}/settings`} className={() => (settingsActive ? "tab active" : "tab")}>
             {t("tab.settings")}

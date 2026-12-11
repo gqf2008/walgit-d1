@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
 import { loadNoteContents, loadNotesRefs } from "../notes";
+import { OptionalBoundary } from "../components/Loading";
 import { capText, noteCommand } from "../workflow";
 import { NoteRefCount } from "../components/NoteBadge";
 import { GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfBadge, WfHero } from "../components/wf";
@@ -32,7 +33,9 @@ export function NotesPage() {
           ) : (
             <div className="wf-timeline">
               {refs.map((name) => (
-                <NoteRefEntries key={name} repo={full} refName={name} />
+                <OptionalBoundary key={name} loading={null} error={<div className="pad muted">—</div>}>
+                  <NoteRefEntries repo={full} refName={name} />
+                </OptionalBoundary>
               ))}
             </div>
           )}
@@ -73,7 +76,8 @@ export function NotesPage() {
 /** One note ref's annotated objects, oldest-by-sha order (no time claim). */
 function NoteRefEntries({ repo, refName }: { repo: string; refName: string }) {
   const { t } = useI18n();
-  const notes = useData(`notes-contents:${repo}:${refName}`, () => loadNoteContents(repo, refName), 30_000);
+  const page = useData(`notes-contents:${repo}:${refName}`, () => loadNoteContents(repo, refName), 30_000);
+  const notes = page.notes;
   const short = refName.replace(/^refs\/notes\//, "");
   if (notes.length === 0) {
     return (
@@ -126,6 +130,11 @@ function NoteRefEntries({ repo, refName }: { repo: string; refName: string }) {
           </div>
         </article>
       ))}
+      {page.capped && (
+        <div className="pad muted small">
+          {page.total !== null ? t("wf.notes.showingOf", { n: notes.length, m: page.total }) : t("wf.notes.showingFirst", { n: notes.length })}
+        </div>
+      )}
     </>
   );
 }

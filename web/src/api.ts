@@ -134,6 +134,8 @@ export const api = {
   refsAll: (repo: string, q: { q?: string; prefix?: string; after?: string; n?: number } = {}) =>
     authRedirect(client.repo(repo).refsAll(q)),
   resolve: (repo: string, rest: string) => authRedirect(client.repo(repo).resolve(rest)),
+  /** One full ref by name (`refs/heads/feat/w-01`), 404 when it does not exist. */
+  refByName: (repo: string, name: string) => authRedirect(client.repo(repo).refByName(name)),
   tree: (repo: string, sha: string, path: string) => authRedirect(client.repo(repo).tree(sha, path)),
   blob: (repo: string, sha: string, path: string) => authRedirect(client.repo(repo).blob(sha, path)),
   commits: (repo: string, sha: string, path: string, skip: number, n?: number) => authRedirect(client.repo(repo).commits({ ref: sha, path, skip, n })),

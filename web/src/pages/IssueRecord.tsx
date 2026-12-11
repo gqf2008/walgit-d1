@@ -1,14 +1,17 @@
-import { Suspense } from "react";
+import { useState, useTransition } from "react";
 import { Link } from "react-router-dom";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadIssue } from "../issue-data";
-import { trailerOf, type IssueEvent } from "../workflow";
+import { loadIssueEvents, loadIssueMeta } from "../issue-data";
+import { capText, deriveIssue, trailerOf, type IssueEvent } from "../workflow";
 import { loadNotes } from "../notes";
 import { ClaimName, GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfBadge, WfHero } from "../components/wf";
 import { Linkified } from "../components/CommitMessage";
+import { OptionalBoundary } from "../components/Loading";
 import { relTime } from "../format";
 import { useI18n } from "../i18n";
+
+const PAGE = 100;
 
 const NODE_LETTER: Record<string, string> = {
   design: "d",
@@ -32,9 +35,13 @@ function ArtifactValue({ repo, id, value }: { repo: string; id: string; value: s
     );
   }
   if (PATH_RE.test(value) && (value.includes("/") || value.endsWith(".md"))) {
-    return <Link to={`/${repo}/blob/refs/issues/${encodeURIComponent(id)}/${value}`}>{value}</Link>;
+    return (
+      <Link to={`/${repo}/blob/refs/issues/${encodeURIComponent(id)}/${value}`} title={value}>
+        {capText(value, 300)}
+      </Link>
+    );
   }
-  return <Linkified text={value} />;
+  return <Linkified text={capText(value, 300)} />;
 }
 
 /** One typed event of the record (newest last): node, subject, meta, body,
@@ -50,7 +57,14 @@ function TimelineEvent({ repo, id, ev }: { repo: string; id: string; ev: IssueEv
   if (ev.kind === "ci") verdict = trailerOf(ev, "Conclusion") ?? null;
   if (ev.kind === "merge_result") verdict = t("wf.record.mergedBadge");
   const badge = verdict ?? (ev.kind === "plain" ? null : ev.kind);
-  const tone = verdict && /approve|success/i.test(verdict) ? "ok" : verdict && /request.changes|failure/i.test(verdict) ? "warn" : "plain";
+  const tone =
+    ev.kind === "merge_result"
+      ? "ok"
+      : verdict && /approve|success/i.test(verdict)
+        ? "ok"
+        : verdict && /request.changes|failure/i.test(verdict)
+          ? "warn"
+          : "plain";
   return (
     <article className={cls}>
       <div className="wf-node" aria-hidden>
@@ -59,7 +73,7 @@ function TimelineEvent({ repo, id, ev }: { repo: string; id: string; ev: IssueEv
       <div className="eventbody">
         <div className="wf-eventtop">
           <span className="wf-subject">{c.subject}</span>
-          {badge && <WfBadge tone={tone as "ok" | "warn" | "plain"}>{badge}</WfBadge>}
+          {badge && <WfBadge tone={tone as "ok" | "warn" | "plain"}>{capText(badge, 120)}</WfBadge>}
         </div>
         <div className="wf-meta">
           <b>
@@ -72,7 +86,7 @@ function TimelineEvent({ repo, id, ev }: { repo: string; id: string; ev: IssueEv
         </div>
         {c.body && (
           <p className="wf-body">
-            <Linkified text={c.body} />
+            <Linkified text={capText(c.body)} />
           </p>
         )}
         <div className="wf-trailers">
@@ -82,9 +96,9 @@ function TimelineEvent({ repo, id, ev }: { repo: string; id: string; ev: IssueEv
             </span>
           ))}
         </div>
-        <Suspense fallback={null}>
+        <OptionalBoundary loading={null} error={null}>
           <EventNote repo={repo} sha={c.sha} />
-        </Suspense>
+        </OptionalBoundary>
       </div>
     </article>
   );
@@ -96,7 +110,13 @@ function EventNote({ repo, sha }: { repo: string; sha: string }) {
   const notes = useData(`notes-for:${repo}:${sha}`, () => loadNotes(repo, sha), 30_000);
   const first = notes[0];
   if (!first) return null;
-  const text = first.blob.contents ? (first.blob.contents.trim().split("\n")[0] ?? "").slice(0, 160) : t("notes.blank");
+  const text = first.blob.contents
+    ? (first.blob.contents.trim().split("\n")[0] ?? "").slice(0, 160)
+    : first.blob.too_large
+      ? t("notes.tooLarge")
+      : first.blob.binary
+        ? t("notes.binary")
+        : t("notes.blank");
   return (
     <div className="wf-note-inline">
       <WfBadge tone="ref">{t("wf.commit.noteBadge")}</WfBadge>
@@ -110,7 +130,20 @@ function EventNote({ repo, sha }: { repo: string; sha: string }) {
 export function IssueRecord({ repo, id }: { repo: string; id: string }) {
   const { t } = useI18n();
   const { refs } = useRepo();
-  const d = useData(`issue:${repo}:${id}`, () => loadIssue(repo, id), 15_000);
+  const first = useData(`issue-events:${repo}:${id}`, () => loadIssueEvents(repo, id, PAGE, 0), 15_000);
+  const meta = useData(`issue-meta:${repo}:${id}`, () => loadIssueMeta(repo, id), 30_000);
+  // Appended (older) pages only — the first page is prepended exactly once.
+  const [extra, setExtra] = useState<{ commits: typeof first.commits; more: boolean } | null>(null);
+  const [isPending, startTransition] = useTransition();
+  const commits = [...first.commits, ...(extra?.commits ?? [])];
+  const more = extra ? extra.more : first.more;
+  const loadMore = () =>
+    startTransition(async () => {
+      const skip = first.commits.length + (extra?.commits.length ?? 0);
+      const next = await loadIssueEvents(repo, id, PAGE, skip);
+      setExtra((prev) => ({ commits: [...(prev?.commits ?? []), ...next.commits], more: next.more }));
+    });
+  const d = deriveIssue(id, commits, more, { codeTip: meta.codeTip, title: meta.title ?? undefined });
   const base = refs.head;
 
   const decisionLabel =
@@ -120,12 +153,12 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
         ? t("wf.issues.awaitingMerge")
         : t("wf.issues.awaitingReview");
   const review = d.review;
-  const ciOk = d.ci?.conclusion.toLowerCase() === "success";
+  const ciOk = !!d.ci && d.ci.onFinalTip && d.ci.conclusion.toLowerCase() === "success";
 
   return (
     <>
       <WfHero eyebrow={t("wf.record.eyebrow", { id })} title={d.title}>
-        <KindPill>ref</KindPill>
+        <KindPill>{t("refbar.kind.ref")}</KindPill>
         <RefChip value={`refs/issues/${id}`} />
         {d.codeBranch && (
           <>
@@ -161,9 +194,11 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
                   </strong>
                   <div className="sub">
                     {review.verdict && (
-                      <WfBadge tone={/approve/i.test(review.verdict) ? "ok" : "warn"}>{review.verdict}</WfBadge>
+                      <WfBadge tone={review.onCurrentTip === false ? "warn" : /approve/i.test(review.verdict) ? "ok" : "warn"}>
+                        {review.verdict}
+                      </WfBadge>
                     )}{" "}
-                    {t("wf.record.latestVerdict")}
+                    {review.onCurrentTip === false ? t("wf.record.reviewStale") : t("wf.record.latestVerdict")}
                   </div>
                 </>
               ) : (
@@ -177,7 +212,7 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
               <span className="label">{t("wf.record.summaryCi")}</span>
               {d.ci ? (
                 <>
-                  <strong className={ciOk ? "ok" : ""}>{d.ci.conclusion || t("wf.record.noConclusion")}</strong>
+                  <strong className={ciOk ? "ok" : d.ci.onFinalTip ? "" : "warn"}>{d.ci.conclusion || t("wf.record.noConclusion")}</strong>
                   <div className="sub">{d.ci.onFinalTip ? t("wf.record.onFinalTip") : t("wf.record.ciStale")}</div>
                 </>
               ) : (
@@ -196,6 +231,13 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
             ))}
             {d.events.length === 0 && <div className="pad muted">{t("commits.empty")}</div>}
           </div>
+          {more && (
+            <div className="center pad">
+              <button className="btn" disabled={isPending} aria-busy={isPending} onClick={loadMore}>
+                {isPending ? t("commits.loading") : t("commits.older")}
+              </button>
+            </div>
+          )}
 
           <GitCommands
             title={t("wf.record.howRead")}

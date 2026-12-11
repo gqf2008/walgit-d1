@@ -1,17 +1,13 @@
 import { useState, useTransition, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-import { type RefInfo } from "../api";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadBranchTips, loadIssueEvents, loadIssueRefPage, loadIssueTitle } from "../issue-data";
-import { deriveIssue, filterIssues, issueDot, sortIssuesNewestFirst, type IssueDerived } from "../workflow";
+import { loadIssuePage } from "../issue-data";
+import { filterIssues, issueDot, sortIssuesNewestFirst, type IssueDerived } from "../workflow";
 import { ClaimName, GitCommands, KindPill, RefChip, Seg, SectionHead, Sep, WfBadge, WfHero } from "../components/wf";
 import { relTime } from "../format";
 import { IssueRecord } from "./IssueRecord";
 import { useI18n, type TFunc } from "../i18n";
-
-const PREFIX = "refs/issues/";
-const PAGE = 50;
 
 export function IssuesPage() {
   const { full } = useRepo();
@@ -19,21 +15,10 @@ export function IssuesPage() {
   return rest ? <IssueRecord key={rest} repo={full} id={rest} /> : <IssueList key={full} repo={full} />;
 }
 
-async function deriveOne(repo: string, r: RefInfo, branchTips: Record<string, string>): Promise<IssueDerived> {
-  const id = r.name.slice(PREFIX.length);
-  const [{ commits, more }, title] = await Promise.all([loadIssueEvents(repo, id), loadIssueTitle(repo, id)]);
-  return deriveIssue(id, commits, more, { branchTips, title: title ?? undefined });
-}
-
-/** One refs/issues page → derived rows. The commits page per issue is the
- * O(work items × commits) remote-read cost the brief notes. */
-async function loadIssuePage(repo: string, after?: string): Promise<{ rows: IssueDerived[]; refMore: boolean; after?: string }> {
-  const [page, branchTips] = await Promise.all([loadIssueRefPage(repo, after, PAGE), loadBranchTips(repo)]);
-  const rows = await Promise.all(page.refs.map((r) => deriveOne(repo, r, branchTips)));
-  return { rows, refMore: page.more, after: page.refs.at(-1)?.name };
-}
-
-function verdictLabel(t: TFunc, verdict: string): { label: string; tone: "ok" | "warn" | "plain" } {
+/** Verdict label/tone, or the "earlier tip" warning when the advice does not
+ * target the current code tip (never present stale advice as current). */
+function verdictLabel(t: TFunc, verdict: string, onCurrentTip: boolean | null): { label: string; tone: "ok" | "warn" | "plain" } {
+  if (onCurrentTip === false) return { label: t("wf.issues.reviewStale"), tone: "warn" };
   const v = verdict.toLowerCase();
   if (v === "approve") return { label: t("wf.issues.reviewApprove"), tone: "ok" };
   if (v === "request-changes" || v === "request_changes" || v === "request changes") return { label: t("wf.issues.changesRequested"), tone: "warn" };
@@ -50,7 +35,7 @@ function RowBadges({ d }: { d: IssueDerived }) {
       </WfBadge>,
     );
     if (d.review?.verdict) {
-      const v = verdictLabel(t, d.review.verdict);
+      const v = verdictLabel(t, d.review.verdict, d.review.onCurrentTip);
       badges.push(
         <WfBadge key="adv" tone={v.tone}>
           {v.label}
@@ -58,7 +43,7 @@ function RowBadges({ d }: { d: IssueDerived }) {
       );
     }
   } else if (d.decision.state === "advice") {
-    const v = verdictLabel(t, d.decision.verdict);
+    const v = verdictLabel(t, d.decision.verdict, d.review?.onCurrentTip ?? null);
     badges.push(
       <WfBadge key="dec" tone={v.tone}>
         {v.label}
@@ -74,11 +59,19 @@ function RowBadges({ d }: { d: IssueDerived }) {
       <WfBadge key="dec">{t("wf.issues.draft")}</WfBadge>,
     );
   }
-  if (d.ci?.conclusion) {
-    const ok = d.ci.conclusion.toLowerCase() === "success";
+  if (d.ci) {
+    // Green only when the run is bound to the final tip; anything else is a
+    // stale/earlier-tip verdict and must not read as success.
+    const ok = d.ci.onFinalTip && d.ci.conclusion.toLowerCase() === "success";
+    const tone = ok ? "ok" : "warn";
+    const label = !d.ci.onFinalTip
+      ? t("wf.issues.ciStale")
+      : d.ci.conclusion.toLowerCase() === "success"
+        ? t("wf.issues.ciSuccess")
+        : t("wf.issues.ciFailure");
     badges.push(
-      <WfBadge key="ci" tone={ok ? "ok" : "warn"}>
-        {ok ? t("wf.issues.ciSuccess") : t("wf.issues.ciFailure")}
+      <WfBadge key="ci" tone={tone}>
+        {label}
       </WfBadge>,
     );
   } else if (!d.merged) {
@@ -102,7 +95,8 @@ function IssueRow({ d, repo }: { d: IssueDerived; repo: string }) {
           <Link to={`/${repo}/issues/${encodeURIComponent(d.id)}`}>{d.title}</Link>
         </div>
         <div className="wf-issue-meta">
-          <b>{d.id}</b> · <ClaimName name={d.author} /> · {t("wf.issues.updated", { time: relTime(d.updated) })} ·{" "}
+          <b>{d.id}</b> · {d.author ? <ClaimName name={d.author} /> : t("wf.issues.unknownAuthor")} ·{" "}
+          {t("wf.issues.updated", { time: relTime(d.updated) })} ·{" "}
           {d.codeBranch ? (
             <>
               {t("wf.issues.branch")} <code>{d.codeBranch}</code>
@@ -126,6 +120,7 @@ function IssueList({ repo }: { repo: string }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "open" | "merged">("all");
   const first = useData(`issues:${repo}`, () => loadIssuePage(repo), 30_000);
+  // Appended pages only — `first` is prepended exactly once at render time.
   const [extra, setExtra] = useState<{ rows: IssueDerived[]; refMore: boolean; after?: string } | null>(null);
   const [isPending, startTransition] = useTransition();
   const rowsAll = extra ? [...first.rows, ...extra.rows] : first.rows;
@@ -134,7 +129,7 @@ function IssueList({ repo }: { repo: string }) {
   const loadMore = () =>
     startTransition(async () => {
       const next = await loadIssuePage(repo, after);
-      setExtra((prev) => ({ rows: [...(prev?.rows ?? first.rows), ...next.rows], refMore: next.refMore, after: next.after }));
+      setExtra((prev) => ({ rows: [...(prev?.rows ?? []), ...next.rows], refMore: next.refMore, after: next.after }));
     });
   const filtered = filterIssues(rowsAll, query).filter((d) =>
     filter === "all" ? true : filter === "merged" ? d.merged : !d.merged,
@@ -143,7 +138,7 @@ function IssueList({ repo }: { repo: string }) {
   return (
     <>
       <WfHero eyebrow={t("wf.issues.eyebrow")} title={t("wf.issues.title")}>
-        <KindPill>ref</KindPill>
+        <KindPill>{t("refbar.kind.ref")}</KindPill>
         <RefChip value="refs/issues/*" />
         <Sep />
         <span>{t("wf.issues.count", { n: rowsAll.length })}</span>

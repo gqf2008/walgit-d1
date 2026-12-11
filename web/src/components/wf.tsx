@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { capText } from "../workflow";
 import { useI18n } from "../i18n";
 
 /**
@@ -133,7 +134,7 @@ export function TrailerChips({ entries }: { entries: [string, string][] }) {
     <div className="wf-trailers">
       {entries.map(([k, v]) => (
         <span key={k} className="wf-trailer">
-          {k}: <b>{v}</b>
+          {capText(k, 60)}: <b>{capText(v, 300)}</b>
         </span>
       ))}
     </div>

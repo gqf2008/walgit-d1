@@ -1,51 +1,102 @@
-import { api, type Commit, type RefPage } from "./api";
+import { api, ApiError, type Commit, type RefInfo, type RefPage } from "./api";
+import { reportError } from "./data";
 import { messageOf, deriveIssue, type InboxMessage, type IssueDerived } from "./workflow";
 
 /**
  * Data plumbing for the git-native workflow pages: bounded, parallel loads
  * through the read API, cached by `useData` keys. The issues list is
  * O(work items × commits) remote reads — every issue ref costs one commits
- * page (≤ 100 commits); that cost is inherent to deriving state from refs
- * (design §9) and is explained on the page's "How a human reads it" card.
+ * page (≤ 100 commits), one card blob and one ref lookup; that cost is
+ * inherent to deriving state from refs (design §9) and is explained on the
+ * page's "How a human reads it" card.
  */
 
-/** branch name → tip sha (for `feat/<id>` presence and the final-tip check). */
-export async function loadBranchTips(repo: string, n = 200): Promise<Record<string, string>> {
+const PREFIX = "refs/issues/";
+
+/** Branch list for the commits sidebar (the per-issue question uses refByName). */
+export async function loadBranchList(repo: string, n = 50): Promise<RefInfo[]> {
   const page = await api.refList(repo, "branches", { n });
-  const tips: Record<string, string> = {};
-  for (const r of page.refs) tips[r.name] = r.sha;
-  return tips;
+  return page.refs;
+}
+
+/** `refs/heads/<branch>` tip, or null when the branch does not exist. A 401 /
+ * 5xx still surfaces (only a genuine 404 means "absent"). */
+export async function loadBranchTip(repo: string, branch: string): Promise<string | null> {
+  try {
+    const ref = await api.refByName(repo, `refs/heads/${branch}`);
+    return ref.sha;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
 }
 
 /** One issue's events (newest first), bounded by `n` (≤ 100 per the brief). */
-export async function loadIssueEvents(repo: string, id: string, n = 100): Promise<{ commits: Commit[]; more: boolean }> {
-  const page = await api.commits(repo, `refs/issues/${id}`, "", 0, n);
+export async function loadIssueEvents(repo: string, id: string, n = 100, skip = 0): Promise<{ commits: Commit[]; more: boolean }> {
+  const page = await api.commits(repo, `refs/issues/${id}`, "", skip, n);
   return { commits: page.commits, more: page.more };
 }
 
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /** The work-item title lives in the card artifact: its first Markdown
- * heading, with an id prefix ("# w-01 — …") stripped. Absent when the record
- * has no card.md; callers fall back to the seed subject. */
+ * heading, with the record's own id prefix ("# w-01 — …") stripped. A missing
+ * card (404) is "no title"; any other failure surfaces so the caller can
+ * report it instead of pretending the record has no card. */
 export async function loadIssueTitle(repo: string, id: string): Promise<string | null> {
   try {
     const blob = await api.blob(repo, `refs/issues/${id}`, "card.md");
     if (!blob.contents) return null;
     const m = /^#\s+(.+)$/m.exec(blob.contents);
     if (!m) return null;
-    return m[1]!.replace(/^[a-z0-9][a-z0-9-]{0,63}\s*[—–-]\s*/i, "").trim() || null;
-  } catch {
-    return null;
+    const prefix = new RegExp(`^${escapeRegex(id)}\\s*[—–-]\\s*`, "i");
+    return m[1]!.replace(prefix, "").trim() || null;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
   }
 }
 
-/** One issue fully derived (events, title and branch tips in parallel). */
-export async function loadIssue(repo: string, id: string): Promise<IssueDerived> {
-  const [{ commits, more }, branchTips, title] = await Promise.all([
-    loadIssueEvents(repo, id),
-    loadBranchTips(repo),
-    loadIssueTitle(repo, id),
-  ]);
-  return deriveIssue(id, commits, more, { branchTips, title: title ?? undefined });
+/** The optional metadata of one issue: code-branch tip and card title. Failures
+ * on either are reported and degrade to null — they must not kill the row. */
+export interface IssueMeta {
+  codeTip: string | null;
+  title: string | null;
+}
+
+export async function loadIssueMeta(repo: string, id: string): Promise<IssueMeta> {
+  const [branch, title] = await Promise.allSettled([loadBranchTip(repo, `feat/${id}`), loadIssueTitle(repo, id)]);
+  const codeTip = branch.status === "fulfilled" ? branch.value : (reportError(branch.reason, `issue ${id} branch`), null);
+  const titleVal = title.status === "fulfilled" ? title.value : (reportError(title.reason, `issue ${id} title`), null);
+  return { codeTip, title: titleVal };
+}
+
+async function deriveOne(repo: string, r: RefInfo): Promise<IssueDerived> {
+  const id = r.name.slice(PREFIX.length);
+  const [events, meta] = await Promise.allSettled([loadIssueEvents(repo, id), loadIssueMeta(repo, id)]);
+  if (events.status === "rejected") throw events.reason;
+  const m: IssueMeta = meta.status === "fulfilled" ? meta.value : { codeTip: null, title: null };
+  if (meta.status === "rejected") reportError(meta.reason, `issue ${id} metadata`);
+  return deriveIssue(id, events.value.commits, events.value.more, { codeTip: m.codeTip, title: m.title ?? undefined });
+}
+
+/** One ref page → derived rows. One failed issue (404/5xx) drops that row and
+ * reports it; it never rejects the whole page. */
+export async function loadIssuePage(
+  repo: string,
+  after?: string,
+  n = 50,
+): Promise<{ rows: IssueDerived[]; refMore: boolean; after?: string }> {
+  const page = await loadIssueRefPage(repo, after, n);
+  const settled = await Promise.allSettled(page.refs.map((r) => deriveOne(repo, r)));
+  const rows: IssueDerived[] = [];
+  settled.forEach((s, i) => {
+    if (s.status === "fulfilled") rows.push(s.value);
+    else reportError(s.reason, `issue ${page.refs[i]?.name ?? "?"}`);
+  });
+  return { rows, refMore: page.more, after: page.refs.at(-1)?.name };
 }
 
 /** The ref page of issues, name-sorted; the list pages over it with `after`. */
@@ -64,15 +115,20 @@ export interface InboxRow {
 export async function loadInboxIndex(repo: string): Promise<InboxRow[]> {
   // prefix= is a segment prefix and the server appends "/" — use q instead.
   const page = await api.refsAll(repo, { q: "refs/agent-", n: 1000 });
-  return Promise.all(
-    page.refs
-      .filter((r) => r.name.startsWith("refs/agent-") && r.name.endsWith("/inbox"))
-      .map(async (r) => {
-        const agent = r.name.slice("refs/agent-".length, -"/inbox".length);
-        const inbox = await api.commits(repo, r.name, "", 0, 100);
-        return { name: r.name, agent, count: inbox.commits.length, more: inbox.more };
-      }),
+  const refs = page.refs.filter((r) => r.name.startsWith("refs/agent-") && r.name.endsWith("/inbox"));
+  const settled = await Promise.allSettled(
+    refs.map(async (r) => {
+      const agent = r.name.slice("refs/agent-".length, -"/inbox".length);
+      const inbox = await api.commits(repo, r.name, "", 0, 100);
+      return { name: r.name, agent, count: inbox.commits.length, more: inbox.more };
+    }),
   );
+  const rows: InboxRow[] = [];
+  settled.forEach((s, i) => {
+    if (s.status === "fulfilled") rows.push(s.value);
+    else reportError(s.reason, `inbox ${refs[i]?.name ?? "?"}`);
+  });
+  return rows;
 }
 
 /** One agent's messages (newest first), bounded. */
