@@ -1,0 +1,269 @@
+import type { Commit, CommitTrailer } from "./api";
+
+/**
+ * Client-side derivation for the git-native workflow pages
+ * (docs/WORKFLOW_GIT_NATIVE.md §3–§5). Everything here is a pure function of
+ * the data the read API already serves: commit subjects name their event kind
+ * (`design(<id>):` …), trailers carry the envelope, and an issue's state is a
+ * replay of its ref — nothing is stored anywhere else.
+ */
+
+export type EventKind = "design" | "implement" | "review" | "ci" | "merge_result";
+
+export interface IssueEvent {
+  commit: Commit;
+  /** "plain" = an ordinary commit (no typed subject prefix). */
+  kind: EventKind | "plain";
+  /** The `(<id>)` captured by a typed subject prefix, else null. */
+  id: string | null;
+  /** Trailers as `key → value` (trimmed; the first occurrence of a key wins). */
+  trailers: Record<string, string>;
+}
+
+const KIND_RE = /^(design|implement|review|ci|merge_result)\(([^)\s]+)\):\s*/i;
+
+/** Split a subject into its typed prefix and the rest (`design(w-01): x`). */
+export function parseSubject(subject: string): { kind: EventKind | "plain"; id: string | null; rest: string } {
+  const m = KIND_RE.exec(subject);
+  if (!m) return { kind: "plain", id: null, rest: subject };
+  return { kind: m[1]!.toLowerCase() as EventKind, id: m[2]!, rest: subject.slice(m[0].length) };
+}
+
+export function eventOf(commit: Commit): IssueEvent {
+  const { kind, id } = parseSubject(commit.subject);
+  const trailers: Record<string, string> = {};
+  for (const t of commit.trailers ?? []) {
+    const k = t.key.trim();
+    if (!(k in trailers)) trailers[k] = t.value.trim();
+  }
+  return { commit, kind, id, trailers };
+}
+
+/** Case-insensitive trailer lookup (`Stage` and `stage` are the same key). */
+export function trailerOf(event: IssueEvent, key: string): string | undefined {
+  const k = key.toLowerCase();
+  for (const [name, value] of Object.entries(event.trailers)) {
+    if (name.toLowerCase() === k) return value;
+  }
+  return undefined;
+}
+
+// ---- issue derivation ---------------------------------------------------------
+
+export type DecisionState =
+  | { state: "confirmed"; merge: IssueEvent }
+  | { state: "advice"; review: IssueEvent; verdict: string }
+  | { state: "awaiting" };
+
+export interface CiState {
+  event: IssueEvent;
+  conclusion: string;
+  /** The commit the CI run bound itself to (`Commit:` trailer). */
+  commit: string | null;
+  runner: string | null;
+  log: string | null;
+  /** True when the bound commit is the merged tip (or the branch tip). */
+  onFinalTip: boolean;
+}
+
+export interface IssueDerived {
+  id: string;
+  /** Work-item title: the oldest fetched event's subject without its prefix. */
+  title: string;
+  /** Claimed author of the seed event. */
+  author: string;
+  /** Newest event's commit date (ISO). */
+  updated: string;
+  /** Events as fetched — newest first. */
+  events: IssueEvent[];
+  /** Events in the fetched page (>= the real count when `more`). */
+  count: number;
+  more: boolean;
+  merged: boolean;
+  decision: DecisionState;
+  ci: CiState | null;
+  /** `feat/<id>` when that branch exists in the fetched branch list. */
+  codeBranch: string | null;
+  /** Latest `Stage:` trailer on the ref, if any. */
+  stage: string | null;
+  /** Review advice for the sidebar/card (same event as `decision` when advice). */
+  review: { reviewer: string | null; verdict: string | null; target: string | null; findings: string | null } | null;
+}
+
+export interface DeriveOpts {
+  /** branch name → tip sha, for `feat/<id>` presence and the final-tip check. */
+  branchTips?: Record<string, string>;
+}
+
+/**
+ * Derive one issue's state from its (newest-first) commit page. A work item is
+ * "merged" when a `merge_result` event exists; otherwise the latest review's
+ * `Decision` is advice; otherwise it is awaiting review. CI is "on final tip"
+ * only when its bound `Commit:` equals the merge_result's `Commit:` or the tip
+ * of the code branch.
+ */
+export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: DeriveOpts = {}): IssueDerived {
+  const events = commits.map(eventOf);
+  const mergedEvent = events.find((e) => e.kind === "merge_result") ?? null;
+  const reviewEvent = events.find((e) => e.kind === "review") ?? null;
+  const ciEvent = events.find((e) => e.kind === "ci") ?? null;
+  const codeBranch = `feat/${id}` in (opts.branchTips ?? {}) ? `feat/${id}` : null;
+
+  // The seed (first event) is the oldest commit of the ref; it is only in the
+  // fetched page when the page holds the whole history.
+  const seed = !more && events.length > 0 ? events[events.length - 1] : null;
+  const newest = events[0] ?? null;
+  const titleFrom = seed ?? newest;
+  const title = titleFrom ? parseSubject(titleFrom.commit.subject).rest || id : id;
+
+  let decision: DecisionState;
+  if (mergedEvent) decision = { state: "confirmed", merge: mergedEvent };
+  else if (reviewEvent) {
+    const verdict = trailerOf(reviewEvent, "Decision") ?? "";
+    decision = { state: "advice", review: reviewEvent, verdict };
+  } else decision = { state: "awaiting" };
+
+  let ci: CiState | null = null;
+  if (ciEvent) {
+    const commitTrailer = trailerOf(ciEvent, "Commit") ?? null;
+    const mergeCommit = mergedEvent ? trailerOf(mergedEvent, "Commit") : null;
+    const branchTip = codeBranch ? (opts.branchTips ?? {})[codeBranch] : undefined;
+    const onFinalTip = !!commitTrailer && (commitTrailer === mergeCommit || commitTrailer === branchTip);
+    ci = {
+      event: ciEvent,
+      conclusion: trailerOf(ciEvent, "Conclusion") ?? "",
+      commit: commitTrailer,
+      runner: trailerOf(ciEvent, "Runner") ?? null,
+      log: trailerOf(ciEvent, "Log") ?? null,
+      onFinalTip,
+    };
+  }
+
+  let review: IssueDerived["review"] = null;
+  if (reviewEvent) {
+    review = {
+      reviewer: trailerOf(reviewEvent, "Reviewer") ?? reviewEvent.commit.author,
+      verdict: trailerOf(reviewEvent, "Decision") ?? null,
+      target: trailerOf(reviewEvent, "Review-Of") ?? null,
+      findings: trailerOf(reviewEvent, "Findings") ?? null,
+    };
+  }
+
+  const stage = events.map((e) => trailerOf(e, "Stage")).find((s) => s) ?? null;
+
+  return {
+    id,
+    title,
+    author: (seed ?? newest)?.commit.author ?? "",
+    updated: newest?.commit.commit_date ?? "",
+    events,
+    count: events.length,
+    more,
+    merged: !!mergedEvent,
+    decision,
+    ci,
+    codeBranch,
+    stage,
+    review,
+  };
+}
+
+/** "merged" → filled, "in review" → warn, "draft" → plain (issues list dot). */
+export type IssueDot = "merged" | "review" | "draft";
+export function issueDot(d: IssueDerived): IssueDot {
+  if (d.merged) return "merged";
+  if (d.decision.state === "advice") return "review";
+  return "draft";
+}
+
+/** Sort issues newest-first by their latest event (stable on the id). */
+export function sortIssuesNewestFirst(rows: IssueDerived[]): IssueDerived[] {
+  return rows.toSorted((a, b) => {
+    const ta = a.updated ? Date.parse(a.updated) : 0;
+    const tb = b.updated ? Date.parse(b.updated) : 0;
+    return tb - ta || a.id.localeCompare(b.id);
+  });
+}
+
+/** Substring filter over title/id/author (case-insensitive; empty = all). */
+export function filterIssues(rows: IssueDerived[], q: string): IssueDerived[] {
+  const needle = q.trim().toLowerCase();
+  if (!needle) return rows;
+  return rows.filter((r) => `${r.title}\n${r.id}\n${r.author}`.toLowerCase().includes(needle));
+}
+
+// ---- inbox messages -----------------------------------------------------------
+
+export interface InboxMessage {
+  commit: Commit;
+  from: string | null;
+  to: string | null;
+  messageId: string | null;
+  replyTo: string | null;
+  /** The message text (the commit body without the envelope trailers). */
+  body: string;
+}
+
+/** One inbox message = one (usually empty-tree) commit; trailers are the envelope. */
+export function messageOf(commit: Commit): InboxMessage {
+  const e = eventOf(commit);
+  return {
+    commit,
+    from: trailerOf(e, "From") ?? null,
+    to: trailerOf(e, "To") ?? null,
+    messageId: trailerOf(e, "Message-ID") ?? null,
+    replyTo: trailerOf(e, "Reply-To") ?? null,
+    body: commit.body,
+  };
+}
+
+// ---- commit chips (commits page / issue timeline) -----------------------------
+
+export type ChipTone = "plain" | "ok" | "warn" | "merge";
+export interface CommitChip {
+  label: string;
+  tone: ChipTone;
+}
+
+/**
+ * Badges for one commit row: the typed subject as a chip, plus verdicts from
+ * the trailers (`Decision: approve`, `Conclusion: success`), plus `merge` for
+ * a two-parent commit.
+ */
+export function commitChips(commit: Commit): CommitChip[] {
+  const e = eventOf(commit);
+  const chips: CommitChip[] = [];
+  if (commit.parents.length > 1) chips.push({ label: "merge", tone: "merge" });
+  if (e.kind !== "plain") chips.push({ label: e.kind, tone: e.kind === "merge_result" ? "ok" : "plain" });
+  const decision = trailerOf(e, "Decision");
+  if (decision) chips.push({ label: decision, tone: decision.toLowerCase() === "approve" ? "ok" : "warn" });
+  const conclusion = trailerOf(e, "Conclusion");
+  if (conclusion) chips.push({ label: conclusion, tone: conclusion.toLowerCase() === "success" ? "ok" : "warn" });
+  return chips;
+}
+
+// ---- notes --------------------------------------------------------------------
+
+/** The `git notes` command that prints one note (`refs/notes/commits` is the default ref). */
+export function noteCommand(refName: string, sha: string): string {
+  const short = sha.slice(0, 7);
+  const m = /^refs\/notes\/(.+)$/.exec(refName);
+  if (!m || m[1] === "commits") return `git notes show ${short}`;
+  return `git notes --ref=${m[1]} show ${short}`;
+}
+
+/** First line(s) of a note, capped for a row badge. */
+export function noteExcerpt(text: string, max = 120): string {
+  const first = text.trim().split("\n").find((l) => l.trim()) ?? "";
+  return first.length > max ? first.slice(0, max - 1).trimEnd() + "…" : first;
+}
+
+/** Trailer list → plain object (first wins), for small tables. */
+export function trailersOf(list: CommitTrailer[] | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const t of list ?? []) {
+    const k = t.key.trim();
+    if (!(k in out)) out[k] = t.value.trim();
+  }
+  return out;
+}
