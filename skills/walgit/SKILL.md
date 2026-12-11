@@ -375,7 +375,8 @@ W collab claim --id <thread-id> --worktree wt-x --branch feat/x \
 | `comment` | `{"note"}` | progress notes (does not move the card) |
 
 **Board projection rules** (`.walgit/board.toml` defines the columns): `status` is the newest `status`
-entry carrying a string `status` (`merge_result {"merged":true}` also lands on `merged`); `owner` /
+entry carrying a string `status` (`merge_result {"merged":true}` also lands on `merged`, except
+after `closed`: `closed` is terminal, so only an explicit `status` entry moves the card out of it); `owner` /
 `worktree` / `branch` / `work` each come from the newest `status` entry that names that field — later
 entries inherit what they omit, an explicit empty string clears it, `work` falls back to that entry's
 `note`. While a card is `open`/`in-progress` **and a live `card_claim` exists**, the winner owns it:

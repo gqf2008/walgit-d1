@@ -30,7 +30,8 @@ unverified = false # 可选：true 时只收"至少含 1 条未验签条目"的�
 2. **未命中不显示**：不匹配任何列的线程不在看板上——"说你想看到的，而不是拿到你没要求的"。
 3. **`status` 语义**（`card_status`）：按线程条目顺序重放，最后一个匹配者生效——
    每条 `status` 条目以 `body.status` 设置；`merge_result` 带 `{"merged": true}` 置 `merged`；
-   更晚的 `status` 可覆盖；默认 `open`。
+   更晚的 `status` 可覆盖；默认 `open`；`closed` 是终态，其后的 `merge_result` 不改变它，
+   只有显式 `status` 可移出 `closed`。
 4. **工作上下文**：卡片同时投影最新 `status` 条目的
    `owner` / `worktree` / `branch` / `work`（`work` 缺失时回退到 `note`）。
    新 `status` 省略字段时继承上一份上下文；显式空字符串清空。示例：

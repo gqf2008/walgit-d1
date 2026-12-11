@@ -1429,10 +1429,12 @@ pub struct Board {
 /// The card's effective status: entries are applied in thread order and the
 /// last match wins — every `status` entry sets its `body.status`, a
 /// `merge_result` with `merged = true` sets "merged" (a later `status` entry
-/// still overrides it); default "open". Deliberately wider than `pr_view`'s
-/// open/merged/closed state machine: the board tracks the work unit (`docs/D1_PROTOCOL.md` §5.2
-/// names in-progress / needs-review / blocked / needs-human), the PR view
-/// tracks merge state.
+/// still overrides it); default "open". `closed` is terminal: a `merge_result`
+/// after it changes nothing — only an explicit `status` entry moves a card
+/// out of `closed` (card openmir2-wg-board-closed-terminal). Deliberately
+/// wider than `pr_view`'s open/merged/closed state machine: the board tracks
+/// the work unit (`docs/D1_PROTOCOL.md` §5.2 names in-progress / needs-review /
+/// blocked / needs-human), the PR view tracks merge state.
 pub fn card_status(ordered: &[&EntryRef]) -> String {
     let mut status = "open".to_string();
     for r in ordered {
@@ -1443,11 +1445,12 @@ pub fn card_status(ordered: &[&EntryRef]) -> String {
                 }
             }
             "merge_result"
-                if r.entry
-                    .body
-                    .get("merged")
-                    .and_then(serde_json::Value::as_bool)
-                    == Some(true) =>
+                if status != "closed"
+                    && r.entry
+                        .body
+                        .get("merged")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true) =>
             {
                 status = "merged".to_string();
             }
@@ -3254,6 +3257,28 @@ mod transition_tests {
         ];
         let refs2: Vec<&EntryRef> = entries_open.iter().collect();
         assert!(validate_status_transition(&refs2, &principals).is_err());
+    }
+
+    #[test]
+    fn closed_is_terminal_for_card_status() {
+        let closed = entry("status", "t1", "alice", "c1", 10, serde_json::json!({"status": "closed"}));
+        let merge = entry("merge_result", "t1", "alice", "c2", 20, serde_json::json!({"merged": true}));
+        assert_eq!(card_status(&[&closed, &merge]), "closed",
+                   "a merge_result after closed must not reopen it");
+
+        let merge2 = entry("merge_result", "t2", "alice", "m1", 10, serde_json::json!({"merged": true}));
+        let closed2 = entry("status", "t2", "alice", "c3", 20, serde_json::json!({"status": "closed"}));
+        let merge3 = entry("merge_result", "t2", "alice", "m2", 30, serde_json::json!({"merged": true}));
+        assert_eq!(card_status(&[&merge2, &closed2, &merge3]), "closed",
+                   "merged -> closed -> merge stays closed");
+
+        let closed3 = entry("status", "t3", "alice", "c4", 10, serde_json::json!({"status": "closed"}));
+        let reopen = entry("status", "t3", "alice", "c5", 20, serde_json::json!({"status": "needs-review"}));
+        assert_eq!(card_status(&[&closed3, &reopen]), "needs-review",
+                   "the gate is one-way: an explicit status still moves a closed card");
+
+        let merge4 = entry("merge_result", "t4", "alice", "m3", 10, serde_json::json!({"merged": true}));
+        assert_eq!(card_status(&[&merge4]), "merged", "without a close merged still wins");
     }
 
     #[test]
