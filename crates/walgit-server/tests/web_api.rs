@@ -130,6 +130,8 @@ fn fixture(server: &Server) -> anyhow::Result<std::path::PathBuf> {
     // D1 collaboration namespace: arbitrary refs under refs/collab/* must be
     // hostable (the design's inbox model) and listable via the new endpoints.
     git_in(&dir, &["update-ref", "refs/collab/inbox/alice/1", "HEAD"])?;
+    git_in(&dir, &["update-ref", "refs/agent-alice/inbox", "HEAD"])?;
+    git_in(&dir, &["update-ref", "refs/issues/w-01", "HEAD"])?;
     git_in(
         &dir,
         &["push", "-q", "--mirror", &server.repo_url("o", "r")],
@@ -306,6 +308,8 @@ async fn conformance(
         "refs/heads/feature/x",
         "refs/tags/v1.0",
         "refs/collab/inbox/alice/1",
+        "refs/agent-alice/inbox",
+        "refs/issues/w-01",
     ] {
         assert!(
             names.contains(&expect.to_string()),
@@ -318,6 +322,8 @@ async fn conformance(
     );
     let pg = json(server, "/o/r/api-browser/refs/all?prefix=refs/collab").await?;
     assert_eq!(pg["refs"].as_array().unwrap().len(), 1);
+    let pg = json(server, "/o/r/api-browser/refs/all?q=refs/agent-").await?;
+    assert_eq!(pg["refs"][0]["name"], "refs/agent-alice/inbox");
     let pg = json(server, "/o/r/api-browser/refs/all?n=2").await?;
     assert_eq!(pg["refs"].as_array().unwrap().len(), 2);
     assert_eq!(pg["more"], true);
@@ -501,6 +507,15 @@ async fn conformance(
     assert_eq!(hdr(&hdrs, "etag"), format!("\"{feature}\""));
     let row = json(server, "/o/r/api-browser/resolve/v1.0").await?;
     assert_eq!(row["kind"], "tag");
+    assert_eq!(row["sha"], v1_peeled);
+    let row = json(server, "/o/r/api-browser/resolve/refs/tags/v1.0").await?;
+    assert_eq!(row["kind"], "tag");
+    assert_eq!(row["sha"], v1_peeled);
+    let row = json(server, "/o/r/api-browser/resolve/refs/heads/feature/x/dir").await?;
+    assert_eq!(row["kind"], "branch");
+    assert_eq!(row["sha"], feature);
+    assert_eq!(row["path"], "dir");
+    let row = json(server, "/o/r/api-browser/commits?ref=refs/tags/v1.0").await?;
     assert_eq!(row["sha"], v1_peeled);
     let row = json(server, &format!("/o/r/api-browser/resolve/{}/src", &head[..8])).await?;
     assert_eq!(row["kind"], "commit");

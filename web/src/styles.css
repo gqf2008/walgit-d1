@@ -1637,6 +1637,8 @@ table.kv.compact td { padding: 2px 0; }
   .home-roles { grid-template-columns: 1fr; }
 }
 /* Commit timeline: the avatar pins to the rail, rows stay ordinary commit rows. */
+.commit-timeline .commit-day { padding-left: 48px; }
+.commit-timeline .commit-day::before { left: 25px; }
 .commit-timeline .box { position: relative; }
 .commit-timeline .box::before {
   content: "";

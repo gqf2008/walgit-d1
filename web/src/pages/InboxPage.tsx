@@ -1,3 +1,4 @@
+import { useState, useTransition } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
 import { useData } from "../data";
@@ -8,6 +9,10 @@ import { useI18n } from "../i18n";
 
 const PREFIX = "refs/agent-";
 const SUFFIX = "/inbox";
+const PAGE = 50;
+
+type Agent = { name: string; agent: string };
+type InboxPageData = { rows: Agent[]; more: boolean };
 
 export function InboxPage() {
   const { full } = useRepo();
@@ -17,21 +22,27 @@ export function InboxPage() {
 
 function InboxList({ repo }: { repo: string }) {
   const { t } = useI18n();
-  const page = useData(`inboxes:${repo}`, () => api.refsAll(repo, { prefix: PREFIX, n: 100 }));
-  const agents = page.refs
-    .filter((r) => r.name.startsWith(PREFIX) && r.name.endsWith(SUFFIX))
-    .map((r) => ({ name: r.name, agent: r.name.slice(PREFIX.length, -SUFFIX.length) }));
+  const first = useData(`inboxes:${repo}`, () => loadInboxes(repo), 30_000);
+  const [extra, setExtra] = useState<InboxPageData | null>(null);
+  const [isPending, startTransition] = useTransition();
+  const rows = extra ? [...first.rows, ...extra.rows] : first.rows;
+  const more = extra ? extra.more : first.more;
+  const loadMore = () =>
+    startTransition(async () => {
+      const next = await loadInboxes(repo, rows.at(-1)?.name);
+      setExtra((prev) => ({ rows: [...(prev?.rows ?? []), ...next.rows], more: next.more }));
+    });
   return (
     <>
       <h2 className="page-title">{t("tab.inbox")}</h2>
       <Box title={<code>refs/agent-*/inbox</code>}>
-        {agents.length === 0 ? (
-          <div className="pad muted">{t("commits.empty")}</div>
+        {rows.length === 0 ? (
+          <div className="pad muted">{t("inbox.empty")}</div>
         ) : (
           <ul className="list compact">
-            {agents.map((a) => (
+            {rows.map((a) => (
               <li key={a.name} className="row wrap gap">
-                <Link to={`/${repo}/inbox/${a.agent}`} className="strong">
+                <Link to={`/${repo}/inbox/${encodeURIComponent(a.agent)}`} className="strong">
                   {a.agent}
                 </Link>
                 <span className="spacer" />
@@ -41,8 +52,24 @@ function InboxList({ repo }: { repo: string }) {
           </ul>
         )}
       </Box>
+      {more && (
+        <div className="center pad">
+          <button className="btn" disabled={isPending} aria-busy={isPending} onClick={loadMore}>
+            {isPending ? t("commits.loading") : t("commits.older")}
+          </button>
+        </div>
+      )}
     </>
   );
+}
+
+async function loadInboxes(repo: string, after?: string): Promise<InboxPageData> {
+  // prefix= is a segment prefix and the server appends "/" — use q instead.
+  const page = await api.refsAll(repo, { q: "refs/agent-", n: PAGE, after });
+  const rows = page.refs
+    .filter((r) => r.name.startsWith(PREFIX) && r.name.endsWith(SUFFIX))
+    .map((r) => ({ name: r.name, agent: r.name.slice(PREFIX.length, -SUFFIX.length) }));
+  return { rows, more: page.more };
 }
 
 function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
@@ -59,7 +86,7 @@ function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
         <code className="muted small">{refName}</code>
       </div>
       <div style={{ height: 12 }} />
-      <RefHistory repo={repo} refName={refName} />
+      <RefHistory key={refName} repo={repo} refName={refName} />
     </>
   );
 }

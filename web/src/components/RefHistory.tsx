@@ -9,7 +9,7 @@ import { useI18n } from "../i18n";
  * refs/agent-<name>/inbox. It renders the same CommitRow as the branch pages. */
 export function RefHistory({ repo, refName }: { repo: string; refName: string }) {
   const { t } = useI18n();
-  const first = useData(`refhistory:${repo}:${refName}:0`, () => api.commits(repo, refName, "", 0), Infinity);
+  const first = useData(`refhistory:${repo}:${refName}:0`, () => api.commits(repo, refName, "", 0), 5_000);
   const [extra, setExtra] = useState<{ commits: Commit[]; more: boolean }>({ commits: [], more: first.more });
   const [isPending, startTransition] = useTransition();
   const loadMore = () =>

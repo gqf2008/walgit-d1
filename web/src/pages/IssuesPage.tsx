@@ -1,5 +1,6 @@
+import { useState, useTransition } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api } from "../api";
+import { api, type Commit } from "../api";
 import { useData } from "../data";
 import { Box } from "../components/Layout";
 import { RefHistory } from "../components/RefHistory";
@@ -7,6 +8,10 @@ import { useRepo } from "./RepoLayout";
 import { useI18n } from "../i18n";
 
 const PREFIX = "refs/issues/";
+const PAGE = 50;
+
+type Issue = { name: string; id: string; commit?: Commit };
+type IssuePageData = { rows: Issue[]; more: boolean };
 
 export function IssuesPage() {
   const { full } = useRepo();
@@ -16,40 +21,63 @@ export function IssuesPage() {
 
 function IssueList({ repo }: { repo: string }) {
   const { t } = useI18n();
-  const page = useData(`issues:${repo}`, () => api.refsAll(repo, { prefix: "refs/issues", n: 100 }));
+  const first = useData(`issues:${repo}`, () => loadIssues(repo), 30_000);
+  const [extra, setExtra] = useState<IssuePageData | null>(null);
+  const [isPending, startTransition] = useTransition();
+  const rows = extra ? [...first.rows, ...extra.rows] : first.rows;
+  const more = extra ? extra.more : first.more;
+  const loadMore = () =>
+    startTransition(async () => {
+      const next = await loadIssues(repo, rows.at(-1)?.name);
+      setExtra((prev) => ({ rows: [...(prev?.rows ?? []), ...next.rows], more: next.more }));
+    });
   return (
     <>
       <h2 className="page-title">{t("tab.issues")}</h2>
       <Box title={<code>refs/issues/*</code>}>
-        {page.refs.length === 0 ? (
-          <div className="pad muted">{t("commits.empty")}</div>
+        {rows.length === 0 ? (
+          <div className="pad muted">{t("issues.empty")}</div>
         ) : (
           <ul className="list compact">
-            {page.refs.map((r) => (
-              <IssueRow key={r.name} repo={repo} name={r.name} />
+            {rows.map((issue) => (
+              <li key={issue.name} className="row wrap gap">
+                <Link to={`/${repo}/issues/${encodeURIComponent(issue.id)}`} className="strong">
+                  {issue.commit?.subject || issue.id}
+                </Link>
+                <span className="spacer" />
+                <code className="muted small">{issue.id}</code>
+                {issue.commit && <span className="muted small">{issue.commit.author}</span>}
+                {issue.commit && <span className="muted small">{issue.commit.commit_date.slice(0, 10)}</span>}
+              </li>
             ))}
           </ul>
         )}
       </Box>
+      {more && (
+        <div className="center pad">
+          <button className="btn" disabled={isPending} aria-busy={isPending} onClick={loadMore}>
+            {isPending ? t("commits.loading") : t("commits.older")}
+          </button>
+        </div>
+      )}
     </>
   );
 }
 
-function IssueRow({ repo, name }: { repo: string; name: string }) {
-  const id = name.slice(PREFIX.length);
-  const summary = useData(`issue-summary:${repo}:${name}`, () => api.commits(repo, name, "", 0), 30_000);
-  const c = summary.commits[0];
-  return (
-    <li className="row wrap gap">
-      <Link to={`/${repo}/issues/${id}`} className="strong">
-        {c?.subject || id}
-      </Link>
-      <span className="spacer" />
-      <code className="muted small">{id}</code>
-      {c && <span className="muted small">{c.author}</span>}
-      {c && <span className="muted small">{c.commit_date.slice(0, 10)}</span>}
-    </li>
+async function loadIssues(repo: string, after?: string): Promise<IssuePageData> {
+  const page = await api.refsAll(repo, { prefix: "refs/issues", n: PAGE, after });
+  const rows = await Promise.all(
+    page.refs.map(async (r) => {
+      const id = r.name.slice(PREFIX.length);
+      try {
+        const c = await api.commits(repo, r.name, "", 0);
+        return { name: r.name, id, commit: c.commits[0] };
+      } catch {
+        return { name: r.name, id };
+      }
+    }),
   );
+  return { rows, more: page.more };
 }
 
 function IssueDetail({ repo, id }: { repo: string; id: string }) {
@@ -66,7 +94,7 @@ function IssueDetail({ repo, id }: { repo: string; id: string }) {
         <code className="muted small">{refName}</code>
       </div>
       <div style={{ height: 12 }} />
-      <RefHistory repo={repo} refName={refName} />
+      <RefHistory key={refName} repo={repo} refName={refName} />
     </>
   );
 }
