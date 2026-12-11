@@ -44,6 +44,7 @@ function NotesBody({ repo, sha }: { repo: string; sha: string }) {
           </div>
         ))
       )}
+      <div className="pad muted small" style={{ borderTop: "1px solid var(--border)" }}>{t("notes.mutable")}</div>
     </Box>
   );
 }

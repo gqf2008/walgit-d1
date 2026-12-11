@@ -94,7 +94,7 @@ export function RepoLayout() {
           <NavLink to={`/${full}`} className={() => (codeActive ? "tab active" : "tab")} end>
             {t("tab.code")}
           </NavLink>
-          <NavLink to={`/${full}/commits`} className={() => (codeActive || walActive || settingsActive || collabActive ? "tab" : "tab active")}>
+          <NavLink to={`/${full}/commits`} className={() => (codeActive || walActive || settingsActive || collabActive || issuesActive || inboxActive || notesActive ? "tab" : "tab active")}>
             {t("tab.commits")}
           </NavLink>
           <NavLink to={`/${full}/issues`} className={() => (issuesActive ? "tab active" : "tab")}>

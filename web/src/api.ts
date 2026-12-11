@@ -133,8 +133,6 @@ export const api = {
   /** Every full ref, paged (`refs/issues/<id>`, `refs/agent-<name>/inbox`, `refs/notes/<name>`). */
   refsAll: (repo: string, q: { q?: string; prefix?: string; after?: string; n?: number } = {}) =>
     authRedirect(client.repo(repo).refsAll(q)),
-  /** Exact full-ref lookup by name. */
-  refByName: (repo: string, name: string) => authRedirect(client.repo(repo).refByName(name)),
   resolve: (repo: string, rest: string) => authRedirect(client.repo(repo).resolve(rest)),
   tree: (repo: string, sha: string, path: string) => authRedirect(client.repo(repo).tree(sha, path)),
   blob: (repo: string, sha: string, path: string) => authRedirect(client.repo(repo).blob(sha, path)),

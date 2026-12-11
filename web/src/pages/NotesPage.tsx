@@ -24,7 +24,10 @@ export function NotesPage() {
       {refs.refs.length === 0 ? (
         <Box><div className="pad muted">{t("notes.noRefs")}</div></Box>
       ) : (
-        refs.refs.map((r) => <NoteRefList key={r.name} repo={full} refName={r.name} />)
+        <>
+          {refs.refs.map((r) => <NoteRefList key={r.name} repo={full} refName={r.name} />)}
+          <div className="muted small pad">{t("notes.mutable")}</div>
+        </>
       )}
     </>
   );
