@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import type { Commit } from "../api";
 import { relTime } from "../format";
 import { Linkified, Trailers } from "./CommitMessage";
+import { useI18n } from "../i18n";
 
 export function Avatar({ name }: { name: string }) {
   let h = 0;
@@ -14,6 +15,7 @@ export function Avatar({ name }: { name: string }) {
 }
 
 export function CommitRow({ repo, commit, compact }: { repo: string; commit: Commit; compact?: boolean }) {
+  const { t } = useI18n();
   return (
     <div className={`commit-row ${compact ? "compact" : ""}`}>
       <Avatar name={commit.author} />
@@ -31,7 +33,10 @@ export function CommitRow({ repo, commit, compact }: { repo: string; commit: Com
         )}
         <div className="muted small row wrap gap">
           <span>
-            <strong>{commit.author}</strong> committed {relTime(commit.commit_date)}
+            <strong>
+              {commit.author} ({t("wf.claim")})
+            </strong>{" "}
+            committed {relTime(commit.commit_date)}
           </span>
           {!compact && <Trailers repo={repo} trailers={commit.trailers ?? []} />}
         </div>
