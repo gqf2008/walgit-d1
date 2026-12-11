@@ -754,6 +754,12 @@ fn write_card(out: *jsonio.Out, c: *const BoardCard) void {
 
 /// The card's effective status: entries applied in thread order, last match
 /// wins (§8.2). Deliberately wider than the PR state machine.
+///
+/// `closed` is terminal: a `merge_result{merged:true}` after it (a ledger
+/// correction, a re-run) must not reopen the card — the board would move a
+/// finished card out of its `closed` column into `merged`. Only an explicit
+/// `status` entry moves a card out of `closed` (card
+/// openmir2-wg-board-closed-terminal).
 pub fn card_status(ordered: []const EntryRef) []const u8 {
     var status: []const u8 = "open";
     for (ordered) |r| {
@@ -761,7 +767,9 @@ pub fn card_status(ordered: []const EntryRef) []const u8 {
         if (std.mem.eql(u8, e.kind, "status")) {
             if (body_str(e.body, "status")) |st| status = st;
         } else if (std.mem.eql(u8, e.kind, "merge_result")) {
-            if (body_bool(e.body, "merged") orelse false) status = "merged";
+            if (!std.mem.eql(u8, status, "closed")) {
+                if (body_bool(e.body, "merged") orelse false) status = "merged";
+            }
         }
     }
     return status;
@@ -1431,6 +1439,40 @@ test "thread keeps chain order for entries appended after a long chain" {
     try testing.expectEqual(refs.items.len, ordered.len);
     try testing.expectEqualStrings(refs.items[refs.items.len - 1].oid, ordered[ordered.len - 1].oid);
     try testing.expectEqualStrings("status", ordered[ordered.len - 1].entry.kind);
+}
+
+test "closed is terminal: a later merge_result cannot reopen a card" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const alice = kp(11);
+
+    const merged_body: Value = blk: {
+        var o = jsonio.new_object();
+        jsonio.obj_put(&o, arena, "merged", .{ .bool = true });
+        break :blk .{ .object = o };
+    };
+
+    // closed -> merge_result{merged:true}: stays closed (the pin-smoke incident:
+    // a correction merge_result after the close knocked the card back to merged).
+    const c1 = signed_entry(arena, alice, "t1", "status", "alice", "", 10, body1(arena, "status", "closed"));
+    const m1 = signed_entry(arena, alice, "t1", "merge_result", "alice", c1.oid, 20, merged_body);
+    try testing.expectEqualStrings("closed", card_status(&.{ c1, m1 }));
+
+    // merged -> closed -> merge_result: the correction keeps it closed.
+    const m2 = signed_entry(arena, alice, "t2", "merge_result", "alice", "", 10, merged_body);
+    const c2 = signed_entry(arena, alice, "t2", "status", "alice", m2.oid, 20, body1(arena, "status", "closed"));
+    const m3 = signed_entry(arena, alice, "t2", "merge_result", "alice", c2.oid, 30, merged_body);
+    try testing.expectEqualStrings("closed", card_status(&.{ m2, c2, m3 }));
+
+    // The gate is one-way: an explicit status still moves a closed card.
+    const c3 = signed_entry(arena, alice, "t3", "status", "alice", "", 10, body1(arena, "status", "closed"));
+    const r3 = signed_entry(arena, alice, "t3", "status", "alice", c3.oid, 20, body1(arena, "status", "needs-review"));
+    try testing.expectEqualStrings("needs-review", card_status(&.{ c3, r3 }));
+
+    // Without a preceding close a merge_result still means merged.
+    const m4 = signed_entry(arena, alice, "t4", "merge_result", "alice", "", 10, merged_body);
+    try testing.expectEqualStrings("merged", card_status(&.{m4}));
 }
 
 test "board is deterministic and claim convergence works" {
