@@ -2,10 +2,10 @@ import { Suspense, createContext, useContext, useEffect, useMemo, useRef, useSta
 import { Link, NavLink, Outlet, useLocation, useParams } from "react-router-dom";
 import { api, type Refs } from "../api";
 import { useData } from "../data";
-import { RouteBoundary, Skeleton } from "../components/Loading";
+import { OptionalBoundary, RouteBoundary, Skeleton } from "../components/Loading";
 import { CloneSetup } from "../components/CloneSetup";
 import { TasksOverlay } from "../components/TasksOverlay";
-import { useI18n } from "../i18n";
+import { useI18n, type I18nKey } from "../i18n";
 import "../clone.css";
 
 /** "Clone" dropdown: recipes come from `/services/setup.json` (cached after the first open). */
@@ -52,9 +52,78 @@ export function useRepo(): RepoCtx {
   return c;
 }
 
-/** Repo shell. The header (title, Clone, tabs) is static and paints at once;
- * only the body waits (Suspense skeleton) for the `refs` request, and page
- * navigations inside the repo keep the shell while the next page loads. */
+/**
+ * Tab counters (design §9: Issues / Inbox carry count badges). Names-only ref
+ * pages, so one cheap request per namespace; painted through Suspense so the
+ * tab bar never waits for it.
+ */
+function TabCount({ repo, kind }: { repo: string; kind: "issues" | "inbox" }) {
+  // Optional data outside the body's route boundary: never let it blank the
+  // shell — a failed lookup shows "—".
+  return (
+    <OptionalBoundary loading={null} error={<span className="counter">—</span>}>
+      <TabCountValue repo={repo} kind={kind} />
+    </OptionalBoundary>
+  );
+}
+
+function TabCountValue({ repo, kind }: { repo: string; kind: "issues" | "inbox" }) {
+  const n = useData(`tabcount:${kind}:${repo}`, async () => {
+    const page =
+      kind === "issues"
+        ? await api.refsAll(repo, { prefix: "refs/issues", n: 1000 })
+        : await api.refsAll(repo, { q: "refs/agent-", n: 1000 });
+    const rows = kind === "issues" ? page.refs : page.refs.filter((r) => r.name.startsWith("refs/agent-") && r.name.endsWith("/inbox"));
+    return { count: rows.length, more: page.more };
+  }, 15_000);
+  return (
+    <span className="counter">
+      {n.count}
+      {n.more ? "+" : ""}
+    </span>
+  );
+}
+
+/** Decode a path segment without letting a stray "%" blank the route. */
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+/** The breadcrumb section for the current path (owner / repo / section). */
+function crumbFor(pathname: string, full: string): { section: string; sub?: string } {
+  const rest = pathname.startsWith(`/${full}/`) ? pathname.slice(full.length + 2) : "";
+  const segs = rest.split("/").filter(Boolean);
+  const head = segs[0] ?? "";
+  const sub = segs.slice(1).join("/");
+  switch (head) {
+    case "commits":
+      return { section: head, sub: sub ? safeDecode(sub.split("/")[0] ?? "").slice(0, 24) : undefined };
+    case "commit":
+      return { section: head, sub: segs[1]?.slice(0, 7) };
+    case "issues":
+      return { section: head, sub: segs[1] };
+    case "inbox":
+      return { section: head, sub: segs[1] };
+    case "notes":
+    case "settings":
+    case "wal":
+    case "collab":
+      return { section: head };
+    default:
+      return { section: "code" };
+  }
+}
+
+/** Repo shell. The header (breadcrumb, Clone, tabs) is static and paints at
+ * once; only the body waits (Suspense skeleton) for the `refs` request, and
+ * page navigations inside the repo keep the shell while the next page loads.
+ * Per the approved design (§9): Issues replaces the Collab tab, Issues and
+ * Inbox carry count badges, the bar shows owner / repo / section and the
+ * read-only badge. The /collab route itself stays reachable by URL. */
 export function RepoLayout() {
   const { t } = useI18n();
   const { owner = "", repo = "" } = useParams();
@@ -66,45 +135,56 @@ export function RepoLayout() {
       document.title = "walgit";
     };
   }, [full]);
-  const walActive = pathname.endsWith("/wal");
-  const settingsActive = pathname.endsWith("/settings");
-  const collabActive = pathname === `/${full}/collab` || pathname.startsWith(`/${full}/collab/`);
+
   const issuesActive = pathname === `/${full}/issues` || pathname.startsWith(`/${full}/issues/`);
   const inboxActive = pathname === `/${full}/inbox` || pathname.startsWith(`/${full}/inbox/`);
-  const notesActive = pathname === `/${full}/notes`;
-  const codeActive = !walActive && !settingsActive && !collabActive && !issuesActive && !inboxActive && !notesActive && !/\/commits?(\/|$)/.test(pathname);
+  const commitsActive = /\/commits?(\/|$)/.test(pathname) || /\/commit\//.test(pathname);
+  const settingsActive = pathname.endsWith("/settings");
+  const collabActive = pathname === `/${full}/collab` || pathname.startsWith(`/${full}/collab/`);
+  const other = pathname.endsWith("/wal") || collabActive || pathname === `/${full}/notes`;
+  const codeActive = !issuesActive && !inboxActive && !commitsActive && !settingsActive && !other;
+
+  const { section, sub } = crumbFor(pathname, full);
   return (
     <>
       <div className="repo-head">
-        <h1 className="repo-title">
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden className="muted">
-            <path
-              fill="currentColor"
-              d="M2 2.5A2.5 2.5 0 0 1 4.5 0h8.75a.75.75 0 0 1 .75.75v12.5a.75.75 0 0 1-.75.75h-2.5a.75.75 0 0 1 0-1.5h1.75v-2h-8a1 1 0 0 0-.714 1.7.75.75 0 1 1-1.072 1.05A2.495 2.495 0 0 1 2 11.5Zm10.5-1h-8a1 1 0 0 0-1 1v6.708A2.486 2.486 0 0 1 4.5 9h8ZM5 12.25a.25.25 0 0 1 .25-.25h3.5a.25.25 0 0 1 .25.25v3.25a.25.25 0 0 1-.4.2l-1.45-1.087a.25.25 0 0 0-.3 0L5.4 15.7a.25.25 0 0 1-.4-.2Z"
-            />
-          </svg>
-          <Link to={`/${owner}`}>{owner}</Link>
-          <span className="muted">/</span>
-          <Link to={`/${full}`} className="strong">
-            {repo}
-          </Link>
-        </h1>
-        <CloneMenu full={full} />
+        <div className="repo-bar">
+          <h1 className="repo-crumb" title={`${full} / ${section}${sub ? ` / ${sub}` : ""}`}>
+            <Link to={`/${owner}`}>{owner}</Link>
+            <span className="slash">/</span>
+            <Link to={`/${full}`}>{repo}</Link>
+            <span className="slash">/</span>
+            <span className="crumb-section">
+              {t(`wf.crumb.${section}` as I18nKey)}
+              {sub && (
+                <>
+                  {" / "}
+                  {sub}
+                </>
+              )}
+            </span>
+          </h1>
+          <span className="spacer" />
+          <span className="readonly-pill">
+            <i aria-hidden />
+            {t("wf.readonly")}
+          </span>
+          <CloneMenu full={full} />
+        </div>
         <nav className="tabs">
           <NavLink to={`/${full}`} className={() => (codeActive ? "tab active" : "tab")} end>
             {t("tab.code")}
           </NavLink>
-          <NavLink to={`/${full}/commits`} className={() => (codeActive || walActive || settingsActive || collabActive || issuesActive || inboxActive || notesActive ? "tab" : "tab active")}>
+          <NavLink to={`/${full}/commits`} className={() => (commitsActive ? "tab active" : "tab")}>
             {t("tab.commits")}
           </NavLink>
           <NavLink to={`/${full}/issues`} className={() => (issuesActive ? "tab active" : "tab")}>
             {t("tab.issues")}
+            <TabCount repo={full} kind="issues" />
           </NavLink>
           <NavLink to={`/${full}/inbox`} className={() => (inboxActive ? "tab active" : "tab")}>
             {t("tab.inbox")}
-          </NavLink>
-          <NavLink to={`/${full}/collab`} className={() => (collabActive ? "tab active" : "tab")}>
-            {t("tab.collab")}
+            <TabCount repo={full} kind="inbox" />
           </NavLink>
           <NavLink to={`/${full}/settings`} className={() => (settingsActive ? "tab active" : "tab")}>
             {t("tab.settings")}

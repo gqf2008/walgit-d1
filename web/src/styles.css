@@ -1667,3 +1667,714 @@ table.kv.compact td { padding: 2px 0; }
   .commit-timeline .box::before { left: 21px; }
   .commit-timeline .commit-row .avatar { left: 12px; }
 }
+
+/* ---- git-native workflow pages (Issues / Inbox / notes / commits) ----------
+   The repo bar, the list/timeline/sidebar structure and the badges follow the
+   approved mockups (issues / issue-record / inbox / commits / commit / notes). */
+
+/* repo bar: breadcrumb line + read-only pill + Clone, tabs with counters */
+.repo-crumb {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  min-width: 0;
+  overflow: hidden;
+}
+.repo-crumb a {
+  color: var(--fg);
+  font-weight: 600;
+}
+.repo-crumb .slash {
+  color: var(--muted);
+}
+.repo-crumb .crumb-section {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.readonly-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 2em;
+  padding: 2px 9px;
+  background: var(--bg);
+  white-space: nowrap;
+}
+.readonly-pill i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.tab .counter {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  margin-left: 5px;
+  border-radius: 2em;
+  background: var(--bg3);
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+/* hero */
+.wf-hero {
+  padding: 4px 0 0;
+}
+.wf-hero .eyebrow {
+  margin-bottom: 5px;
+  letter-spacing: 0.05em;
+  font-size: 11px;
+  color: var(--accent);
+}
+.wf-hero h1 {
+  font-size: clamp(24px, 3.4vw, 34px);
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  max-width: 820px;
+}
+.wf-refrow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.wf-kind {
+  text-transform: uppercase;
+  color: var(--accent);
+  background: #ddf4ff;
+  border: 1px solid #b6e3ff;
+  border-radius: 2em;
+  padding: 0 7px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.wf-refchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 4px 1px 7px;
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 12px;
+  max-width: 100%;
+}
+.wf-refchip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wf-copy {
+  font: inherit;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 5px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.wf-copy:hover {
+  background: var(--bg3);
+  color: var(--fg);
+}
+.wf-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.wf-sep {
+  color: var(--muted);
+}
+
+/* two-column layout: main + sidebar */
+.wf-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 296px;
+  gap: 20px;
+  align-items: start;
+  padding-top: 18px;
+}
+.wf-main,
+.wf-side {
+  min-width: 0;
+}
+.wf-side {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+@media (max-width: 900px) {
+  .wf-layout {
+    grid-template-columns: 1fr;
+  }
+  .wf-side {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 650px) {
+  .wf-side {
+    grid-template-columns: 1fr;
+  }
+  .readonly-pill {
+    display: none;
+  }
+}
+
+/* sidebar cards with a header bar */
+.wf-card {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.wf-card > h3 {
+  margin: 0;
+  padding: 7px 12px;
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+.wf-card-body {
+  margin: 10px 12px;
+  display: grid;
+  gap: 8px;
+}
+.wf-card-note {
+  color: var(--muted);
+  font-size: 11px;
+  border-top: 1px solid var(--border);
+  margin: 10px 12px 0;
+  padding: 8px 0 10px;
+}
+.wf-kvrow {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: baseline;
+  min-width: 0;
+}
+.wf-kvrow span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.wf-kvrow b,
+.wf-kvrow .wf-kvval {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: right;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+/* summary cards (issue record) */
+.wf-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.wf-summary > div {
+  background: var(--bg);
+  padding: 10px 14px;
+  min-width: 0;
+}
+.wf-summary .label {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+.wf-summary strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.wf-summary .sub {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 2px;
+}
+@media (max-width: 650px) {
+  .wf-summary {
+    grid-template-columns: 1fr;
+  }
+  .wf-summary > div {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .wf-summary > div:first-child {
+    border-top: 0;
+  }
+}
+
+/* badges */
+.wf-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 2em;
+  padding: 0 7px;
+  font-size: 11px;
+  background: var(--bg2);
+  color: var(--muted);
+  white-space: nowrap;
+  line-height: 18px;
+}
+.wf-badge.ok {
+  background: #dafbe1;
+  color: var(--add);
+  border-color: #aceebb;
+}
+.wf-badge.warn {
+  background: #fff8c5;
+  color: #9a6700;
+  border-color: #d4a72c66;
+}
+.wf-badge.ref {
+  background: #ddf4ff;
+  color: var(--accent);
+  border-color: #b6e3ff;
+  font-family: var(--mono);
+}
+.wf-badge.merge {
+  background: #fbefff;
+  color: #8250df;
+  border-color: #c297ff66;
+}
+
+/* section heading with a right hint */
+.wf-sectionhead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 20px 0 8px;
+}
+.wf-sectionhead h2 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+}
+.wf-sectionhead span {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+/* typed-event timeline */
+.wf-timeline {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.wf-event {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.wf-event:first-child {
+  border-top: 0;
+}
+.wf-event.review {
+  background: var(--bg2);
+}
+.wf-node {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+.wf-event.review .wf-node {
+  background: #ddf4ff;
+  color: var(--accent);
+  border-color: #b6e3ff;
+}
+.wf-event.merge .wf-node {
+  background: #dafbe1;
+  color: var(--add);
+  border-color: #aceebb;
+}
+.wf-eventtop {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.wf-subject {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+a.wf-subject:hover {
+  color: var(--accent);
+}
+.wf-sha {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+a.wf-sha:hover {
+  color: var(--accent);
+}
+.wf-meta {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.wf-meta b {
+  color: var(--fg);
+  font-weight: 550;
+}
+.wf-body {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 6px;
+  max-width: 68ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wf-trailers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 7px;
+}
+.wf-trailer {
+  font-family: var(--mono);
+  font-size: 11px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.wf-trailer b {
+  color: var(--fg);
+  font-weight: 500;
+}
+.wf-note-inline {
+  margin-top: 8px;
+  padding: 6px 10px;
+  background: var(--bg2);
+  border-left: 3px solid var(--accent);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  align-items: baseline;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.wf-note-inline b {
+  color: var(--fg);
+  font-weight: 550;
+}
+
+/* issues list */
+.wf-listbox {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.wf-filterbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 14px 0 0;
+}
+.wf-filterbar input {
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 10px;
+  min-width: 220px;
+}
+@media (max-width: 650px) {
+  .wf-filterbar input {
+    min-width: 0;
+    width: 100%;
+  }
+}
+.wf-issue-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  gap: 10px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  align-items: start;
+}
+.wf-issue-row:first-child {
+  border-top: 0;
+}
+.wf-issue-row:hover {
+  background: var(--bg2);
+}
+.wf-issue-state {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border);
+  margin-top: 2px;
+}
+.wf-issue-state.merged {
+  background: #8250df;
+  border-color: #8250df;
+}
+.wf-issue-state.review {
+  background: #bf8700;
+  border-color: #bf8700;
+}
+.wf-issue-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+.wf-issue-title a {
+  color: var(--fg);
+}
+.wf-issue-meta {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.wf-issue-badges {
+  display: flex;
+  gap: 4px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.wf-issue-stats {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+@media (max-width: 650px) {
+  .wf-issue-row {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+  .wf-issue-stats {
+    grid-column: 2;
+  }
+}
+
+/* commit rows on the workflow pages (typed chips + note excerpt) */
+.wf-commit-row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  align-items: start;
+}
+.wf-commit-row:first-child {
+  border-top: 0;
+}
+/* avatar rail for the commits timeline (mockup: a vertical line through the
+   avatars) */
+.wf-commits {
+  position: relative;
+}
+.wf-commits::before {
+  content: "";
+  position: absolute;
+  left: 31px;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  background: var(--border);
+}
+.wf-commits .wf-commit-row .avatar {
+  position: relative;
+  z-index: 1;
+}
+/* day marker inside the workflow commits timeline */
+.wf-day {
+  padding: 8px 14px 2px;
+  color: var(--muted);
+  font-size: 12px;
+  border-top: 1px solid var(--border);
+}
+.wf-day:first-child {
+  border-top: 0;
+}
+.wf-commit-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.wf-commit-meta {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.wf-commit-badges {
+  display: flex;
+  gap: 4px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+/* inbox messages */
+.wf-msg {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+.wf-msghead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wf-msghead strong {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.wf-msghead .wf-when {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.wf-envelope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 9px 0 10px;
+}
+.wf-envelope span {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 5px;
+  overflow-wrap: anywhere;
+}
+.wf-msg > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 68ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wf-empty {
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  padding: 28px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 12px;
+  margin-top: 12px;
+}
+.wf-footnote {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+
+/* git-command explainer card ("How a human reads it") */
+.wf-gitcmds .wf-kvrow b {
+  color: var(--fg);
+}
+
+.wf-commits .wf-day {
+  background: var(--bg);
+}
+/* inbox index rows */
+.wf-line-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.wf-line-row:first-child {
+  border-top: 0;
+}
+.wf-line-row > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.wf-line-row:hover {
+  background: var(--bg2);
+}
+
+/* file list on the commit page */
+.wf-filelist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wf-filelist li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.wf-filelist li:first-child {
+  border-top: 0;
+}
+.wf-filelist li span {
+  margin-left: auto;
+  white-space: nowrap;
+}
