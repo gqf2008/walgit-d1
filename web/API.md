@@ -288,9 +288,15 @@ never has the ref list) via `GET …/resolve/{rest}`:
 4. Empty `rest` → the default branch (`refs.head`); `404` if unborn.
 
 Tags resolve to the **peeled** commit. Tree/blob/commits endpoints also
-accept a name in `{ref}` and apply the same rule server-side, but the UI
-always sends the sha it got from `resolve` so those requests are immutable.
-Responses echo `ref`, `sha` and `path` so the client never re-splits.
+accept a name in `{ref}` and apply the same rule server-side. The UI sends the
+sha it got from `resolve` when it wants an immutable cache, or the ref name
+for a mutable ref such as `refs/issues/<id>`; both are supported. Responses
+echo `ref`, `sha` and `path` so the client never re-splits.
+
+For `kind: "ref"`, `sha` is the ref's target object and may be a blob or tag,
+not necessarily a commit (for example `refs/collab/ci-artifacts/*`). Callers
+that need tree/commits must handle a non-commit target; `refs/tags/*` still
+normalise to the peeled commit above.
 
 ## 4. Endpoints
 
@@ -647,7 +653,7 @@ bytes belong anyway).
 ```
 
 The ref/path split of §3 plus dereference. `kind` is `branch | tag |
-commit`. `404` (plain text) if nothing resolves. Cache: SWR + `ETag:
+commit | ref`. `404` (plain text) if nothing resolves. Cache: SWR + `ETag:
 "<sha>"` → `304`. This is the one request the UI makes per navigation
 that depends on ref state; make it cheap and cache it hard.
 

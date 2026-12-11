@@ -353,6 +353,7 @@ async fn conformance(
     assert_eq!(commits["sha"], head);
     let blob = json(server, "/o/r/api-browser/blob/refs/issues/w-01/src/main.rs").await?;
     assert_eq!(blob["path"], "src/main.rs");
+    assert_eq!(get(server, "/o/r/api-browser/resolve/refs/agent-nobody/inbox").await?.0, 404);
     let (st, body, hdrs) = get_h(
         server,
         "/o/r/api-browser/refs/collab",
