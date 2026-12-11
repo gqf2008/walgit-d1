@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { useData } from "../data";
 import { RouteBoundary } from "./Loading";
 import { loadNotes } from "../notes";
-import { noteCommand } from "../workflow";
+import { capText, noteCommand } from "../workflow";
 import { SectionHead, WfBadge } from "./wf";
 import { useI18n } from "../i18n";
 
@@ -57,7 +57,7 @@ function NotesBody({ repo, sha }: { repo: string; sha: string }) {
                   <WfBadge tone="ref">{t("wf.commit.mutable")}</WfBadge>
                 </div>
                 {n.blob.contents ? (
-                  <p className="wf-body">{n.blob.contents}</p>
+                  <p className="wf-body">{capText(n.blob.contents)}</p>
                 ) : (
                   <p className="wf-body">{n.blob.too_large ? t("notes.tooLarge") : n.blob.binary ? t("notes.binary") : t("notes.blank")}</p>
                 )}

@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
 import { loadNoteContents, loadNotesRefs } from "../notes";
-import { noteCommand } from "../workflow";
+import { capText, noteCommand } from "../workflow";
 import { NoteRefCount } from "../components/NoteBadge";
 import { GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfBadge, WfHero } from "../components/wf";
 import { useI18n } from "../i18n";
@@ -107,7 +107,7 @@ function NoteRefEntries({ repo, refName }: { repo: string; refName: string }) {
             </div>
             <p className="wf-body">
               {n.blob.contents
-                ? n.blob.contents
+                ? capText(n.blob.contents)
                 : n.blob.too_large
                   ? t("notes.tooLarge")
                   : n.blob.binary

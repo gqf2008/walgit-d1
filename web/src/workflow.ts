@@ -260,6 +260,11 @@ export function noteExcerpt(text: string, max = 120): string {
   return first.length > max ? first.slice(0, max - 1).trimEnd() + "…" : first;
 }
 
+/** Cap an untrusted text body for display (record files are plain text). */
+export function capText(text: string, max = 4000): string {
+  return text.length > max ? `${text.slice(0, max)}\n…` : text;
+}
+
 /** Trailer list → plain object (first wins), for small tables. */
 export function trailersOf(list: CommitTrailer[] | undefined): Record<string, string> {
   const out: Record<string, string> = {};

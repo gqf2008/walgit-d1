@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Commit } from "./api";
 import {
+  capText,
   commitChips,
   deriveIssue,
   eventOf,
@@ -165,6 +166,11 @@ describe("notes helpers", () => {
     expect(noteCommand("refs/notes/review", "4c9e0aafull")).toBe("git notes --ref=review show 4c9e0aa");
     expect(noteCommand("refs/notes/commits", "4c9e0aafull")).toBe("git notes show 4c9e0aa");
     expect(noteCommand("refs/notes/commits", "4c9e0a")).toBe("git notes show 4c9e0a");
+  });
+  it("caps an untrusted body", () => {
+    expect(capText("short")).toBe("short");
+    expect(capText("x".repeat(5000), 100)).toHaveLength(102);
+    expect(capText("x".repeat(5000), 100).endsWith("…")).toBe(true);
   });
   it("excerpts the first non-empty line", () => {
     expect(noteExcerpt("  first line\nsecond\n")).toBe("first line");
