@@ -44,7 +44,7 @@ function CommitList({ full, r }: { full: string; r: Resolved }) {
     <>
       <RefBar refname={r.ref} refKind={r.kind} path={r.path} page="commits" />
       {groups.map((g) => (
-        <div key={g.day} className="commit-group">
+        <div key={g.day} className="commit-group commit-timeline">
           <div className="commit-day muted">{t("commits.onDay", { day: g.day })}</div>
           <Box>
             {g.commits.map((c) => (

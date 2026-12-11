@@ -75,6 +75,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/{owner}/{repo}/blob/{*rest}", get(index_route))
         .route("/{owner}/{repo}/commits", get(index_route))
         .route("/{owner}/{repo}/commits/{*rest}", get(index_route))
+        // git-native work pages: direct open / refresh must serve the SPA.
+        .route("/{owner}/{repo}/issues", get(index_route))
+        .route("/{owner}/{repo}/issues/{*rest}", get(index_route))
+        .route("/{owner}/{repo}/inbox", get(index_route))
+        .route("/{owner}/{repo}/inbox/{*rest}", get(index_route))
+        .route("/{owner}/{repo}/notes", get(index_route))
         .route("/{owner}/{repo}/commit/{*rest}", get(index_route))
         .route("/{owner}/{repo}/wal", get(index_route))
         .route("/{owner}/{repo}/settings", get(index_route))

@@ -12,6 +12,7 @@ const REF_KIND_KEYS = {
   branch: "refbar.kind.branch",
   tag: "refbar.kind.tag",
   commit: "refbar.kind.commit",
+  ref: "refbar.kind.ref",
 } as const;
 
 /** Branch/tag dropdown plus path breadcrumbs. `page` is the current page
@@ -31,7 +32,7 @@ export function RefBar({
   page,
 }: {
   refname: string;
-  refKind: "branch" | "tag" | "commit";
+  refKind: "branch" | "tag" | "commit" | "ref";
   path: string;
   page: "tree" | "blob" | "commits";
 }) {

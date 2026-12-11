@@ -250,6 +250,7 @@ h2 {
 }
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 12px;
 }
@@ -1634,4 +1635,35 @@ table.kv.compact td { padding: 2px 0; }
 }
 @media (max-width: 700px) {
   .home-roles { grid-template-columns: 1fr; }
+}
+/* Commit timeline: the avatar pins to the rail, rows stay ordinary commit rows. */
+.commit-timeline .commit-day { padding-left: 48px; }
+.commit-timeline .commit-day::before { left: 25px; }
+.commit-timeline .box { position: relative; }
+.commit-timeline .box::before {
+  content: "";
+  position: absolute;
+  left: 25px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--border);
+  z-index: 0;
+}
+.commit-timeline .commit-row {
+  position: relative;
+  padding-left: 48px;
+}
+.commit-timeline .commit-row .avatar {
+  position: absolute;
+  left: 16px;
+  top: 12px;
+  z-index: 1;
+}
+@media (max-width: 650px) {
+  .commit-timeline .commit-row { padding-left: 42px; }
+  .commit-timeline .commit-day { padding-left: 42px; }
+  .commit-timeline .commit-day::before { left: 21px; }
+  .commit-timeline .box::before { left: 21px; }
+  .commit-timeline .commit-row .avatar { left: 12px; }
 }

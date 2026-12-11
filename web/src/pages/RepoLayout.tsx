@@ -69,7 +69,10 @@ export function RepoLayout() {
   const walActive = pathname.endsWith("/wal");
   const settingsActive = pathname.endsWith("/settings");
   const collabActive = pathname === `/${full}/collab` || pathname.startsWith(`/${full}/collab/`);
-  const codeActive = !walActive && !settingsActive && !collabActive && !/\/commits?(\/|$)/.test(pathname);
+  const issuesActive = pathname === `/${full}/issues` || pathname.startsWith(`/${full}/issues/`);
+  const inboxActive = pathname === `/${full}/inbox` || pathname.startsWith(`/${full}/inbox/`);
+  const notesActive = pathname === `/${full}/notes`;
+  const codeActive = !walActive && !settingsActive && !collabActive && !issuesActive && !inboxActive && !notesActive && !/\/commits?(\/|$)/.test(pathname);
   return (
     <>
       <div className="repo-head">
@@ -91,11 +94,14 @@ export function RepoLayout() {
           <NavLink to={`/${full}`} className={() => (codeActive ? "tab active" : "tab")} end>
             {t("tab.code")}
           </NavLink>
-          <NavLink to={`/${full}/commits`} className={() => (codeActive || walActive || settingsActive || collabActive ? "tab" : "tab active")}>
+          <NavLink to={`/${full}/commits`} className={() => (codeActive || walActive || settingsActive || collabActive || issuesActive || inboxActive || notesActive ? "tab" : "tab active")}>
             {t("tab.commits")}
           </NavLink>
-          <NavLink to={`/${full}/wal`} className={() => (walActive ? "tab active" : "tab")}>
-            {t("tab.wal")}
+          <NavLink to={`/${full}/issues`} className={() => (issuesActive ? "tab active" : "tab")}>
+            {t("tab.issues")}
+          </NavLink>
+          <NavLink to={`/${full}/inbox`} className={() => (inboxActive ? "tab active" : "tab")}>
+            {t("tab.inbox")}
           </NavLink>
           <NavLink to={`/${full}/collab`} className={() => (collabActive ? "tab active" : "tab")}>
             {t("tab.collab")}

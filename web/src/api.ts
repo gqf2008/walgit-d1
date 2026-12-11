@@ -130,10 +130,13 @@ export const api = {
   refs: (repo: string) => authRedirect(client.repo(repo).refs()),
   refList: (repo: string, kind: "branches" | "tags", q: { q?: string; prefix?: string; after?: string; n?: number } = {}) =>
     authRedirect(kind === "branches" ? client.repo(repo).branches(q) : client.repo(repo).tags(q)),
+  /** Every full ref, paged (`refs/issues/<id>`, `refs/agent-<name>/inbox`, `refs/notes/<name>`). */
+  refsAll: (repo: string, q: { q?: string; prefix?: string; after?: string; n?: number } = {}) =>
+    authRedirect(client.repo(repo).refsAll(q)),
   resolve: (repo: string, rest: string) => authRedirect(client.repo(repo).resolve(rest)),
   tree: (repo: string, sha: string, path: string) => authRedirect(client.repo(repo).tree(sha, path)),
   blob: (repo: string, sha: string, path: string) => authRedirect(client.repo(repo).blob(sha, path)),
-  commits: (repo: string, sha: string, path: string, skip: number) => authRedirect(client.repo(repo).commits({ ref: sha, path, skip })),
+  commits: (repo: string, sha: string, path: string, skip: number, n?: number) => authRedirect(client.repo(repo).commits({ ref: sha, path, skip, n })),
   commit: (repo: string, sha: string) => authRedirect(client.repo(repo).commit(sha)),
   overview: (repo: string) => authRedirect(client.repo(repo).overview() as unknown as Promise<Overview>),
   /** Who am I (principal + write + admin + anonymous) — D1 collab identity. */

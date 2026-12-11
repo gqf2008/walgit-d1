@@ -2522,6 +2522,37 @@ async fn resolve_rest(r: &Repo, rest: &str) -> Result<Resolved, ApiError> {
                 kind: "tag",
             });
         }
+        if let Some(short) = name.strip_prefix("refs/heads/")
+            && let Some(sha) = r.index.branch(short)
+        {
+            return Ok(Resolved {
+                ref_name: name.to_string(),
+                sha: sha.to_string(),
+                path,
+                kind: "branch",
+            });
+        }
+        if let Some(short) = name.strip_prefix("refs/tags/")
+            && let Some(sha) = r.index.tag(short)
+        {
+            return Ok(Resolved {
+                ref_name: name.to_string(),
+                sha: sha.to_string(),
+                path,
+                kind: "tag",
+            });
+        }
+        // Any other ref namespace (refs/issues/*, refs/agent-*/inbox, ...).
+        // The index already holds the full-ref map; branch/tag above keep
+        // their specific kinds, so this is the custom-ref fallback.
+        if let Some((sha, _)) = r.index.by_name.get(name) {
+            return Ok(Resolved {
+                ref_name: name.to_string(),
+                sha: sha.clone(),
+                path,
+                kind: "ref",
+            });
+        }
     }
     let (first, path) = match rest.split_once('/') {
         Some((f, p)) => (f, p.to_string()),
@@ -2546,6 +2577,34 @@ async fn resolve_name(r: &Repo, name: &str) -> Result<Resolved, ApiError> {
             sha,
             path: String::new(),
             kind: "branch",
+        });
+    }
+    if let Some(short) = name.strip_prefix("refs/heads/")
+        && let Some(sha) = r.index.branch(short)
+    {
+        return Ok(Resolved {
+            ref_name: name.to_string(),
+            sha: sha.to_string(),
+            path: String::new(),
+            kind: "branch",
+        });
+    }
+    if let Some(short) = name.strip_prefix("refs/tags/")
+        && let Some(sha) = r.index.tag(short)
+    {
+        return Ok(Resolved {
+            ref_name: name.to_string(),
+            sha: sha.to_string(),
+            path: String::new(),
+            kind: "tag",
+        });
+    }
+    if let Some((sha, _)) = r.index.by_name.get(name) {
+        return Ok(Resolved {
+            ref_name: name.to_string(),
+            sha: sha.clone(),
+            path: String::new(),
+            kind: "ref",
         });
     }
     if let Some(sha) = r.index.branch(name) {

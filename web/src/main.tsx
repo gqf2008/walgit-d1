@@ -27,6 +27,9 @@ const CollabPage = lazy(() => track(import("./pages/CollabPage")).then((m) => ({
 const CollabBoardPage = lazy(() => track(import("./pages/CollabBoardPage")).then((m) => ({ default: m.CollabBoardPage })));
 const CollabThreadPage = lazy(() => track(import("./pages/CollabThreadPage")).then((m) => ({ default: m.CollabThreadPage })));
 const CollabGuidePage = lazy(() => track(import("./pages/CollabGuidePage")).then((m) => ({ default: m.CollabGuidePage })));
+const IssuesPage = lazy(() => track(import("./pages/IssuesPage")).then((m) => ({ default: m.IssuesPage })));
+const InboxPage = lazy(() => track(import("./pages/InboxPage")).then((m) => ({ default: m.InboxPage })));
+const NotesPage = lazy(() => track(import("./pages/NotesPage")).then((m) => ({ default: m.NotesPage })));
 const SetupPage = lazy(() => track(import("./pages/SetupPage")).then((m) => ({ default: m.SetupPage })));
 
 createRoot(document.getElementById("root")!).render(
@@ -55,6 +58,11 @@ createRoot(document.getElementById("root")!).render(
               <Route path="settings" element={<SettingsPage />} />
               <Route path="commits" element={<CommitsPage />} />
               <Route path="commits/*" element={<CommitsPage />} />
+              <Route path="issues" element={<IssuesPage />} />
+              <Route path="issues/*" element={<IssuesPage />} />
+              <Route path="inbox" element={<InboxPage />} />
+              <Route path="inbox/*" element={<InboxPage />} />
+              <Route path="notes" element={<NotesPage />} />
               <Route path="commit/:sha" element={<CommitPage />} />
               <Route path="collab" element={<CollabPage />} />
               <Route path="collab/board" element={<CollabBoardPage />} />
