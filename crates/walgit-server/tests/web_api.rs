@@ -334,6 +334,12 @@ async fn conformance(
     let row = json(server, "/o/r/api-browser/refs/name/refs/heads/main").await?;
     assert_eq!(row["sha"], head);
     assert_eq!(get(server, "/o/r/api-browser/refs/name/refs/nope").await?.0, 404);
+    // Custom refs resolve through the same page route, with kind "ref".
+    let row = json(server, "/o/r/api-browser/resolve/refs/collab/inbox/alice/1").await?;
+    assert_eq!(row["ref"], "refs/collab/inbox/alice/1");
+    assert_eq!(row["sha"], head);
+    assert_eq!(row["path"], "");
+    assert_eq!(row["kind"], "ref");
     let (st, body, hdrs) = get_h(
         server,
         "/o/r/api-browser/refs/collab",

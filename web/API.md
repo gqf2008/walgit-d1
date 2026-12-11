@@ -276,11 +276,13 @@ Page URLs are GitHub-shaped: `/{ref}/{path}` with no delimiter, so
 never has the ref list) via `GET …/resolve/{rest}`:
 
 1. For `rest = s1/s2/…/sk`, the candidates are the k prefixes `s1`,
-   `s1/s2`, … as branch names and as tag names — **2k exact ref lookups**
-   (walgit: one `for-each-ref` with those 2k exact patterns; a packed-refs or
-   reftable host does k binary searches). Do **not** scan all refs.
+   `s1/s2`, … as branch names, tag names and full ref names — exact lookups
+   (walgit: one `for-each-ref` with those patterns; a packed-refs or reftable
+   host does k binary searches). Do **not** scan all refs.
 2. The **longest** candidate that exists wins; on equal length a branch
-   beats a tag. The remainder (leading `/` trimmed) is the path.
+   beats a tag, and a branch/tag beats a custom ref. The remainder (leading
+   `/` trimmed) is the path. A custom ref (`refs/issues/…`,
+   `refs/agent-…/inbox`, …) returns `kind: "ref"`.
 3. No match → the **first segment** must be a revision git can resolve to a
    commit (full/abbreviated sha; `HEAD`); `kind: "commit"`. Otherwise `404`.
 4. Empty `rest` → the default branch (`refs.head`); `404` if unborn.

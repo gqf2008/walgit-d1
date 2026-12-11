@@ -256,7 +256,7 @@ export interface Resolved {
   ref: string;
   sha: string;
   path: string;
-  kind: "branch" | "tag" | "commit";
+  kind: "branch" | "tag" | "commit" | "ref";
 }
 export interface Commit {
   sha: string;

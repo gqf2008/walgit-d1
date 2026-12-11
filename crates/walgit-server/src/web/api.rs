@@ -2522,6 +2522,17 @@ async fn resolve_rest(r: &Repo, rest: &str) -> Result<Resolved, ApiError> {
                 kind: "tag",
             });
         }
+        // Any other ref namespace (refs/issues/*, refs/agent-*/inbox, ...).
+        // The index already holds the full-ref map; branch/tag above keep
+        // their specific kinds, so this is the custom-ref fallback.
+        if let Some((sha, _)) = r.index.by_name.get(name) {
+            return Ok(Resolved {
+                ref_name: name.to_string(),
+                sha: sha.to_string(),
+                path,
+                kind: "ref",
+            });
+        }
     }
     let (first, path) = match rest.split_once('/') {
         Some((f, p)) => (f, p.to_string()),
@@ -2546,6 +2557,21 @@ async fn resolve_name(r: &Repo, name: &str) -> Result<Resolved, ApiError> {
             sha,
             path: String::new(),
             kind: "branch",
+        });
+    }
+    if let Some((sha, _)) = r.index.by_name.get(name) {
+        let kind = if r.index.branch(name).is_some() {
+            "branch"
+        } else if r.index.tag(name).is_some() {
+            "tag"
+        } else {
+            "ref"
+        };
+        return Ok(Resolved {
+            ref_name: name.to_string(),
+            sha: sha.to_string(),
+            path: String::new(),
+            kind,
         });
     }
     if let Some(sha) = r.index.branch(name) {
