@@ -207,7 +207,10 @@ Sign one and publish it with `wg mcp` `collab_publish` (`{"entry": {...}}`), or 
 `actor` has no registered key (or the wrong one) **still lands** — the signature is verified when the
 ledger is aggregated, so read the thread back and require `verified: true`.
 `wg collab entry` builds and signs one if you would rather not implement §5.3 yourself; browsers
-already have it in the SDK.
+already have it in the SDK. For a `status: done` entry, fetch `refs/collab/*` first and publish in
+the same command (`wg collab entry … --push`): without `--push` the CLI leaves the entry in a local
+inbox ref, and `collab_publish`'s done gate validates the local refs, so that unpublished copy makes
+it refuse; with `--push` the CLI's own gate reads the same local refs without fetching first (D74).
 
 ## MCP — collaboration through `wg mcp`; repository reads through git
 
@@ -266,7 +269,8 @@ Tools: `collab_board`, `collab_thread {id}`, `collab_report`, `ci_status
 refused without force, D70/§4.3).
 
 * **Freshness is built in**: every read fetches `refs/collab/{inbox,meta}`
-  first (`git fetch --prune`, the same lane `wg collab claim` uses) and
+  first (`git fetch` without `--prune` — a read never deletes local refs; the
+  same lane `wg collab claim` uses) and
   **fails closed** if the remote is unreachable. Pass `fresh:false` (per call)
   to read the cached refs; `--no-fetch` is process-wide and cannot be
   overridden by `fresh:true`. `_meta.fetched_at` says when they were last

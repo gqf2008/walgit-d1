@@ -8,8 +8,9 @@
 //! * stdio EOF exits 0 after stopping the subscription poller.
 //! * requests are handled serially (the local refs are not concurrently safe);
 //!   only the best-effort subscription poller runs beside the loop.
-//! * every read fetches `refs/collab/{inbox,meta}` first (`git fetch --prune`,
-//!   the same lane `wg collab claim` step 1 uses) and **fails closed** when
+//! * every read fetches `refs/collab/{inbox,meta}` first (`git fetch` without
+//!   `--prune` — a read path never deletes local refs; the same lane
+//!   `wg collab claim` step 1 uses) and **fails closed** when
 //!   that fails; `fresh=false` (per call) or `--no-fetch` (process) reads the
 //!   cached refs and reports `_meta.fetched_at` instead.
 //! * `collab_publish` takes an entry the caller already signed, checks its

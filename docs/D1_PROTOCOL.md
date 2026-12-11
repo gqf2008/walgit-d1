@@ -779,7 +779,7 @@ D46：服务端不推送事件；事实源是 ref 变化与 WAL。至少一次�
   协作面在独立的 **`wg mcp`**（stdio JSON-RPC）：`collab_board`/`collab_thread`/
   `collab_report`/`ci_status`/`collab_publish`/`collab_register` 与
   `walgit://collab/*` 资源；聚合的是 checkout 自己的 `refs/collab/*`：读前默认
-  `git fetch --prune`（失败即 fail closed），写是把客户端**已签名**条目 push 成收件箱 ref。
+  `git fetch`（不带 `--prune`，见上文 fetch 小节与 D74；失败即 fail closed），写是把客户端**已签名**条目 push 成收件箱 ref。
   字节不过 MCP（clone/fetch/push 仍走 git/bundle-uri）。表见 §12.1；实现 `wg/src/cmd_mcp.zig`。
 
 ### 11.3 去重与幂等（汇总）

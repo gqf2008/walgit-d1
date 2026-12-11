@@ -135,7 +135,8 @@ a different existing registration is refused without force, the same §4.3
 rotation guard `wg collab join` applies).
 Resources: `walgit://collab/board` and `walgit://collab/thread/<id>`.
 
-**Every read fetches `refs/collab/{inbox,meta}` first** (`git fetch --prune`,
+**Every read fetches `refs/collab/{inbox,meta}` first** (`git fetch` without
+`--prune` — a read never deletes local refs;
 the same lane `wg collab claim` step 1 uses) and fails closed if that fails;
 `fresh:false` reads cached refs; process-level `--no-fetch` is a hard gate
 (no per-call `fresh:true` re-enables the network). `_meta.fetched_at` records

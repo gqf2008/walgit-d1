@@ -991,3 +991,37 @@
     registration; `auth.mode = none` neither enables it in config nor through a
     runtime policy edit; unknown tokens are `401`, but store failures and a
     budget-suppressed lookup are `503`.
+
+- **D74** **The D1 collaboration layer is deprecated and will be removed; plain
+  Git conventions replace it (Owner decision, 2026-12-11).** The Owner decided
+  to retire the D1 layer wholesale — the `wg` client (collab, ci, mcp,
+  principal families), the server's collab aggregation and thin API, and the
+  SPA collab pages — in favour of collaboration written as ordinary Git: a
+  code branch `feat/<id>`, one issue record `refs/issues/<id>`, one inbox ref
+  per agent `refs/agent-<name>/inbox`, with optional notes under
+  `refs/notes/*`. Reviews are advice; the Leader's confirmation before the
+  merge is the gate. The WebUI is to become a view over that data: after
+  migration the Issues tab replaces the Collab tab. The design is
+  `docs/WORKFLOW_GIT_NATIVE.md`, on branch `docs/git-native-workflow-refs`
+  (tip `ea1d3ed`) until that branch merges; it remains a draft until then.
+  - **Scope and timing.** On 2026-12-11 the direction was decided, nothing
+    more: `wg` and the collab code ship in the in-flight release and are
+    planned for removal in the next one. Nothing has been deleted and no D1
+    data has been migrated; existing `refs/collab/*` stay plain Git data until
+    a migration is approved.
+  - **Consequences for D1 work.** Do not add features to `wg`/D1. The D1 card
+    tracker is deprecated by the same decision, so a known defect in a D1 code
+    path is recorded in this log and left unfixed when a workaround exists.
+    First case: `collab_publish`'s done gate builds the thread it validates
+    from the local refs (inbox refs and the folded snapshot; principals are
+    verified against the local registry), so an unpublished local draft makes
+    it refuse a valid `done`, and a foreign unpushed review present in the
+    publishing checkout lets it admit a `done` whose approve was never
+    published. `scripts/wg-e2e.sh` works around the refusal at its MCP
+    done-gate step; the skill docs say to fetch and then publish a `done` with
+    `--push`, because the CLI's own gate reads the same local refs and does
+    not fetch first.
+  - **Correction to D70.** D70 describes every MCP read as `git fetch
+    --prune`. Since 5d9486d (2026-12-07) the collab fetches never prune: with
+    wildcard refspecs a prune against a momentarily incomplete advertisement
+    deleted every local collab ref. A read path must not delete local refs.
