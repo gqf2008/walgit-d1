@@ -346,6 +346,13 @@ async fn conformance(
     assert_eq!(row["sha"], head);
     assert_eq!(row["path"], "");
     assert_eq!(row["kind"], "ref");
+    let tree = json(server, "/o/r/api-browser/tree/refs/issues/w-01").await?;
+    assert_eq!(tree["ref"], "refs/issues/w-01");
+    assert_eq!(tree["sha"], head);
+    let commits = json(server, "/o/r/api-browser/commits?ref=refs/issues/w-01").await?;
+    assert_eq!(commits["sha"], head);
+    let blob = json(server, "/o/r/api-browser/blob/refs/issues/w-01/src/main.rs").await?;
+    assert_eq!(blob["path"], "src/main.rs");
     let (st, body, hdrs) = get_h(
         server,
         "/o/r/api-browser/refs/collab",
