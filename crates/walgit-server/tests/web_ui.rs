@@ -38,6 +38,7 @@ async fn page_routes_serve_index_without_cache() -> Result<()> {
         "/owner/repo/issues/w-01",
         "/owner/repo/inbox",
         "/owner/repo/inbox/alice",
+        "/owner/repo/notes",
         "/owner/repo/wal",
         "/owner/repo/settings",
         "/api",
