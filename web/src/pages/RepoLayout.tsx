@@ -71,7 +71,8 @@ export function RepoLayout() {
   const collabActive = pathname === `/${full}/collab` || pathname.startsWith(`/${full}/collab/`);
   const issuesActive = pathname === `/${full}/issues` || pathname.startsWith(`/${full}/issues/`);
   const inboxActive = pathname === `/${full}/inbox` || pathname.startsWith(`/${full}/inbox/`);
-  const codeActive = !walActive && !settingsActive && !collabActive && !issuesActive && !inboxActive && !/\/commits?(\/|$)/.test(pathname);
+  const notesActive = pathname === `/${full}/notes`;
+  const codeActive = !walActive && !settingsActive && !collabActive && !issuesActive && !inboxActive && !notesActive && !/\/commits?(\/|$)/.test(pathname);
   return (
     <>
       <div className="repo-head">

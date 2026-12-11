@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useData } from "../data";
 import { Box } from "./Layout";
@@ -9,7 +10,7 @@ export function NotesForCommit({ repo, sha }: { repo: string; sha: string }) {
   const { t } = useI18n();
   const refs = useData(`note-refs:${repo}`, () => api.refsAll(repo, { prefix: "refs/notes", n: 100 }), 30_000);
   return (
-    <Box title={t("notes.title")}>
+    <Box title={<span>{t("notes.title")}{" "}<Link className="small" to={`/${repo}/notes`}>{t("notes.all")}</Link></span>}>
       {refs.refs.length === 0 ? (
         <div className="pad muted">{t("notes.empty")}</div>
       ) : (
