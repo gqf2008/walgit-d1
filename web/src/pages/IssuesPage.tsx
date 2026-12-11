@@ -70,7 +70,7 @@ async function loadIssues(repo: string, after?: string): Promise<IssuePageData> 
     page.refs.map(async (r) => {
       const id = r.name.slice(PREFIX.length);
       try {
-        const c = await api.commits(repo, r.name, "", 0);
+        const c = await api.commits(repo, r.name, "", 0, 1);
         return { name: r.name, id, commit: c.commits[0] };
       } catch (e) {
         // A non-commit ref has no subject; auth/server failures must surface.

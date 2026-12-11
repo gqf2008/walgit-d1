@@ -136,7 +136,7 @@ export const api = {
   resolve: (repo: string, rest: string) => authRedirect(client.repo(repo).resolve(rest)),
   tree: (repo: string, sha: string, path: string) => authRedirect(client.repo(repo).tree(sha, path)),
   blob: (repo: string, sha: string, path: string) => authRedirect(client.repo(repo).blob(sha, path)),
-  commits: (repo: string, sha: string, path: string, skip: number) => authRedirect(client.repo(repo).commits({ ref: sha, path, skip })),
+  commits: (repo: string, sha: string, path: string, skip: number, n?: number) => authRedirect(client.repo(repo).commits({ ref: sha, path, skip, n })),
   commit: (repo: string, sha: string) => authRedirect(client.repo(repo).commit(sha)),
   overview: (repo: string) => authRedirect(client.repo(repo).overview() as unknown as Promise<Overview>),
   /** Who am I (principal + write + admin + anonymous) — D1 collab identity. */
