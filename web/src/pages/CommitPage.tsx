@@ -9,6 +9,7 @@ import { Box } from "../components/Layout";
 import { relTime } from "../format";
 import { Avatar } from "../components/CommitRow";
 import { Linkified, Trailers } from "../components/CommitMessage";
+import { NotesForCommit } from "../components/NotesForCommit";
 import { useI18n } from "../i18n";
 
 export function CommitPage() {
@@ -78,6 +79,8 @@ export function CommitPage() {
           </span>
         </div>
       </Box>
+
+      <NotesForCommit repo={full} sha={c.sha} />
 
       <div className="diffstat row wrap gap">
         <span>
