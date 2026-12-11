@@ -233,7 +233,8 @@ bound with the payload size (`gitx.pushTimeoutSeconds`: 120 s plus 1 s per
 | `collab_register` | `force?` | `{ref, oid}` |
 
 **Freshness.** Every read fetches `refs/collab/{inbox,meta}` first
-(`git fetch --prune`, the same lane `wg collab claim` step 1 uses) and **fails
+(`git fetch` without `--prune` — a read path never deletes local refs, D74;
+the same lane `wg collab claim` step 1 uses) and **fails
 closed** if it cannot: a stale board is how two workers duplicate a card.
 Pass `fresh:false` to read the cached refs; the result's `_meta` carries
 `fresh` and `fetched_at` (the last successful fetch, absent if none). Those
@@ -250,6 +251,12 @@ entry by that principal unverified, and the log is append-only. Prefer an
 explicit `wg collab principal-register` for a real rotation. `wg mcp`
 never signs for you and holds no key: build and sign with `wg collab entry`
 (or any ed25519 signer over the canonical bytes, `docs/D1_PROTOCOL.md` §5.3).
+For a `status: done` entry, fetch `refs/collab/*` first and publish in the
+same command (`wg collab entry … --push`). Without `--push` the CLI leaves the
+entry in a local inbox ref, and `collab_publish`'s done gate validates the
+local refs, so that unpublished copy makes it refuse; with `--push` the CLI's
+own gate reads the same local refs and does not fetch first, hence the fetch
+(D74).
 
 `collab_publish` parses the entry the way the server's write path does
 (`serde_json::from_value::<Entry>`: required/typed fields, `refs` object|null,

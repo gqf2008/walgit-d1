@@ -622,6 +622,19 @@ done_ref_oid="$( cd "$m_a" && "$W" collab entry --kind status --id cc-mcp-card -
     --body '{"status":"done","work":"shipped via mcp"}' )"
 done_oid="$(printf '%s' "$done_ref_oid" | awk '{print $2}')"
 done_entry="$(git -C "$m_a" cat-file -p "$done_oid")"
+# `wg collab entry` without --push still writes the entry to a local inbox ref.
+# Collab fetches never prune local refs (5d9486d), and `collab_publish`'s done
+# gate validates the local ref set, so that copy would make the gate read a
+# thread already at `done` and refuse. The gate mixing unpublished local drafts
+# into the thread it validates is a known defect of `collab_publish`: it can
+# refuse a valid `done` (the sign-without-push-then-publish flow hits this
+# outside this test) and, when a foreign unpushed review is present in this
+# checkout, admit one whose approve was never published. D74
+# records it as unfixed: the D1 layer is deprecated and scheduled for removal.
+# This step tests the gate on the remote thread: drop the local copy after
+# reading the signed bytes. `git update-ref -d` is a no-op when the ref is
+# absent.
+git -C "$m_a" update-ref -d "$(printf '%s' "$done_ref_oid" | awk '{print $1}')"
 done_out="$tmp/mcp-done.json"
 python3 - "$done_entry" > "$tmp/mcp-done.ndjson" <<'PYD'
 import json, sys
