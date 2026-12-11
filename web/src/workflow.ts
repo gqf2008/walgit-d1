@@ -39,6 +39,22 @@ export function eventOf(commit: Commit): IssueEvent {
   return { commit, kind, id, trailers };
 }
 
+/**
+ * OID equality for trailer values: full 40-hex and abbreviated (≥7 hex) forms
+ * name the same object when one is a prefix of the other. Shorter values are
+ * ambiguous and never match (design: a review target is an exact object; the
+ * mockups and `git rev-parse --short` use 7+ char values).
+ */
+export function sameOid(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const x = a.trim().toLowerCase();
+  const y = b.trim().toLowerCase();
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (!/^[0-9a-f]{7,40}$/.test(x) || !/^[0-9a-f]{7,40}$/.test(y)) return false;
+  return x.startsWith(y) || y.startsWith(x);
+}
+
 /** Case-insensitive trailer lookup (`Stage` and `stage` are the same key). */
 export function trailerOf(event: IssueEvent, key: string): string | undefined {
   const k = key.toLowerCase();
@@ -87,16 +103,34 @@ export interface IssueDerived {
   /** Latest `Stage:` trailer on the ref, if any. */
   stage: string | null;
   /** Review advice for the sidebar/card (same event as `decision` when advice).
-   * `onCurrentTip` is null when the item has no code branch (nothing to
-   * compare against), true/false when Review-Of is/ is not the current
-   * `feat/<id>` tip. */
+   * `current` resolves the Review-Of target against what the record can show:
+   * true when it is the `feat/<id>` tip or the latest record commit of its
+   * `Stage`; false when a newer record commit of that stage exists; null when
+   * the target is not in the loaded history (unknown — never "stale"). */
   review: {
     reviewer: string | null;
     verdict: string | null;
     target: string | null;
     findings: string | null;
-    onCurrentTip: boolean | null;
+    current: boolean | null;
   } | null;
+}
+
+/**
+ * Design §4 target rule: a code review targets the current `feat/<id>` tip; a
+ * documentation-stage review targets the last record commit carrying that
+ * stage. Resolve the trailer value (possibly abbreviated) against the loaded
+ * events; a target not present in the page is unknown (null), not stale.
+ */
+export function reviewIsCurrent(target: string | null, events: IssueEvent[], codeTip: string | null): boolean | null {
+  if (!target) return null;
+  if (codeTip && sameOid(target, codeTip)) return true;
+  const match = events.find((e) => sameOid(target, e.commit.sha));
+  if (!match) return null;
+  const stage = trailerOf(match, "Stage");
+  if (!stage) return null;
+  const latest = events.find((e) => (trailerOf(e, "Stage") ?? "").toLowerCase() === stage.toLowerCase());
+  return !!latest && sameOid(target, latest.commit.sha);
 }
 
 export interface DeriveOpts {
@@ -140,7 +174,7 @@ export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: 
   if (ciEvent) {
     const commitTrailer = trailerOf(ciEvent, "Commit") ?? null;
     const mergeCommit = mergedEvent ? trailerOf(mergedEvent, "Commit") : null;
-    const onFinalTip = !!commitTrailer && (commitTrailer === mergeCommit || commitTrailer === codeTip);
+    const onFinalTip = !!commitTrailer && (sameOid(commitTrailer, mergeCommit) || sameOid(commitTrailer, codeTip));
     ci = {
       event: ciEvent,
       conclusion: trailerOf(ciEvent, "Conclusion") ?? "",
@@ -159,7 +193,7 @@ export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: 
       verdict: trailerOf(reviewEvent, "Decision") ?? null,
       target,
       findings: trailerOf(reviewEvent, "Findings") ?? null,
-      onCurrentTip: codeTip && target ? target === codeTip : null,
+      current: reviewIsCurrent(target, events, codeTip),
     };
   }
 
@@ -266,12 +300,6 @@ export function noteCommand(refName: string, sha: string): string {
   const m = /^refs\/notes\/(.+)$/.exec(refName);
   if (!m || m[1] === "commits") return `git notes show ${short}`;
   return `git notes --ref=${m[1]} show ${short}`;
-}
-
-/** First line(s) of a note, capped for a row badge. */
-export function noteExcerpt(text: string, max = 120): string {
-  const first = text.trim().split("\n").find((l) => l.trim()) ?? "";
-  return first.length > max ? first.slice(0, max - 1).trimEnd() + "…" : first;
 }
 
 /** Cap an untrusted text body for display (record files are plain text). */

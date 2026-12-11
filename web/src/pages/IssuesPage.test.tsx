@@ -68,7 +68,7 @@ describe("IssuesPage", () => {
       {
         ...issue("w-02", "bound archive streaming", "2026-12-11T11:18:00Z"),
         decision: { state: "advice", verdict: "request-changes" },
-        review: { reviewer: "bob", verdict: "request-changes", target: "a".repeat(40), findings: null, onCurrentTip: false },
+        review: { reviewer: "bob", verdict: "request-changes", target: "a".repeat(40), findings: null, current: false },
         codeBranch: "feat/w-02",
       },
     ];

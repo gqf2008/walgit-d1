@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadNoteContents, loadNotesRefs } from "../notes";
+import { loadNoteContents, loadNotesAudit } from "../notes";
 import { OptionalBoundary } from "../components/Loading";
 import { capText, noteCommand } from "../workflow";
 import { NoteRefCount } from "../components/NoteBadge";
@@ -15,12 +15,11 @@ import { useI18n } from "../i18n";
 export function NotesPage() {
   const { t } = useI18n();
   const { full } = useRepo();
-  const refs = useData(`notes-refs:${full}`, () => loadNotesRefs(full), 30_000);
-  const first = refs[0];
+  const { refs, first } = useData(`notes-audit:${full}`, () => loadNotesAudit(full), 30_000);
   return (
     <>
       <WfHero eyebrow={t("wf.notes.eyebrow")} title={t("wf.notes.title")}>
-        <KindPill>ref</KindPill>
+        <KindPill>{t("refbar.kind.ref")}</KindPill>
         <RefChip value={first ?? "refs/notes/*"} />
         <Sep />
         <span>{t("wf.notes.mutableTagline")}</span>

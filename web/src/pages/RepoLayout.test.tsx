@@ -25,9 +25,11 @@ afterEach(() => {
 });
 
 function renderRepo(path = "/o/r", overrides: Record<string, unknown> = {}) {
-  fixture.byKey["refs:o/r"] = { head: { name: "main", sha: "a".repeat(40) } };
-  fixture.byKey["tabcount:issues:o/r"] = { count: 4, more: false };
-  fixture.byKey["tabcount:inbox:o/r"] = { count: 3, more: false };
+  const segs = path.split("/").filter(Boolean);
+  const full = segs.length >= 2 ? `${segs[0]}/${segs[1]}` : "o/r";
+  fixture.byKey[`refs:${full}`] = { head: { name: "main", sha: "a".repeat(40) } };
+  fixture.byKey[`tabcount:issues:${full}`] = { count: 4, more: false };
+  fixture.byKey[`tabcount:inbox:${full}`] = { count: 3, more: false };
   Object.assign(fixture.byKey, overrides);
   render(
     <MemoryRouter initialEntries={[path]}>
@@ -63,6 +65,18 @@ describe("RepoLayout", () => {
     expect(screen.getByText("tab.issues")).toBeTruthy();
     expect(screen.getByText("tab.inbox")).toBeTruthy();
     expect(screen.getByText("—")).toBeTruthy();
+  });
+
+  it("keeps the Code tab active for a repo whose name contains \"collab\"", () => {
+    renderRepo("/o/collab-tools");
+    expect(screen.getByText("tab.code").closest("a")?.className).toContain("active");
+  });
+
+  it("activates no tab on the /collab route itself (it is not a tab)", () => {
+    renderRepo("/o/r/collab");
+    for (const label of ["tab.code", "tab.commits", "tab.issues", "tab.inbox", "tab.settings"]) {
+      expect(screen.getByText(label).closest("a")?.className).not.toContain("active");
+    }
   });
 
   it("names the section in the breadcrumb", () => {

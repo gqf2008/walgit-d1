@@ -3,11 +3,19 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { NoteBadge } from "./NoteBadge";
 
-const fixture = vi.hoisted(() => ({ notes: [] as unknown[] }));
-vi.mock("../data", () => ({ useData: () => fixture.notes }));
+const fixture = vi.hoisted(() => ({ notes: [] as unknown[], fail: false }));
+vi.mock("../data", () => ({
+  useData: () => {
+    if (fixture.fail) throw new Error("notes unavailable");
+    return fixture.notes;
+  },
+}));
 vi.mock("../i18n", () => ({ useI18n: () => ({ t: (k: string) => k }) }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  fixture.fail = false;
+});
 
 const blob = (contents: string) => ({
   ref: "refs/notes/review",
@@ -38,5 +46,16 @@ describe("NoteBadge", () => {
       </MemoryRouter>,
     );
     expect(container.textContent).toBe("");
+  });
+
+  it("renders nothing (no error box) when the note lookup rejects", () => {
+    fixture.fail = true;
+    const { container } = render(
+      <MemoryRouter>
+        <NoteBadge repo="o/r" sha="deadbeef" />
+      </MemoryRouter>,
+    );
+    expect(container.textContent).toBe("");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

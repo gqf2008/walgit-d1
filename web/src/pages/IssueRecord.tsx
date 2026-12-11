@@ -2,7 +2,7 @@ import { useState, useTransition } from "react";
 import { Link } from "react-router-dom";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadIssueEvents, loadIssueMeta } from "../issue-data";
+import { loadIssueEvents, loadIssueRecord } from "../issue-data";
 import { capText, deriveIssue, trailerOf, type IssueEvent } from "../workflow";
 import { loadNotes } from "../notes";
 import { ClaimName, GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfBadge, WfHero } from "../components/wf";
@@ -41,7 +41,8 @@ function ArtifactValue({ repo, id, value }: { repo: string; id: string; value: s
       </Link>
     );
   }
-  return <Linkified text={capText(value, 300)} />;
+  // Keep every href complete: linkify the full value and cap only plain labels.
+  return /https?:\/\//.test(value) ? <Linkified text={value} /> : <>{capText(value, 300)}</>;
 }
 
 /** One typed event of the record (newest last): node, subject, meta, body,
@@ -72,7 +73,7 @@ function TimelineEvent({ repo, id, ev }: { repo: string; id: string; ev: IssueEv
       </div>
       <div className="eventbody">
         <div className="wf-eventtop">
-          <span className="wf-subject">{c.subject}</span>
+          <span className="wf-subject">{capText(c.subject, 300)}</span>
           {badge && <WfBadge tone={tone as "ok" | "warn" | "plain"}>{capText(badge, 120)}</WfBadge>}
         </div>
         <div className="wf-meta">
@@ -130,8 +131,9 @@ function EventNote({ repo, sha }: { repo: string; sha: string }) {
 export function IssueRecord({ repo, id }: { repo: string; id: string }) {
   const { t } = useI18n();
   const { refs } = useRepo();
-  const first = useData(`issue-events:${repo}:${id}`, () => loadIssueEvents(repo, id, PAGE, 0), 15_000);
-  const meta = useData(`issue-meta:${repo}:${id}`, () => loadIssueMeta(repo, id), 30_000);
+  // Events and optional metadata load in parallel behind one suspense point.
+  const first = useData(`issue-record:${repo}:${id}`, () => loadIssueRecord(repo, id, PAGE), 15_000);
+  const meta = first.meta;
   // Appended (older) pages only — the first page is prepended exactly once.
   const [extra, setExtra] = useState<{ commits: typeof first.commits; more: boolean } | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -157,7 +159,7 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
 
   return (
     <>
-      <WfHero eyebrow={t("wf.record.eyebrow", { id })} title={d.title}>
+      <WfHero eyebrow={t("wf.record.eyebrow", { id })} title={capText(d.title, 300)}>
         <KindPill>{t("refbar.kind.ref")}</KindPill>
         <RefChip value={`refs/issues/${id}`} />
         {d.codeBranch && (
@@ -194,11 +196,11 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
                   </strong>
                   <div className="sub">
                     {review.verdict && (
-                      <WfBadge tone={review.onCurrentTip === false ? "warn" : /approve/i.test(review.verdict) ? "ok" : "warn"}>
+                      <WfBadge tone={review.current === false ? "warn" : /approve/i.test(review.verdict) ? "ok" : "warn"}>
                         {review.verdict}
                       </WfBadge>
                     )}{" "}
-                    {review.onCurrentTip === false ? t("wf.record.reviewStale") : t("wf.record.latestVerdict")}
+                    {review.current === false ? t("wf.record.reviewStale") : t("wf.record.latestVerdict")}
                   </div>
                 </>
               ) : (

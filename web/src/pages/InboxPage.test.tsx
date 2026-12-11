@@ -4,10 +4,13 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { InboxPage } from "./InboxPage";
 
 const fixture = vi.hoisted(() => ({
-  index: [
-    { name: "refs/agent-alice/inbox", agent: "alice", count: 3, more: false },
-    { name: "refs/agent-bob/inbox", agent: "bob", count: 2, more: false },
-  ],
+  index: {
+    rows: [
+      { name: "refs/agent-alice/inbox", agent: "alice", count: 3, more: false },
+      { name: "refs/agent-bob/inbox", agent: "bob", count: 2, more: false },
+    ],
+    failed: 0,
+  },
   page1: {
     messages: [
       {

@@ -8,8 +8,8 @@ import {
   filterIssues,
   messageOf,
   noteCommand,
-  noteExcerpt,
   parseSubject,
+  sameOid,
   sortIssuesNewestFirst,
   trailerOf,
 } from "./workflow";
@@ -48,6 +48,21 @@ describe("parseSubject", () => {
   });
 });
 
+describe("sameOid", () => {
+  it("matches full and abbreviated hex ids in either direction", () => {
+    expect(sameOid("a".repeat(40), "a".repeat(40))).toBe(true);
+    expect(sameOid("a".repeat(40), "a".repeat(7))).toBe(true);
+    expect(sameOid("a".repeat(7), "a".repeat(40))).toBe(true);
+    expect(sameOid("A".repeat(10), "a".repeat(10))).toBe(true);
+  });
+  it("refuses short/ambiguous or non-hex values", () => {
+    expect(sameOid("abc", "abcdef0")).toBe(false);
+    expect(sameOid("a".repeat(7), "b".repeat(7))).toBe(false);
+    expect(sameOid("", "a".repeat(40))).toBe(false);
+    expect(sameOid(null, "a".repeat(40))).toBe(false);
+  });
+});
+
 describe("trailerOf", () => {
   it("is case-insensitive on the key", () => {
     const e = eventOf(c({ trailers: [t("Decision", "approve")] }));
@@ -80,17 +95,23 @@ describe("deriveIssue", () => {
     expect(deriveIssue("w-01", design, false).decision.state).toBe("awaiting");
   });
 
-  it("marks advice whose Review-Of is not the current code tip", () => {
-    const review = c({
-      subject: "review(w-01): approve",
-      trailers: [t("Decision", "approve"), t("Review-Of", "a".repeat(40))],
-    });
-    const stale = deriveIssue("w-01", [review], false, { codeTip });
-    expect(stale.review?.onCurrentTip).toBe(false);
-    const current = deriveIssue("w-01", [c({ subject: "review(w-01): approve", trailers: [t("Decision", "approve"), t("Review-Of", tip)] })], false, { codeTip });
-    expect(current.review?.onCurrentTip).toBe(true);
-    // docs-only item: nothing to compare against
-    expect(deriveIssue("w-09", [c({ subject: "review(w-09): approve", trailers: [t("Decision", "approve"), t("Review-Of", "a".repeat(40))] })], false).review?.onCurrentTip).toBeNull();
+  it("resolves review targets against the code tip and the latest stage commit", () => {
+    const design = c({ subject: "design(w-01): one", sha: "1".repeat(40), trailers: [t("Stage", "design")] });
+    const design2 = c({ subject: "design(w-01): two", sha: "2".repeat(40), trailers: [t("Stage", "design")] });
+    const reviewOfLatest = c({ subject: "review(w-01): approve", sha: "3".repeat(40), trailers: [t("Decision", "approve"), t("Review-Of", design2.sha)] });
+    const reviewOfOld = c({ subject: "review(w-01): approve", sha: "4".repeat(40), trailers: [t("Decision", "approve"), t("Review-Of", design.sha)] });
+    // document-stage target = the latest record commit with that stage
+    expect(deriveIssue("w-01", [reviewOfLatest, design2, design], false, { codeTip }).review?.current).toBe(true);
+    expect(deriveIssue("w-01", [reviewOfOld, design2, design], false, { codeTip }).review?.current).toBe(false);
+    // code-tip target (full and abbreviated)
+    const reviewOfTip = (target: string) => c({ subject: "review(w-01): approve", trailers: [t("Decision", "approve"), t("Review-Of", target)] });
+    expect(deriveIssue("w-01", [reviewOfTip(tip), design2, design], false, { codeTip }).review?.current).toBe(true);
+    expect(deriveIssue("w-01", [reviewOfTip(tip.slice(0, 7)), design2, design], false, { codeTip }).review?.current).toBe(true);
+    // target outside the loaded history is unknown, never stale
+    expect(deriveIssue("w-01", [reviewOfTip("f".repeat(40)), design2, design], false, { codeTip }).review?.current).toBeNull();
+    // docs-only item: the latest stage commit is current
+    expect(deriveIssue("w-09", [reviewOfLatest, design2, design], false).review?.current).toBe(true);
+    expect(deriveIssue("w-09", [reviewOfOld, design2, design], false).review?.current).toBe(false);
   });
 
   it("marks CI onFinalTip only on the merged/branch tip", () => {
@@ -98,7 +119,11 @@ describe("deriveIssue", () => {
       c({ subject: "merge_result(w-01): ff", trailers: [t("Commit", tip)] }),
       c({ subject: "ci(w-01): gates", trailers: [t("Commit", bound), t("Conclusion", "success"), t("Runner", "runner-a")] }),
     ];
-    const on = deriveIssue("w-01", mk(tip), false, { codeTip });
+    const on = deriveIssue("w-01", mk(tip.slice(0, 7)), false, { codeTip });
+    // a 7-char trailer value still names the tip
+    expect(on.ci?.onFinalTip).toBe(true);
+    const onFull = deriveIssue("w-01", mk(tip), false, { codeTip });
+    expect(onFull.ci?.onFinalTip).toBe(true);
     expect(on.ci?.onFinalTip).toBe(true);
     const off = deriveIssue("w-01", mk("a".repeat(40)), false, { codeTip });
     expect(off.ci?.onFinalTip).toBe(false);
@@ -184,10 +209,5 @@ describe("notes helpers", () => {
     expect(capText("short")).toBe("short");
     expect(capText("x".repeat(5000), 100)).toHaveLength(102);
     expect(capText("x".repeat(5000), 100).endsWith("…")).toBe(true);
-  });
-  it("excerpts the first non-empty line", () => {
-    expect(noteExcerpt("  first line\nsecond\n")).toBe("first line");
-    expect(noteExcerpt("x".repeat(200))).toHaveLength(120);
-    expect(noteExcerpt("x".repeat(200)).endsWith("…")).toBe(true);
   });
 });

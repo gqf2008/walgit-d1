@@ -81,14 +81,54 @@ describe("issue-data failure isolation", () => {
     expect(await loadIssueTitle("o/r", "w-01")).toBe("Make it reproducible");
     const { api, ApiError } = await import("./api");
     const blob = api.blob as unknown as { mockRejectedValueOnce: (e: unknown) => void };
+    // distinct ids: the resolver memoizes per (repo, id)
     blob.mockRejectedValueOnce(new ApiError(404, "not found"));
-    expect(await loadIssueTitle("o/r", "w-01")).toBeNull();
+    expect(await loadIssueTitle("o/r", "w-03")).toBeNull();
     blob.mockRejectedValueOnce(new Error("server error"));
-    await expect(loadIssueTitle("o/r", "w-01")).rejects.toThrow("server error");
+    await expect(loadIssueTitle("o/r", "w-04")).rejects.toThrow("server error");
   });
 
   it("drops a failing inbox row instead of rejecting the index", async () => {
-    const rows = await loadInboxIndex("o/r");
+    const { rows, failed } = await loadInboxIndex("o/r");
     expect(rows.map((r) => r.agent)).toEqual(["alice"]);
+    expect(failed).toBe(1);
+  });
+
+  it("reports that every issue row failed so the page can say so", async () => {
+    const { api } = await import("./api");
+    const commits = api.commits as unknown as { mockRejectedValue: (e: unknown) => void; mockImplementation: (fn: (repo: string, ref: string) => Promise<unknown>) => void };
+    const refsAll = api.refsAll as unknown as { mockResolvedValueOnce: (v: unknown) => void };
+    refsAll.mockResolvedValueOnce({
+      refs: [
+        { name: "refs/issues/w-01", sha: "1".repeat(40) },
+        { name: "refs/issues/w-02", sha: "2".repeat(40) },
+      ],
+      more: false,
+    });
+    commits.mockRejectedValue(new Error("boom"));
+    const page = await loadIssuePage("o/r");
+    expect(page.rows).toEqual([]);
+    expect(page.failed).toBe(2);
+    // restore the default behaviour for later tests
+    commits.mockImplementation(async (_repo: string, ref: string) => {
+      if (ref.includes("w-02") || ref.includes("agent-bob")) throw new Error("boom");
+      return {
+        commits: [
+          {
+            sha: "1".repeat(40),
+            parents: [],
+            author: "alice",
+            author_email: "a@x",
+            author_date: "2026-12-11T10:00:00Z",
+            committer: "alice",
+            commit_date: "2026-12-11T10:00:00Z",
+            subject: "design(w-01): release",
+            body: "",
+            trailers: [],
+          },
+        ],
+        more: false,
+      };
+    });
   });
 });

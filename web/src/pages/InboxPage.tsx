@@ -2,7 +2,7 @@ import { useState, useTransition } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadInboxIndex, loadMessages } from "../issue-data";
+import { loadInboxIndex, loadMessages, type InboxIndex } from "../issue-data";
 import { capText, type InboxMessage } from "../workflow";
 import { ClaimName, GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfHero } from "../components/wf";
 import { Linkified } from "../components/CommitMessage";
@@ -26,7 +26,7 @@ export function InboxPage() {
  * index lookup degrades to "—", it never blanks the page). */
 function AgentLinks({ repo, current }: { repo: string; current: string }) {
   const { t } = useI18n();
-  const rows = useData(`inbox-index:${repo}`, () => loadInboxIndex(repo), 30_000);
+  const { rows } = useData(`inbox-index:${repo}`, () => loadInboxIndex(repo), 30_000);
   return (
     <SideCard title={t("wf.inbox.inboxes")} note={t("wf.inbox.onePerAgent")}>
       {rows.length === 0 ? (
@@ -49,7 +49,7 @@ function AgentLinks({ repo, current }: { repo: string; current: string }) {
 
 function InboxIndex({ repo }: { repo: string }) {
   const { t } = useI18n();
-  const rows = useData(`inbox-index:${repo}`, () => loadInboxIndex(repo), 30_000);
+  const { rows, failed } = useData<InboxIndex>(`inbox-index:${repo}`, () => loadInboxIndex(repo), 30_000);
   const total = rows.reduce((n, r) => n + r.count, 0);
   return (
     <>
@@ -68,7 +68,7 @@ function InboxIndex({ repo }: { repo: string }) {
       <SectionHead title={t("wf.inbox.indexList")} hint={t("wf.inbox.onePerAgent")} />
       <div className="wf-listbox">
         {rows.length === 0 ? (
-          <div className="pad muted">{t("inbox.empty")}</div>
+          <div className="pad muted">{failed > 0 ? t("wf.inbox.loadFailed") : t("inbox.empty")}</div>
         ) : (
           rows.map((r) => (
             <div key={r.name} className="wf-line-row">
@@ -106,7 +106,7 @@ function MessageCard({ repo, m }: { repo: string; m: InboxMessage }) {
   return (
     <article className="wf-msg">
       <div className="wf-msghead">
-        <strong>{m.commit.subject}</strong>
+        <strong>{capText(m.commit.subject, 300)}</strong>
         <span className="wf-when">{relTime(m.commit.commit_date)}</span>
       </div>
       <div className="wf-envelope">

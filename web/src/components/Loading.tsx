@@ -73,7 +73,9 @@ class ErrorBoundary extends Component<EBProps, EBState> {
   }
   render() {
     if (this.state.error === undefined) return this.props.children;
-    return this.props.fallback ?? <ErrorBox error={this.state.error} />;
+    // Only an absent fallback means "show the error box"; an explicit null
+    // (OptionalBoundary's "render nothing") must stay nothing.
+    return this.props.fallback === undefined ? <ErrorBox error={this.state.error} /> : this.props.fallback;
   }
 }
 

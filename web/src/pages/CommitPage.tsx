@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { parsePatchFiles } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
 import { loadBranchTip } from "../issue-data";
@@ -41,7 +41,7 @@ export function CommitPage() {
   const committerDiffers = c.committer !== c.author || c.commit_date !== c.author_date;
   return (
     <>
-      <WfHero eyebrow={t("wf.commit.eyebrow", { sha: short })} title={c.subject}>
+      <WfHero eyebrow={t("wf.commit.eyebrow", { sha: short })} title={capText(c.subject, 300)}>
         <span className="row wrap gap">
           <Avatar name={c.author} />
           <span>
@@ -102,17 +102,21 @@ export function CommitPage() {
                 <ClaimName name={c.author} /> {c.author_email && `<${c.author_email}>`}
               </KvRow>
               <KvRow label={t("wf.commit.authoredKv")}>{relTime(c.author_date)}</KvRow>
-              <KvRow label={t("wf.commit.committed")}>{relTime(c.commit_date)}</KvRow>
-              {committerDiffers && (
+              {committerDiffers ? (
                 <KvRow label={t("wf.commit.committerKv")}>
-                  <ClaimName name={c.committer} />
+                  <ClaimName name={c.committer} /> · {relTime(c.commit_date)}
                 </KvRow>
+              ) : (
+                <KvRow label={t("wf.commit.committed")}>{relTime(c.commit_date)}</KvRow>
               )}
               <KvRow label={t("wf.commit.parentKv")}>
                 {c.parents.length === 0 ? "—" : c.parents.map((p) => p.slice(0, 7)).join(" ")}
               </KvRow>
               <KvRow label={t("wf.commit.trailersKv")}>
-                {(c.trailers ?? []).map((tr) => `${tr.key}: ${tr.value}`).join(" · ") || "—"}
+                {capText(
+                  (c.trailers ?? []).map((tr) => `${capText(tr.key, 40)}: ${capText(tr.value, 200)}`).join(" · "),
+                  600,
+                ) || "—"}
               </KvRow>
             </div>
             <div className="wf-card-note">{t("wf.commit.objectNote")}</div>
@@ -213,8 +217,11 @@ function RelatedCard({ repo, id }: { repo: string; id: string | null }) {
     try {
       await api.refByName(repo, issueRef);
       return true;
-    } catch {
-      return false;
+    } catch (e) {
+      // Only "this ref does not exist" is "no related issue"; anything else
+      // degrades to the boundary's "—" instead of silently hiding the card.
+      if (e instanceof ApiError && e.status === 404) return false;
+      throw e;
     }
   }, 30_000);
   const branch = useData(`branch-tip:${repo}:feat/${id ?? ""}`, () => (id ? loadBranchTip(repo, `feat/${id}`) : Promise.resolve(null)), 30_000);

@@ -4,7 +4,7 @@ import { api, type Commit, type Resolved } from "../api";
 import { useRepo } from "./RepoLayout";
 import { useData } from "../data";
 import { loadBranchList } from "../issue-data";
-import { commitChips, eventOf } from "../workflow";
+import { capText, commitChips, eventOf } from "../workflow";
 import { loadAnnotatedShas, loadNotesRefs } from "../notes";
 import { Avatar } from "../components/CommitRow";
 import { NoteBadge, NoteRefCount } from "../components/NoteBadge";
@@ -47,7 +47,7 @@ function WfCommitRow({ repo, c }: { repo: string; c: Commit }) {
       <div className="commit-main">
         <div className="wf-commit-line">
           <Link to={`/${repo}/commit/${c.sha}`} className="commit-subject">
-            {c.subject}
+            {capText(c.subject, 300)}
           </Link>
           <Link className="wf-sha" to={`/${repo}/commit/${c.sha}`}>
             {c.sha.slice(0, 7)}
@@ -76,22 +76,39 @@ function WfCommitRow({ repo, c }: { repo: string; c: Commit }) {
   );
 }
 
-/** The day-grouped timeline rows (shared by the plain and the notes view). */
+/** Local calendar-day key (YYYY-MM-DD) for Today/Yesterday grouping. */
+function dayKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** The day-grouped timeline rows (shared by the plain and the notes view).
+ * "Today · …" / "Yesterday · …" follow the mockup; older days show the plain
+ * localized date. */
 function CommitGroups({ repo, commits }: { repo: string; commits: Commit[] }) {
   const { t, lang } = useI18n();
   const locale = dateLocale(lang);
-  const groups: { day: string; commits: Commit[] }[] = [];
+  const today = dayKey(new Date());
+  const yesterday = dayKey(new Date(Date.now() - 86_400_000));
+  const groups: { key: string; label: string; commits: Commit[] }[] = [];
   for (const c of commits) {
-    const day = new Date(c.commit_date).toLocaleDateString(locale, { year: "numeric", month: "long", day: "numeric" });
+    const when = new Date(c.commit_date);
+    const key = dayKey(when);
+    const day = when.toLocaleDateString(locale, { month: "long", day: "numeric" });
+    const label =
+      key === today
+        ? t("wf.commits.day.today", { day })
+        : key === yesterday
+          ? t("wf.commits.day.yesterday", { day })
+          : when.toLocaleDateString(locale, { year: "numeric", month: "long", day: "numeric" });
     const g = groups[groups.length - 1];
-    if (g && g.day === day) g.commits.push(c);
-    else groups.push({ day, commits: [c] });
+    if (g && g.key === key) g.commits.push(c);
+    else groups.push({ key, label, commits: [c] });
   }
   return (
     <div className="wf-timeline wf-commits">
       {groups.map((g) => (
-        <Fragment key={g.day}>
-          <div className="wf-day">{t("commits.onDay", { day: g.day })}</div>
+        <Fragment key={g.key}>
+          <div className="wf-day">{g.label}</div>
           {g.commits.map((c) => (
             <WfCommitRow key={c.sha} repo={repo} c={c} />
           ))}
@@ -103,10 +120,10 @@ function CommitGroups({ repo, commits }: { repo: string; commits: Commit[] }) {
 
 /** The "Notes" filter needs the annotated set; it is loaded lazily — only
  * when the filter is selected — and shared through the `notes-shas:` entry. */
-function NotesHistory({ repo, commits, query }: { repo: string; commits: Commit[]; query: string }) {
+function NotesHistory({ repo, refKey, commits, query }: { repo: string; refKey: string; commits: Commit[]; query: string }) {
   const { t } = useI18n();
   const annotated = useData(
-    `notes-shas:${repo}:${commits.length}:${commits[0]?.sha ?? ""}`,
+    `notes-shas:${repo}:${refKey}:${commits.length}:${commits[0]?.sha ?? ""}`,
     () => loadAnnotatedShas(repo, commits.map((c) => c.sha)),
     15_000,
   );
@@ -172,22 +189,22 @@ function LatestCi({ commits }: { commits: Commit[] }) {
 }
 
 /** Sidebar "Notes": annotated count for this page + per-ref bounds. */
-function NotesSummary({ full, commits }: { full: string; commits: Commit[] }) {
+function NotesSummary({ full, refKey, commits }: { full: string; refKey: string; commits: Commit[] }) {
   const { t } = useI18n();
   return (
     <OptionalBoundary
       loading={<SideCard title={t("wf.commits.notesCard")}>…</SideCard>}
       error={<SideCard title={t("wf.commits.notesCard")}>—</SideCard>}
     >
-      <NotesSummaryBody full={full} commits={commits} />
+      <NotesSummaryBody full={full} refKey={refKey} commits={commits} />
     </OptionalBoundary>
   );
 }
 
-function NotesSummaryBody({ full, commits }: { full: string; commits: Commit[] }) {
+function NotesSummaryBody({ full, refKey, commits }: { full: string; refKey: string; commits: Commit[] }) {
   const { t } = useI18n();
   const annotated = useData(
-    `notes-shas:${full}:${commits.length}:${commits[0]?.sha ?? ""}`,
+    `notes-shas:${full}:${refKey}:${commits.length}:${commits[0]?.sha ?? ""}`,
     () => loadAnnotatedShas(full, commits.map((c) => c.sha)),
     15_000,
   );
@@ -223,6 +240,7 @@ function CommitList({ full, r }: { full: string; r: Resolved }) {
       startTransition(() => setExtra((e) => ({ commits: [...e.commits, ...page.commits], more: page.more })));
     });
   const commits = [...first.commits, ...extra.commits];
+  const refKey = `${r.sha}:${r.path}`;
 
   const needle = query.trim().toLowerCase();
   const filtered = commits.filter((c) => {
@@ -271,7 +289,7 @@ function CommitList({ full, r }: { full: string; r: Resolved }) {
               loading={<div className="wf-timeline"><div className="pad muted">{t("commits.loading")}</div></div>}
               error={<div className="wf-empty">{t("wf.commits.notesError")}</div>}
             >
-              <NotesHistory repo={full} commits={commits} query={query} />
+              <NotesHistory repo={full} refKey={refKey} commits={commits} query={query} />
             </OptionalBoundary>
           ) : filtered.length === 0 ? (
             <div className="wf-timeline">
@@ -291,7 +309,7 @@ function CommitList({ full, r }: { full: string; r: Resolved }) {
         <aside className="wf-side" aria-label={t("wf.commits.sideAria")}>
           <BranchesCard repo={full} />
           <LatestCi commits={commits} />
-          <NotesSummary full={full} commits={commits} />
+          <NotesSummary full={full} refKey={refKey} commits={commits} />
           <SideCard title={t("wf.commits.readGit")}>
             <KvRow label={t("wf.commits.cmdHistory")}>git log --graph {r.ref}</KvRow>
             <KvRow label={t("wf.commits.cmdOne")}>git show {commits[0]?.sha.slice(0, 7) ?? "<sha>"}</KvRow>

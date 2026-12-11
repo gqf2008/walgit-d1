@@ -1,5 +1,4 @@
 import { api, type Blob } from "./api";
-import { noteExcerpt } from "./workflow";
 
 /**
  * Notes (refs/notes/*) are mutable annotations keyed by the annotated object's
@@ -22,8 +21,6 @@ export interface NotesRefIndex {
   refName: string;
   /** Shas present as flat blob names (tree order). */
   flat: Set<string>;
-  /** Blob sizes for the flat names. */
-  sizes: Map<string, number>;
   /** Two-character prefixes present as fanout directories. */
   dirs: Set<string>;
 }
@@ -52,15 +49,27 @@ export function loadNotesRefs(repo: string): Promise<string[]> {
   });
 }
 
+/** The audit page's ref list plus the first ref that actually holds notes
+ * (the hero chip prefers evidence over name order). */
+export interface NotesAudit {
+  refs: string[];
+  first: string | null;
+}
+
+export async function loadNotesAudit(repo: string): Promise<NotesAudit> {
+  const refs = await loadNotesRefs(repo);
+  const indexes = await Promise.all(refs.map((r) => loadNotesRefIndex(repo, r)));
+  const hit = indexes.findIndex((idx) => idx.flat.size > 0 || idx.dirs.size > 0);
+  return { refs, first: hit >= 0 ? (refs[hit] ?? null) : (refs[0] ?? null) };
+}
+
 export function loadNotesRefIndex(repo: string, refName: string): Promise<NotesRefIndex> {
   return cached(`notes-index:${repo}:${refName}`, async () => {
     const tree = await api.tree(repo, refName, "");
-    const idx: NotesRefIndex = { refName, flat: new Set(), sizes: new Map(), dirs: new Set() };
+    const idx: NotesRefIndex = { refName, flat: new Set(), dirs: new Set() };
     for (const e of tree.entries) {
-      if (e.type === "blob") {
-        idx.flat.add(e.name);
-        idx.sizes.set(e.name, e.size);
-      } else if (e.type === "tree") idx.dirs.add(e.name);
+      if (e.type === "blob") idx.flat.add(e.name);
+      else if (e.type === "tree") idx.dirs.add(e.name);
     }
     return idx;
   });
@@ -117,19 +126,12 @@ export async function loadAnnotatedShas(repo: string, shas: string[]): Promise<S
   return new Set(hits.filter((s): s is string => s !== null));
 }
 
-/** Short excerpt for a row badge (falls back honestly when not displayable). */
-export function noteBadgeText(blob: Blob): { text: string; muted: boolean } {
-  if (blob.contents) return { text: noteExcerpt(blob.contents), muted: false };
-  return { text: blob.too_large ? "…" : blob.binary ? "…" : "", muted: true };
-}
-
 /** A bounded page of one notes ref, with an honest total when it is cheap to
  * know (flat trees) and null when the ref fans out (the fanout is not
  * enumerated past the page). */
 export interface NoteEntry {
   path: string;
   target: string;
-  size: number;
 }
 
 export interface NoteEntryPage {
@@ -143,8 +145,9 @@ export async function loadNoteEntries(repo: string, refName: string, max = 100):
   const entries: NoteEntry[] = [...idx.flat]
     .toSorted()
     .slice(0, max)
-    .map((sha) => ({ path: sha, target: sha, size: idx.sizes.get(sha) ?? 0 }));
-  if (idx.dirs.size === 0) return { entries, total: entries.length };
+    .map((sha) => ({ path: sha, target: sha }));
+  // Flat trees know their exact size even when the page is capped.
+  if (idx.dirs.size === 0) return { entries, total: idx.flat.size };
   // Fanout: the flat part is complete; read directories only until the page is
   // full, and never claim an exact total we did not enumerate.
   for (const dir of [...idx.dirs].toSorted()) {
@@ -153,7 +156,7 @@ export async function loadNoteEntries(repo: string, refName: string, max = 100):
     const names = [...(await loadFanoutDir(repo, refName, dir))].toSorted();
     for (const name of names) {
       if (entries.length >= max) break;
-      entries.push({ path: `${dir}/${name}`, target: `${dir}${name}`, size: 0 });
+      entries.push({ path: `${dir}/${name}`, target: `${dir}${name}` });
     }
   }
   entries.sort((a, b) => a.target.localeCompare(b.target));

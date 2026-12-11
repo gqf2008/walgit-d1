@@ -17,26 +17,29 @@ const commit = (sha: string, subject: string, date: string) => ({
 });
 
 const fixture = vi.hoisted(() => ({
-  page1: { commits: [] as unknown[], more: true },
+  first: { commits: [] as unknown[], more: true, meta: { codeTip: null as string | null, title: null as string | null } },
   page2: { commits: [] as unknown[], more: false },
   calls: [] as number[],
+  notesFail: false,
 }));
 
 vi.mock("./RepoLayout", () => ({ useRepo: () => ({ full: "o/r", refs: { head: null } }) }));
 vi.mock("../data", () => ({
   useData: (key: string) => {
-    if (key.startsWith("issue-events")) return fixture.page1;
-    if (key.startsWith("issue-meta")) return { codeTip: null, title: null };
-    if (key.startsWith("notes-for")) return [];
+    if (key.startsWith("issue-record")) return fixture.first;
+    if (key.startsWith("notes-for")) {
+      if (fixture.notesFail) throw new Error("notes unavailable");
+      return [];
+    }
     return [];
   },
 }));
 vi.mock("../issue-data", () => ({
+  loadIssueRecord: () => Promise.resolve(fixture.first),
   loadIssueEvents: (_repo: string, _id: string, _n: number, skip = 0) => {
     fixture.calls.push(skip);
-    return Promise.resolve(skip ? fixture.page2 : fixture.page1);
+    return Promise.resolve(skip ? fixture.page2 : fixture.first);
   },
-  loadIssueMeta: () => Promise.resolve({ codeTip: null, title: null }),
 }));
 vi.mock("../i18n", () => ({
   useI18n: () => ({ t: (k: string, p?: Record<string, string | number>) => (p && p.n !== undefined ? `${k}:${p.n}` : k) }),
@@ -45,6 +48,7 @@ vi.mock("../i18n", () => ({
 afterEach(() => {
   cleanup();
   fixture.calls = [];
+  fixture.notesFail = false;
 });
 
 function renderRecord() {
@@ -57,7 +61,7 @@ function renderRecord() {
 
 describe("IssueRecord", () => {
   it("loads older events without duplicating or skipping the recorded pages", async () => {
-    fixture.page1.commits = [
+    fixture.first.commits = [
       commit("1".repeat(40), "review(w-01): approve", "2026-12-11T12:00:00Z"),
       commit("2".repeat(40), "design(w-01): release", "2026-12-11T10:00:00Z"),
     ];
@@ -71,5 +75,14 @@ describe("IssueRecord", () => {
     }
     expect(fixture.calls).toEqual([2]);
     expect(screen.queryByText("commits.older")).toBeNull();
+  });
+
+  it("keeps the record visible when a note lookup rejects (no error box)", () => {
+    fixture.first.commits = [commit("1".repeat(40), "design(w-01): release", "2026-12-11T12:00:00Z")];
+    fixture.first.more = false;
+    fixture.notesFail = true;
+    renderRecord();
+    expect(screen.getByText("design(w-01): release")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

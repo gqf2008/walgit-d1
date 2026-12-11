@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
 import { loadIssuePage } from "../issue-data";
-import { filterIssues, issueDot, sortIssuesNewestFirst, type IssueDerived } from "../workflow";
+import { capText, filterIssues, issueDot, sortIssuesNewestFirst, type IssueDerived } from "../workflow";
 import { ClaimName, GitCommands, KindPill, RefChip, Seg, SectionHead, Sep, WfBadge, WfHero } from "../components/wf";
 import { relTime } from "../format";
 import { IssueRecord } from "./IssueRecord";
@@ -17,8 +17,8 @@ export function IssuesPage() {
 
 /** Verdict label/tone, or the "earlier tip" warning when the advice does not
  * target the current code tip (never present stale advice as current). */
-function verdictLabel(t: TFunc, verdict: string, onCurrentTip: boolean | null): { label: string; tone: "ok" | "warn" | "plain" } {
-  if (onCurrentTip === false) return { label: t("wf.issues.reviewStale"), tone: "warn" };
+function verdictLabel(t: TFunc, verdict: string, current: boolean | null): { label: string; tone: "ok" | "warn" | "plain" } {
+  if (current === false) return { label: t("wf.issues.reviewStale"), tone: "warn" };
   const v = verdict.toLowerCase();
   if (v === "approve") return { label: t("wf.issues.reviewApprove"), tone: "ok" };
   if (v === "request-changes" || v === "request_changes" || v === "request changes") return { label: t("wf.issues.changesRequested"), tone: "warn" };
@@ -35,7 +35,7 @@ function RowBadges({ d }: { d: IssueDerived }) {
       </WfBadge>,
     );
     if (d.review?.verdict) {
-      const v = verdictLabel(t, d.review.verdict, d.review.onCurrentTip);
+      const v = verdictLabel(t, d.review.verdict, d.review.current);
       badges.push(
         <WfBadge key="adv" tone={v.tone}>
           {v.label}
@@ -43,7 +43,7 @@ function RowBadges({ d }: { d: IssueDerived }) {
       );
     }
   } else if (d.decision.state === "advice") {
-    const v = verdictLabel(t, d.decision.verdict, d.review?.onCurrentTip ?? null);
+    const v = verdictLabel(t, d.decision.verdict, d.review?.current ?? null);
     badges.push(
       <WfBadge key="dec" tone={v.tone}>
         {v.label}
@@ -74,7 +74,9 @@ function RowBadges({ d }: { d: IssueDerived }) {
         {label}
       </WfBadge>,
     );
-  } else if (!d.merged) {
+  } else if (!d.merged && d.decision.state !== "awaiting") {
+    // A draft has not asked for review yet; the mockup shows only the draft
+    // chip there. "CI not run" appears once there is a verdict to weigh.
     badges.push(
       <WfBadge key="ci">{t("wf.issues.ciNotRun")}</WfBadge>,
     );
@@ -92,7 +94,7 @@ function IssueRow({ d, repo }: { d: IssueDerived; repo: string }) {
       <span className={`wf-issue-state ${dot}`} role="img" aria-label={aria} />
       <div>
         <div className="wf-issue-title">
-          <Link to={`/${repo}/issues/${encodeURIComponent(d.id)}`}>{d.title}</Link>
+          <Link to={`/${repo}/issues/${encodeURIComponent(d.id)}`}>{capText(d.title, 300)}</Link>
         </div>
         <div className="wf-issue-meta">
           <b>{d.id}</b> · {d.author ? <ClaimName name={d.author} /> : t("wf.issues.unknownAuthor")} ·{" "}
@@ -121,15 +123,16 @@ function IssueList({ repo }: { repo: string }) {
   const [filter, setFilter] = useState<"all" | "open" | "merged">("all");
   const first = useData(`issues:${repo}`, () => loadIssuePage(repo), 30_000);
   // Appended pages only — `first` is prepended exactly once at render time.
-  const [extra, setExtra] = useState<{ rows: IssueDerived[]; refMore: boolean; after?: string } | null>(null);
+  const [extra, setExtra] = useState<{ rows: IssueDerived[]; refMore: boolean; after?: string; failed: number } | null>(null);
   const [isPending, startTransition] = useTransition();
   const rowsAll = extra ? [...first.rows, ...extra.rows] : first.rows;
   const refMore = extra ? extra.refMore : first.refMore;
   const after = extra ? extra.after : first.after;
+  const failedAll = first.failed + (extra?.failed ?? 0);
   const loadMore = () =>
     startTransition(async () => {
       const next = await loadIssuePage(repo, after);
-      setExtra((prev) => ({ rows: [...(prev?.rows ?? []), ...next.rows], refMore: next.refMore, after: next.after }));
+      setExtra((prev) => ({ rows: [...(prev?.rows ?? []), ...next.rows], refMore: next.refMore, after: next.after, failed: (prev?.failed ?? 0) + next.failed }));
     });
   const filtered = filterIssues(rowsAll, query).filter((d) =>
     filter === "all" ? true : filter === "merged" ? d.merged : !d.merged,
@@ -167,7 +170,7 @@ function IssueList({ repo }: { repo: string }) {
       <SectionHead title={t("wf.issues.list")} hint={t("wf.issues.newestFirst")} />
       <div className="wf-listbox">
         {rows.length === 0 ? (
-          <div className="pad muted">{rowsAll.length === 0 ? t("issues.empty") : t("wf.issues.none")}</div>
+          <div className="pad muted">{rowsAll.length === 0 && failedAll > 0 ? t("wf.issues.loadFailed") : rowsAll.length === 0 ? t("issues.empty") : t("wf.issues.none")}</div>
         ) : (
           rows.map((d) => <IssueRow key={d.id} d={d} repo={repo} />)
         )}

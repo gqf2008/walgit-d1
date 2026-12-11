@@ -1,5 +1,4 @@
 import { useState, type ReactNode } from "react";
-import { capText } from "../workflow";
 import { useI18n } from "../i18n";
 
 /**
@@ -124,20 +123,6 @@ export function Seg({
         </button>
       ))}
     </span>
-  );
-}
-
-/** Trailer chips: `Key: value` pairs of one commit. */
-export function TrailerChips({ entries }: { entries: [string, string][] }) {
-  if (entries.length === 0) return null;
-  return (
-    <div className="wf-trailers">
-      {entries.map(([k, v]) => (
-        <span key={k} className="wf-trailer">
-          {capText(k, 60)}: <b>{capText(v, 300)}</b>
-        </span>
-      ))}
-    </div>
   );
 }
 
