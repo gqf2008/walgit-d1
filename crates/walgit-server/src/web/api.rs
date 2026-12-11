@@ -2548,7 +2548,7 @@ async fn resolve_rest(r: &Repo, rest: &str) -> Result<Resolved, ApiError> {
         if let Some((sha, _)) = r.index.by_name.get(name) {
             return Ok(Resolved {
                 ref_name: name.to_string(),
-                sha: sha.to_string(),
+                sha: sha.clone(),
                 path,
                 kind: "ref",
             });
@@ -2602,7 +2602,7 @@ async fn resolve_name(r: &Repo, name: &str) -> Result<Resolved, ApiError> {
     if let Some((sha, _)) = r.index.by_name.get(name) {
         return Ok(Resolved {
             ref_name: name.to_string(),
-            sha: sha.to_string(),
+            sha: sha.clone(),
             path: String::new(),
             kind: "ref",
         });
