@@ -351,8 +351,8 @@ async fn conformance(
     assert_eq!(tree["sha"], head);
     let commits = json(server, "/o/r/api-browser/commits?ref=refs/issues/w-01").await?;
     assert_eq!(commits["sha"], head);
-    let blob = json(server, "/o/r/api-browser/blob/refs/issues/w-01/src/main.rs").await?;
-    assert_eq!(blob["path"], "src/main.rs");
+    let blob = json(server, "/o/r/api-browser/blob/refs/issues/w-01/src/app.rs").await?;
+    assert_eq!(blob["path"], "src/app.rs");
     assert_eq!(get(server, "/o/r/api-browser/resolve/refs/agent-nobody/inbox").await?.0, 404);
     let (st, body, hdrs) = get_h(
         server,
