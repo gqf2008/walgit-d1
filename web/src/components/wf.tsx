@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { capText } from "../workflow";
 import { useI18n } from "../i18n";
 
 /**
@@ -135,7 +136,7 @@ export function ClaimName({ name }: { name: string | null | undefined }) {
   if (!name) return null;
   return (
     <>
-      {name} ({t("wf.claim")})
+      {capText(name, 200)} ({t("wf.claim")})
     </>
   );
 }

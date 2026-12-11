@@ -49,18 +49,21 @@ export function loadNotesRefs(repo: string): Promise<string[]> {
   });
 }
 
-/** The audit page's ref list plus the first ref that actually holds notes
- * (the hero chip prefers evidence over name order). */
-export interface NotesAudit {
-  refs: string[];
-  first: string | null;
-}
-
-export async function loadNotesAudit(repo: string): Promise<NotesAudit> {
-  const refs = await loadNotesRefs(repo);
-  const indexes = await Promise.all(refs.map((r) => loadNotesRefIndex(repo, r)));
-  const hit = indexes.findIndex((idx) => idx.flat.size > 0 || idx.dirs.size > 0);
-  return { refs, first: hit >= 0 ? (refs[hit] ?? null) : (refs[0] ?? null) };
+/**
+ * The hero chip's ref: `refs/notes/review` when it holds notes, else the first
+ * ref with notes, else the first ref. Optional data — every index read is
+ * isolated, so one unreadable ref cannot blank the audit page.
+ */
+export async function preferredNoteRef(repo: string, refs: string[]): Promise<string | null> {
+  const indexes = await Promise.allSettled(refs.map((r) => loadNotesRefIndex(repo, r)));
+  const holdsNotes = (i: number): boolean => {
+    const s = indexes[i];
+    return !!s && s.status === "fulfilled" && (s.value.flat.size > 0 || s.value.dirs.size > 0);
+  };
+  const preferred = refs.indexOf("refs/notes/review");
+  if (preferred >= 0 && holdsNotes(preferred)) return refs[preferred]!;
+  const hit = refs.findIndex((_, i) => holdsNotes(i));
+  return hit >= 0 ? refs[hit]! : (refs[0] ?? null);
 }
 
 export function loadNotesRefIndex(repo: string, refName: string): Promise<NotesRefIndex> {
@@ -150,17 +153,25 @@ export async function loadNoteEntries(repo: string, refName: string, max = 100):
   if (idx.dirs.size === 0) return { entries, total: idx.flat.size };
   // Fanout: the flat part is complete; read directories only until the page is
   // full, and never claim an exact total we did not enumerate.
+  let truncated = entries.length >= max;
   for (const dir of [...idx.dirs].toSorted()) {
-    if (entries.length >= max) break;
+    if (entries.length >= max) {
+      truncated = true;
+      break;
+    }
     // oxlint-disable-next-line no-await-in-loop -- bounded: stop at the page size
     const names = [...(await loadFanoutDir(repo, refName, dir))].toSorted();
     for (const name of names) {
-      if (entries.length >= max) break;
+      if (entries.length >= max) {
+        truncated = true;
+        break;
+      }
       entries.push({ path: `${dir}/${name}`, target: `${dir}${name}` });
     }
   }
   entries.sort((a, b) => a.target.localeCompare(b.target));
-  return { entries, total: null };
+  // Every directory was read and the page was not filled: the total is exact.
+  return { entries, total: truncated ? null : entries.length };
 }
 
 /** The audit page's notes, each with its blob text (bounded to `max` entries). */

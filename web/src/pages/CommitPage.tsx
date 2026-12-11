@@ -50,7 +50,7 @@ export function CommitPage() {
           </span>
         </span>
         <Sep />
-        <span>{t("commit.authored", { time: relTime(c.author_date) })}</span>
+        <span>{relTime(c.commit_date)}</span>
         {committerDiffers && (
           <>
             <Sep />
@@ -101,13 +101,11 @@ export function CommitPage() {
               <KvRow label={t("wf.commit.author")}>
                 <ClaimName name={c.author} /> {c.author_email && `<${c.author_email}>`}
               </KvRow>
-              <KvRow label={t("wf.commit.authoredKv")}>{relTime(c.author_date)}</KvRow>
-              {committerDiffers ? (
+              <KvRow label={t("wf.commit.committed")}>{relTime(c.commit_date)}</KvRow>
+              {committerDiffers && (
                 <KvRow label={t("wf.commit.committerKv")}>
                   <ClaimName name={c.committer} /> · {relTime(c.commit_date)}
                 </KvRow>
-              ) : (
-                <KvRow label={t("wf.commit.committed")}>{relTime(c.commit_date)}</KvRow>
               )}
               <KvRow label={t("wf.commit.parentKv")}>
                 {c.parents.length === 0 ? "—" : c.parents.map((p) => p.slice(0, 7)).join(" ")}

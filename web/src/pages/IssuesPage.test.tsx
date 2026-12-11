@@ -71,14 +71,22 @@ describe("IssuesPage", () => {
         review: { reviewer: "bob", verdict: "request-changes", target: "a".repeat(40), findings: null, current: false },
         codeBranch: "feat/w-02",
       },
+      {
+        ...issue("w-03", "a review of an unknown target", "2026-12-11T09:00:00Z"),
+        decision: { state: "advice", verdict: "approve" },
+        review: { reviewer: "bob", verdict: "approve", target: "c".repeat(40), findings: null, current: null },
+        codeBranch: "feat/w-03",
+      },
     ];
     renderPage();
     expect(screen.getByText("make the release reproducible")).toBeTruthy();
     expect(screen.getByText("bound archive streaming")).toBeTruthy();
     expect(screen.getByText("make the release reproducible").closest("a")?.getAttribute("href")).toBe("/o/r/issues/w-01");
     expect(screen.getByText("wf.issues.leaderConfirmed")).toBeTruthy();
-    // advice for an earlier tip is never presented as a current approval
+    // stale advice and unknown targets are never presented as current approvals
     expect(screen.getByText("wf.issues.reviewStale")).toBeTruthy();
+    expect(screen.getByText("wf.issues.reviewUnknown")).toBeTruthy();
+    expect(screen.queryByText("wf.issues.reviewApprove")).toBeNull();
     expect(screen.getByText("git for-each-ref refs/issues")).toBeTruthy();
   });
 

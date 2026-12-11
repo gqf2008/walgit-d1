@@ -88,7 +88,10 @@ function CommitGroups({ repo, commits }: { repo: string; commits: Commit[] }) {
   const { t, lang } = useI18n();
   const locale = dateLocale(lang);
   const today = dayKey(new Date());
-  const yesterday = dayKey(new Date(Date.now() - 86_400_000));
+  // Yesterday by calendar arithmetic (Date.now() - 24h mislabels across DST).
+  const y = new Date();
+  y.setDate(y.getDate() - 1);
+  const yesterday = dayKey(y);
   const groups: { key: string; label: string; commits: Commit[] }[] = [];
   for (const c of commits) {
     const when = new Date(c.commit_date);

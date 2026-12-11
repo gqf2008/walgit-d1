@@ -19,10 +19,12 @@ export function IssuesPage() {
  * target the current code tip (never present stale advice as current). */
 function verdictLabel(t: TFunc, verdict: string, current: boolean | null): { label: string; tone: "ok" | "warn" | "plain" } {
   if (current === false) return { label: t("wf.issues.reviewStale"), tone: "warn" };
+  // Unknown target (truncated record / artifact not on this page): neutral, never green.
+  if (current === null) return { label: t("wf.issues.reviewUnknown"), tone: "plain" };
   const v = verdict.toLowerCase();
   if (v === "approve") return { label: t("wf.issues.reviewApprove"), tone: "ok" };
   if (v === "request-changes" || v === "request_changes" || v === "request changes") return { label: t("wf.issues.changesRequested"), tone: "warn" };
-  return { label: t("wf.issues.awaitingReview"), tone: "plain" };
+  return { label: verdict, tone: "plain" };
 }
 
 function RowBadges({ d }: { d: IssueDerived }) {
@@ -60,15 +62,17 @@ function RowBadges({ d }: { d: IssueDerived }) {
     );
   }
   if (d.ci) {
-    // Green only when the run is bound to the final tip; anything else is a
-    // stale/earlier-tip verdict and must not read as success.
-    const ok = d.ci.onFinalTip && d.ci.conclusion.toLowerCase() === "success";
-    const tone = ok ? "ok" : "warn";
+    // Green only when the run is bound to the final tip AND concluded success;
+    // stale runs and an unrecognized conclusion never read as success.
+    const conclusion = d.ci.conclusion.toLowerCase();
+    const tone = d.ci.onFinalTip && conclusion === "success" ? "ok" : "warn";
     const label = !d.ci.onFinalTip
       ? t("wf.issues.ciStale")
-      : d.ci.conclusion.toLowerCase() === "success"
+      : conclusion === "success"
         ? t("wf.issues.ciSuccess")
-        : t("wf.issues.ciFailure");
+        : conclusion === "failure"
+          ? t("wf.issues.ciFailure")
+          : t("wf.issues.ciUnknown");
     badges.push(
       <WfBadge key="ci" tone={tone}>
         {label}

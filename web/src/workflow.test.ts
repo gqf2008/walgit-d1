@@ -49,13 +49,14 @@ describe("parseSubject", () => {
 });
 
 describe("sameOid", () => {
-  it("matches full and abbreviated hex ids in either direction", () => {
+  it("matches full and abbreviated hex ids in either direction, SHA-1 and SHA-256", () => {
     expect(sameOid("a".repeat(40), "a".repeat(40))).toBe(true);
     expect(sameOid("a".repeat(40), "a".repeat(7))).toBe(true);
     expect(sameOid("a".repeat(7), "a".repeat(40))).toBe(true);
+    expect(sameOid("a".repeat(64), "a".repeat(7))).toBe(true);
     expect(sameOid("A".repeat(10), "a".repeat(10))).toBe(true);
   });
-  it("refuses short/ambiguous or non-hex values", () => {
+  it("refuses short or differing prefixes and non-hex values", () => {
     expect(sameOid("abc", "abcdef0")).toBe(false);
     expect(sameOid("a".repeat(7), "b".repeat(7))).toBe(false);
     expect(sameOid("", "a".repeat(40))).toBe(false);
@@ -107,11 +108,26 @@ describe("deriveIssue", () => {
     const reviewOfTip = (target: string) => c({ subject: "review(w-01): approve", trailers: [t("Decision", "approve"), t("Review-Of", target)] });
     expect(deriveIssue("w-01", [reviewOfTip(tip), design2, design], false, { codeTip }).review?.current).toBe(true);
     expect(deriveIssue("w-01", [reviewOfTip(tip.slice(0, 7)), design2, design], false, { codeTip }).review?.current).toBe(true);
-    // target outside the loaded history is unknown, never stale
-    expect(deriveIssue("w-01", [reviewOfTip("f".repeat(40)), design2, design], false, { codeTip }).review?.current).toBeNull();
+    // a complete record with a code branch never current = stale
+    expect(deriveIssue("w-01", [reviewOfTip("f".repeat(40)), design2, design], false, { codeTip }).review?.current).toBe(false);
+    // a truncated record cannot tell: unknown
+    expect(deriveIssue("w-01", [reviewOfTip("f".repeat(40)), design2, design], true, { codeTip }).review?.current).toBeNull();
     // docs-only item: the latest stage commit is current
     expect(deriveIssue("w-09", [reviewOfLatest, design2, design], false).review?.current).toBe(true);
     expect(deriveIssue("w-09", [reviewOfOld, design2, design], false).review?.current).toBe(false);
+    // a docs-only artifact target not in the page stays unknown
+    expect(deriveIssue("w-09", [reviewOfTip("f".repeat(40)), design2, design], false).review?.current).toBeNull();
+  });
+
+  it("treats the merged tip as current after the branch tip advanced", () => {
+    const merged = "d".repeat(40);
+    const merge = c({ subject: "merge_result(w-01): ff", sha: "e".repeat(40), trailers: [t("Commit", merged)] });
+    const review = c({ subject: "review(w-01): approve", trailers: [t("Decision", "approve"), t("Review-Of", merged)] });
+    // codeTip is now a different (later) commit, yet the reviewed merged tip counts
+    expect(deriveIssue("w-01", [merge, review], false, { codeTip: "a".repeat(40) }).review?.current).toBe(true);
+    // and an older code tip that is neither the branch tip nor the merge tip is stale
+    const oldReview = c({ subject: "review(w-01): approve", trailers: [t("Decision", "approve"), t("Review-Of", "b".repeat(40))] });
+    expect(deriveIssue("w-01", [merge, oldReview], false, { codeTip: "a".repeat(40) }).review?.current).toBe(false);
   });
 
   it("marks CI onFinalTip only on the merged/branch tip", () => {
@@ -124,7 +140,6 @@ describe("deriveIssue", () => {
     expect(on.ci?.onFinalTip).toBe(true);
     const onFull = deriveIssue("w-01", mk(tip), false, { codeTip });
     expect(onFull.ci?.onFinalTip).toBe(true);
-    expect(on.ci?.onFinalTip).toBe(true);
     const off = deriveIssue("w-01", mk("a".repeat(40)), false, { codeTip });
     expect(off.ci?.onFinalTip).toBe(false);
     expect(off.ci?.conclusion).toBe("success");

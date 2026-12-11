@@ -40,10 +40,10 @@ export function eventOf(commit: Commit): IssueEvent {
 }
 
 /**
- * OID equality for trailer values: full 40-hex and abbreviated (≥7 hex) forms
- * name the same object when one is a prefix of the other. Shorter values are
- * ambiguous and never match (design: a review target is an exact object; the
- * mockups and `git rev-parse --short` use 7+ char values).
+ * OID equality for trailer values: full (40-hex SHA-1 / 64-hex SHA-256) and
+ * abbreviated (≥7 hex) forms name the same object when one is a prefix of the
+ * other. Values shorter than 7 are never matched (a short prefix could collide;
+ * true ambiguity cannot be detected from one value without the full OID list).
  */
 export function sameOid(a: string | null | undefined, b: string | null | undefined): boolean {
   if (!a || !b) return false;
@@ -51,7 +51,7 @@ export function sameOid(a: string | null | undefined, b: string | null | undefin
   const y = b.trim().toLowerCase();
   if (!x || !y) return false;
   if (x === y) return true;
-  if (!/^[0-9a-f]{7,40}$/.test(x) || !/^[0-9a-f]{7,40}$/.test(y)) return false;
+  if (!/^[0-9a-f]{7,64}$/.test(x) || !/^[0-9a-f]{7,64}$/.test(y)) return false;
   return x.startsWith(y) || y.startsWith(x);
 }
 
@@ -117,20 +117,40 @@ export interface IssueDerived {
 }
 
 /**
- * Design §4 target rule: a code review targets the current `feat/<id>` tip; a
- * documentation-stage review targets the last record commit carrying that
- * stage. Resolve the trailer value (possibly abbreviated) against the loaded
- * events; a target not present in the page is unknown (null), not stale.
+ * Design §4 target rule: a code review targets the current `feat/<id>` tip
+ * (or the merged tip `M`); a documentation-stage review targets the last
+ * record commit carrying that stage. A complete record with a code branch
+ * whose review target matches none of those is stale (false); a truncated
+ * record, or an artifact target not in the loaded page, is unknown (null).
  */
-export function reviewIsCurrent(target: string | null, events: IssueEvent[], codeTip: string | null): boolean | null {
+export function reviewIsCurrent(
+  target: string | null,
+  events: IssueEvent[],
+  codeTip: string | null,
+  mergeCommit?: string | null,
+  more = false,
+): boolean | null {
   if (!target) return null;
   if (codeTip && sameOid(target, codeTip)) return true;
+  if (mergeCommit && sameOid(target, mergeCommit)) return true;
   const match = events.find((e) => sameOid(target, e.commit.sha));
-  if (!match) return null;
-  const stage = trailerOf(match, "Stage");
-  if (!stage) return null;
-  const latest = events.find((e) => (trailerOf(e, "Stage") ?? "").toLowerCase() === stage.toLowerCase());
-  return !!latest && sameOid(target, latest.commit.sha);
+  if (match) {
+    const stage = trailerOf(match, "Stage");
+    if (stage) {
+      const latest = events.find((e) => (trailerOf(e, "Stage") ?? "").toLowerCase() === stage.toLowerCase());
+      return !!latest && sameOid(target, latest.commit.sha);
+    }
+  }
+  // The record is whole and has a code branch: nothing current matches, so the
+  // advice described an object that is no longer the target.
+  if (!more && codeTip) return false;
+  return null;
+}
+
+/** `Commit:` of the (newest) merge_result event, if the record merged. */
+function mergeCommitOf(events: IssueEvent[]): string | null {
+  const merge = events.find((e) => e.kind === "merge_result");
+  return merge ? (trailerOf(merge, "Commit") ?? null) : null;
 }
 
 export interface DeriveOpts {
@@ -193,7 +213,7 @@ export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: 
       verdict: trailerOf(reviewEvent, "Decision") ?? null,
       target,
       findings: trailerOf(reviewEvent, "Findings") ?? null,
-      current: reviewIsCurrent(target, events, codeTip),
+      current: reviewIsCurrent(target, events, codeTip, mergeCommitOf(events), more),
     };
   }
 

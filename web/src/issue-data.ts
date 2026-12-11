@@ -14,8 +14,9 @@ import { messageOf, deriveIssue, type InboxMessage, type IssueDerived } from "./
 const PREFIX = "refs/issues/";
 
 // Branch tips and cards are name-addressed and reused across a paint (and by
-// the record page after a list visit): short TTL memo, success and failure
-// both shared, so one "Older" click does not re-fetch 50 branch lookups.
+// the record page after a list visit): short TTL memo so one "Older" click
+// does not re-fetch 50 lookups. Successful answers are shared; a failure is
+// dropped from the memo, so a later caller retries instead of inheriting it.
 const memo = new Map<string, { at: number; p: Promise<unknown> }>();
 const MEMO_TTL = 15_000;
 function cached<T>(key: string, fn: () => Promise<T>): Promise<T> {

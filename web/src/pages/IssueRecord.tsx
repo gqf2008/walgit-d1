@@ -93,7 +93,7 @@ function TimelineEvent({ repo, id, ev }: { repo: string; id: string; ev: IssueEv
         <div className="wf-trailers">
           {entries.map(([k, v]) => (
             <span key={k} className="wf-trailer">
-              {k}: <ArtifactValue repo={repo} id={id} value={v} />
+              {capText(k, 40)}: <ArtifactValue repo={repo} id={id} value={v} />
             </span>
           ))}
         </div>
@@ -196,11 +196,17 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
                   </strong>
                   <div className="sub">
                     {review.verdict && (
-                      <WfBadge tone={review.current === false ? "warn" : /approve/i.test(review.verdict) ? "ok" : "warn"}>
-                        {review.verdict}
+                      <WfBadge
+                        tone={review.current === false ? "warn" : review.current === null ? "plain" : /approve/i.test(review.verdict) ? "ok" : "warn"}
+                      >
+                        {review.current === null ? t("wf.record.reviewUnknown") : review.verdict}
                       </WfBadge>
                     )}{" "}
-                    {review.current === false ? t("wf.record.reviewStale") : t("wf.record.latestVerdict")}
+                    {review.current === false
+                      ? t("wf.record.reviewStale")
+                      : review.current === null
+                        ? t("wf.record.reviewUnknown")
+                        : t("wf.record.latestVerdict")}
                   </div>
                 </>
               ) : (
@@ -214,7 +220,7 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
               <span className="label">{t("wf.record.summaryCi")}</span>
               {d.ci ? (
                 <>
-                  <strong className={ciOk ? "ok" : d.ci.onFinalTip ? "" : "warn"}>{d.ci.conclusion || t("wf.record.noConclusion")}</strong>
+                  <strong className={ciOk ? "ok" : "warn"}>{d.ci.conclusion || t("wf.record.noConclusion")}</strong>
                   <div className="sub">{d.ci.onFinalTip ? t("wf.record.onFinalTip") : t("wf.record.ciStale")}</div>
                 </>
               ) : (

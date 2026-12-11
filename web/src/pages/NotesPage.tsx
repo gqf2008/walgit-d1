@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadNoteContents, loadNotesAudit } from "../notes";
+import { loadNoteContents, loadNotesRefs, preferredNoteRef } from "../notes";
 import { OptionalBoundary } from "../components/Loading";
 import { capText, noteCommand } from "../workflow";
 import { NoteRefCount } from "../components/NoteBadge";
@@ -15,12 +15,17 @@ import { useI18n } from "../i18n";
 export function NotesPage() {
   const { t } = useI18n();
   const { full } = useRepo();
-  const { refs, first } = useData(`notes-audit:${full}`, () => loadNotesAudit(full), 30_000);
+  const refs = useData(`notes-refs:${full}`, () => loadNotesRefs(full), 30_000);
   return (
     <>
       <WfHero eyebrow={t("wf.notes.eyebrow")} title={t("wf.notes.title")}>
         <KindPill>{t("refbar.kind.ref")}</KindPill>
-        <RefChip value={first ?? "refs/notes/*"} />
+        <OptionalBoundary
+          loading={<RefChip value={refs[0] ?? "refs/notes/*"} />}
+          error={<RefChip value={refs[0] ?? "refs/notes/*"} />}
+        >
+          <HeroRef repo={full} refs={refs} />
+        </OptionalBoundary>
         <Sep />
         <span>{t("wf.notes.mutableTagline")}</span>
       </WfHero>
@@ -70,6 +75,12 @@ export function NotesPage() {
       </div>
     </>
   );
+}
+
+/** Hero chip ref: optional data with its own boundary (see preferredNoteRef). */
+function HeroRef({ repo, refs }: { repo: string; refs: string[] }) {
+  const first = useData(`notes-preferred:${repo}`, () => preferredNoteRef(repo, refs), 30_000);
+  return <RefChip value={first ?? refs[0] ?? "refs/notes/*"} />;
 }
 
 /** One note ref's annotated objects, oldest-by-sha order (no time claim). */
