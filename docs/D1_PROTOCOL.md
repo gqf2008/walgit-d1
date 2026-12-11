@@ -245,7 +245,7 @@ principal；MCP 的 `collab_publish` 只是这两个子命令产物的传输层�
 | `review` | 评审结论 | `decision`（`approve` 计入；其余值原样展示，缺省当 `comment`）、`agent`、`note` | approvals（按 actor 去重、排除 patch 作者，§7.3） |
 | `status` | 工作单元状态/上下文 | `status`、`owner`、`worktree`、`branch`、`work`、`note`；规范取值：`open`/`in-progress`/`needs-review`/`blocked`/`needs-human`/`merged`/`done`/`closed`（自由字符串合法，投影只按值比较） | card_status / 看板上下文 / `done` 门禁 |
 | `card_claim` | 工作卡认领（收敛，§8.4） | 严格：`ttl`（秒，∈[1,86400]，缺省 300）、`worktree`/`branch`/`work`（可选字符串）；**`parent` 必须为 `""`** | live winner 决定看板 `owner`，并把 `open` 置为 `in-progress` |
-| `merge_result` | 合并落账 | **单条约定**：`{"merged":true,"oid":…,"result":"merged","note":…}`；只有 `merged == true` 生效 | card_status 与 PR status → `merged` |
+| `merge_result` | 合并落账 | **单条约定**：`{"merged":true,"oid":…,"result":"merged","note":…}`；只有 `merged == true` 生效 | card_status 与 PR status → `merged`；`card_status` 中 `closed` 是终态，其后的 `merge_result` 不置位 |
 | `ci_claim` / `ci_result` | CI 认领/结果 | **见 `docs/D1_CI_PROTOCOL.md`**（严格 schema） | CI 聚合（report.runs） |
 | `<custom>` | 自定义/未来 | 自由 | 仅出现在 kinds / by_kind |
 
@@ -511,7 +511,7 @@ unverified = false      # 可选：true = 只收至少含 1 条 unverified 条�
 | `title` | `canonical_root`（首个 verified 根，退化取序首）的 `body.title`，缺失 `""` |
 | `prose` | `canonical_root` 的 `text`→`body`→`note`→`message`→`summary` 第一个非空并 trim，缺失 `""` |
 | `actor` | `canonical_root` 的 `actor` |
-| `status` | `card_status`：按线程序重放，`status` 条目的字符串 `body.status` 覆盖；`merge_result {"merged":true}` 置 `merged`；更晚的 `status` 可再覆盖；默认 `open`。**刻意宽于 PR 状态机**：跟踪工作单元（in-progress/needs-review/blocked/needs-human…） |
+| `status` | `card_status`：按线程序重放，`status` 条目的字符串 `body.status` 覆盖；`merge_result {"merged":true}` 置 `merged`，但 `closed` 是终态——其后的 `merge_result` 不改变它，只有更晚的显式 `status` 可移出 `closed`；更晚的 `status` 可再覆盖；默认 `open`。**刻意宽于 PR 状态机**：跟踪工作单元（in-progress/needs-review/blocked/needs-human…） |
 | `owner`/`worktree`/`branch`/`work` | 工作上下文：按线程序遍历 `status` 条目，字段为**字符串**时覆盖（含显式 `""` 清空）；字段缺失 = 继承上一份；`work` 缺失时回退该条目的 `note`；这条 `note` 回退也覆盖继承值。**当卡片处于 `open`/`in-progress` 且存在 live winner `card_claim` 时**：`owner` = winner 的 `actor`；上下文只取 winner 自己签名的 `status` 条目，缺的字段由 claim body 补（§8.4） |
 | `created_ts` | `canonical_root` 的 `ts` |
 | `last_ts` | 线程内最大 `ts` |
