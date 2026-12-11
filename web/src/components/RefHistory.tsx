@@ -21,6 +21,7 @@ export function RefHistory({ repo, refName }: { repo: string; refName: string })
   const commits = [...first.commits, ...extra.commits];
   return (
     <>
+      <div className="commit-timeline">
       <Box>
         {commits.length === 0 ? (
           <div className="pad muted">{t("commits.empty")}</div>
@@ -32,6 +33,7 @@ export function RefHistory({ repo, refName }: { repo: string; refName: string })
           </div>
         )}
       </Box>
+      </div>
       {extra.more && (
         <div className="center pad">
           <button className="btn" disabled={isPending} aria-busy={isPending} onClick={loadMore}>
