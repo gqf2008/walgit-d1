@@ -1830,6 +1830,9 @@ table.kv.compact td { padding: 2px 0; }
   .wf-side {
     grid-template-columns: 1fr;
   }
+  .readonly-pill {
+    display: none;
+  }
 }
 
 /* sidebar cards with a header bar */
@@ -2212,6 +2215,24 @@ a.wf-sha:hover {
 .wf-commit-row:first-child {
   border-top: 0;
 }
+/* avatar rail for the commits timeline (mockup: a vertical line through the
+   avatars) */
+.wf-commits {
+  position: relative;
+}
+.wf-commits::before {
+  content: "";
+  position: absolute;
+  left: 31px;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  background: var(--border);
+}
+.wf-commits .wf-commit-row .avatar {
+  position: relative;
+  z-index: 1;
+}
 /* day marker inside the workflow commits timeline */
 .wf-day {
   padding: 8px 14px 2px;
@@ -2311,6 +2332,9 @@ a.wf-sha:hover {
   color: var(--fg);
 }
 
+.wf-commits .wf-day {
+  background: var(--bg);
+}
 /* inbox index rows */
 .wf-line-row {
   display: flex;

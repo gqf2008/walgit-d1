@@ -105,11 +105,6 @@ function NoteRefEntries({ repo, refName }: { repo: string; refName: string }) {
               </span>
               <WfBadge tone="ref">{refName}</WfBadge>
             </div>
-            <div className="wf-meta">
-              <Link className="wf-sha" to={`/${repo}/commit/${n.target}`}>
-                {n.target.slice(0, 7)}
-              </Link>
-            </div>
             <p className="wf-body">
               {n.blob.contents
                 ? n.blob.contents
@@ -121,7 +116,10 @@ function NoteRefEntries({ repo, refName }: { repo: string; refName: string }) {
             </p>
             <div className="wf-trailers">
               <span className="wf-trailer">
-                {t("wf.notes.target")}: <b>{n.target.slice(0, 7)}</b>
+                {t("wf.notes.target")}:{" "}
+                <Link className="sha" to={`/${repo}/commit/${n.target}`}>
+                  {n.target.slice(0, 7)}
+                </Link>
               </span>
               <span className="wf-trailer">{noteCommand(refName, n.target)}</span>
             </div>

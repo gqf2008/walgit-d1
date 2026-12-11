@@ -49,6 +49,7 @@ function TimelineEvent({ repo, id, ev }: { repo: string; id: string; ev: IssueEv
   if (ev.kind === "review") verdict = trailerOf(ev, "Decision") ?? null;
   if (ev.kind === "ci") verdict = trailerOf(ev, "Conclusion") ?? null;
   if (ev.kind === "merge_result") verdict = t("wf.record.mergedBadge");
+  const badge = verdict ?? (ev.kind === "plain" ? null : ev.kind);
   const tone = verdict && /approve|success/i.test(verdict) ? "ok" : verdict && /request.changes|failure/i.test(verdict) ? "warn" : "plain";
   return (
     <article className={cls}>
@@ -58,9 +59,7 @@ function TimelineEvent({ repo, id, ev }: { repo: string; id: string; ev: IssueEv
       <div className="eventbody">
         <div className="wf-eventtop">
           <span className="wf-subject">{c.subject}</span>
-          {verdict && (
-            <WfBadge tone={tone as "ok" | "warn" | "plain"}>{verdict}</WfBadge>
-          )}
+          {badge && <WfBadge tone={tone as "ok" | "warn" | "plain"}>{badge}</WfBadge>}
         </div>
         <div className="wf-meta">
           <b>

@@ -92,7 +92,7 @@ function NotesSummary({ full, annotatedCount }: { full: string; annotatedCount: 
         <NoteRefCount key={name} repo={full} name={name} />
       ))}
       <KvRow label={t("notes.all")}>
-        <Link to={`/${full}/notes`}>{t("wf.commit.allNotesLink")}</Link>
+        <Link to={`/${full}/notes`}>→</Link>
       </KvRow>
     </SideCard>
   );
@@ -172,7 +172,7 @@ function CommitList({ full, r }: { full: string; r: Resolved }) {
       </div>
       <div className="wf-layout">
         <main className="wf-main">
-          <div className="wf-timeline">
+          <div className="wf-timeline wf-commits">
             {groups.map((g) => (
               <Fragment key={g.day}>
                 <div className="wf-day">{t("commits.onDay", { day: g.day })}</div>

@@ -3,12 +3,12 @@ import { Link, useParams } from "react-router-dom";
 import { type RefInfo } from "../api";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadBranchTips, loadIssueEvents, loadIssueRefPage } from "../issue-data";
+import { loadBranchTips, loadIssueEvents, loadIssueRefPage, loadIssueTitle } from "../issue-data";
 import { deriveIssue, filterIssues, issueDot, sortIssuesNewestFirst, type IssueDerived } from "../workflow";
 import { ClaimName, GitCommands, KindPill, RefChip, Seg, SectionHead, Sep, WfBadge, WfHero } from "../components/wf";
 import { relTime } from "../format";
 import { IssueRecord } from "./IssueRecord";
-import { useI18n } from "../i18n";
+import { useI18n, type TFunc } from "../i18n";
 
 const PREFIX = "refs/issues/";
 const PAGE = 50;
@@ -21,8 +21,8 @@ export function IssuesPage() {
 
 async function deriveOne(repo: string, r: RefInfo, branchTips: Record<string, string>): Promise<IssueDerived> {
   const id = r.name.slice(PREFIX.length);
-  const { commits, more } = await loadIssueEvents(repo, id);
-  return deriveIssue(id, commits, more, { branchTips });
+  const [{ commits, more }, title] = await Promise.all([loadIssueEvents(repo, id), loadIssueTitle(repo, id)]);
+  return deriveIssue(id, commits, more, { branchTips, title: title ?? undefined });
 }
 
 /** One refs/issues page → derived rows. The commits page per issue is the
@@ -31,6 +31,13 @@ async function loadIssuePage(repo: string, after?: string): Promise<{ rows: Issu
   const [page, branchTips] = await Promise.all([loadIssueRefPage(repo, after, PAGE), loadBranchTips(repo)]);
   const rows = await Promise.all(page.refs.map((r) => deriveOne(repo, r, branchTips)));
   return { rows, refMore: page.more, after: page.refs.at(-1)?.name };
+}
+
+function verdictLabel(t: TFunc, verdict: string): { label: string; tone: "ok" | "warn" | "plain" } {
+  const v = verdict.toLowerCase();
+  if (v === "approve") return { label: t("wf.issues.reviewApprove"), tone: "ok" };
+  if (v === "request-changes" || v === "request_changes" || v === "request changes") return { label: t("wf.issues.changesRequested"), tone: "warn" };
+  return { label: t("wf.issues.awaitingReview"), tone: "plain" };
 }
 
 function RowBadges({ d }: { d: IssueDerived }) {
@@ -42,12 +49,19 @@ function RowBadges({ d }: { d: IssueDerived }) {
         {t("wf.issues.leaderConfirmed")}
       </WfBadge>,
     );
+    if (d.review?.verdict) {
+      const v = verdictLabel(t, d.review.verdict);
+      badges.push(
+        <WfBadge key="adv" tone={v.tone}>
+          {v.label}
+        </WfBadge>,
+      );
+    }
   } else if (d.decision.state === "advice") {
-    const v = d.decision.verdict.toLowerCase();
-    const tone = v === "approve" ? "ok" : v === "request-changes" || v === "request_changes" || v === "request changes" ? "warn" : "plain";
+    const v = verdictLabel(t, d.decision.verdict);
     badges.push(
-      <WfBadge key="dec" tone={tone as "ok" | "warn" | "plain"}>
-        {v === "approve" ? t("wf.issues.reviewApprove") : v === "request-changes" || v === "request_changes" || v === "request changes" ? t("wf.issues.changesRequested") : t("wf.issues.awaitingReview")}
+      <WfBadge key="dec" tone={v.tone}>
+        {v.label}
       </WfBadge>,
     );
   } else if (d.stage) {

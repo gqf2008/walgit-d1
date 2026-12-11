@@ -93,6 +93,8 @@ export interface IssueDerived {
 export interface DeriveOpts {
   /** branch name → tip sha, for `feat/<id>` presence and the final-tip check. */
   branchTips?: Record<string, string>;
+  /** Work-item title from the card artifact; overrides the subject heuristic. */
+  title?: string;
 }
 
 /**
@@ -114,7 +116,7 @@ export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: 
   const seed = !more && events.length > 0 ? events[events.length - 1] : null;
   const newest = events[0] ?? null;
   const titleFrom = seed ?? newest;
-  const title = titleFrom ? parseSubject(titleFrom.commit.subject).rest || id : id;
+  const title = opts.title ?? (titleFrom ? parseSubject(titleFrom.commit.subject).rest || id : id);
 
   let decision: DecisionState;
   if (mergedEvent) decision = { state: "confirmed", merge: mergedEvent };
