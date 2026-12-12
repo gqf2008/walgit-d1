@@ -6,8 +6,9 @@ import { InboxPage } from "./InboxPage";
 const fixture = vi.hoisted(() => ({
   index: {
     rows: [
-      { name: "refs/agent-alice/inbox", agent: "alice", count: 3, more: false },
-      { name: "refs/agent-bob/inbox", agent: "bob", count: 2, more: false },
+      { name: "refs/inboxes/alice", agent: "alice", count: 3, more: false },
+      { name: "refs/inboxes/bob", agent: "bob", count: 2, more: false },
+      { name: "refs/inboxes/svc-w01", agent: "svc-w01", count: 1, more: false },
     ],
     failed: 0,
   },
@@ -81,12 +82,16 @@ function renderAt(path: string) {
 }
 
 describe("InboxPage", () => {
-  it("lists agent inbox refs with their message counts", () => {
+  it("lists refs/inboxes/<principal> with their message counts", () => {
     renderAt("/");
     expect(screen.getAllByText("alice").length).toBeGreaterThan(0);
-    expect(screen.getByText("refs/agent-alice/inbox")).toBeTruthy();
+    expect(screen.getByText("refs/inboxes/alice")).toBeTruthy();
+    // The principal is the leaf verbatim, with no agent- prefix or /inbox suffix.
+    expect(screen.getByText("refs/inboxes/svc-w01")).toBeTruthy();
+    expect(screen.getAllByText("svc-w01").length).toBeGreaterThan(0);
     expect(screen.getAllByText("wf.inbox.messages:3")).toHaveLength(1);
     expect(screen.getAllByText("wf.inbox.messages:2")).toHaveLength(1);
+    expect(screen.getAllByText("wf.inbox.messages:1")).toHaveLength(1);
   });
 
   it("renders an agent's messages with the envelope chips", () => {

@@ -17,7 +17,7 @@ vi.mock("./api", () => {
     }
   }
   const commits = vi.fn(async (_repo: string, ref: string) => {
-    if (ref.includes("w-02") || ref.includes("agent-bob")) throw new Error("boom");
+    if (ref.includes("w-02") || ref.includes("inboxes/bob")) throw new Error("boom");
     return {
       commits: [
         {
@@ -46,8 +46,10 @@ vi.mock("./api", () => {
               { name: "refs/issues/w-02", sha: "2".repeat(40) },
             ]
           : [
-              { name: "refs/agent-alice/inbox", sha: "3".repeat(40) },
-              { name: "refs/agent-bob/inbox", sha: "4".repeat(40) },
+              { name: "refs/inboxes/alice", sha: "3".repeat(40) },
+              { name: "refs/inboxes/bob", sha: "4".repeat(40) },
+              // Legacy shape: the new parser must not match it.
+              { name: "refs/agent-bob/inbox", sha: "5".repeat(40) },
             ],
         more: false,
       })),
@@ -94,6 +96,25 @@ describe("issue-data failure isolation", () => {
     expect(failed).toBe(1);
   });
 
+  it("parses refs/inboxes/<principal> and ignores the legacy refs/agent-*/inbox shape", async () => {
+    const { api } = await import("./api");
+    const refsAll = api.refsAll as unknown as { mockResolvedValueOnce: (v: unknown) => void };
+    refsAll.mockResolvedValueOnce({
+      refs: [
+        { name: "refs/inboxes/svc-w01", sha: "5".repeat(40) },
+        { name: "refs/agent-x/inbox", sha: "6".repeat(40) },
+      ],
+      more: false,
+    });
+    const commits = api.commits as unknown as { mock: { calls: unknown[][] } };
+    const before = commits.mock.calls.length;
+    const { rows } = await loadInboxIndex("o/r");
+    expect(rows.map((r) => r.agent)).toEqual(["svc-w01"]);
+    expect(rows[0]?.name).toBe("refs/inboxes/svc-w01");
+    expect(api.refsAll).toHaveBeenCalledWith("o/r", { prefix: "refs/inboxes", n: 1000 });
+    expect(commits.mock.calls.slice(before).map((c) => c[1])).toEqual(["refs/inboxes/svc-w01"]);
+  });
+
   it("reports that every issue row failed so the page can say so", async () => {
     const { api } = await import("./api");
     const commits = api.commits as unknown as { mockRejectedValue: (e: unknown) => void; mockImplementation: (fn: (repo: string, ref: string) => Promise<unknown>) => void };
@@ -111,7 +132,7 @@ describe("issue-data failure isolation", () => {
     expect(page.failed).toBe(2);
     // restore the default behaviour for later tests
     commits.mockImplementation(async (_repo: string, ref: string) => {
-      if (ref.includes("w-02") || ref.includes("agent-bob")) throw new Error("boom");
+      if (ref.includes("w-02") || ref.includes("inboxes/bob")) throw new Error("boom");
       return {
         commits: [
           {
