@@ -369,3 +369,72 @@ async fn full_envelope_protects_git_native_refs() -> TestResult {
 
     Ok(())
 }
+
+/// A stored document that no longer validates (e.g. an `@tag` left by an
+/// older host) must fail pushes **closed** and name the problem, while staying
+/// readable so an admin can repair it: `GET /policy` returns the stored bytes
+/// with `x-walgit-policy-valid: false`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stored_invalid_policy_fails_closed_and_stays_readable() -> TestResult {
+    use walgit_store::{PutBody, PutMode};
+
+    let server = Server::start().await?;
+    server.put_repo("t", "r").await?;
+
+    let src = TestRepo::synthetic(1, 1)?;
+    git_in(
+        &src,
+        &["remote", "add", "origin", &server.repo_url("t", "r")],
+    )?;
+    git_in(&src, &["push", "origin", "main"])?;
+
+    // Write a document the current loader refuses (an unbound @tag). PUT would
+    // reject it; this simulates one stored by an older host or a direct write.
+    let key = walgit_proto::keys::policy_key("t", "r");
+    let bad = br#"{"version":1,"groups":[{"name":"g","members":["@okta:sre"]}],"rules":[]}"#;
+    let store: walgit_store::DynStore = server.store.clone();
+    store
+        .put(
+            &key,
+            PutBody::from(bad.to_vec()),
+            PutMode::Overwrite.into(),
+        )
+        .await?;
+
+    let resp = reqwest::Client::new()
+        .get(format!("{}/t/r/policy", server.base_url))
+        .send()
+        .await?;
+    assert_eq!(resp.status(), 200, "GET must return the offending document");
+    assert_eq!(
+        resp.headers()
+            .get("x-walgit-policy-valid")
+            .and_then(|v| v.to_str().ok()),
+        Some("false"),
+        "the validity header must flag the stored document"
+    );
+    let body = resp.text().await?;
+    assert_eq!(
+        body.as_bytes(),
+        bad.as_slice(),
+        "GET must return the bytes verbatim"
+    );
+
+    // The push lane fails closed and prints the policy problem on the sideband.
+    git_in(&src, &["checkout", "-q", "--orphan", "other"])?;
+    git_in(&src, &["commit", "-q", "--allow-empty", "-m", "other"])?;
+    let out = Command::new("git")
+        .current_dir(&src.dir)
+        .args(["push", "--force", "origin", "other:refs/heads/main"])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "a push with an invalid stored policy must fail; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("policy.json"),
+        "stderr should name policy.json: {stderr}"
+    );
+    Ok(())
+}

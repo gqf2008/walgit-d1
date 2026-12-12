@@ -942,8 +942,44 @@ pub async fn http_get(
         .await
         .map_err(ApiError::from)?;
     ensure_repo(st, route).await?;
-    let policy = load(&st.store, &route.id).await.map_err(store_err)?;
-    let body = serde_json::to_vec_pretty(&policy)
+    let key = store_key(&route.id);
+    let stored = match st.store.get(&key, GetOptions::default()).await {
+        Ok(got) => got.bytes().await?,
+        Err(StoreError::NotFound { .. }) => None,
+        Err(e) => return Err(store_err(e)),
+    };
+    let Some((_, bytes)) = stored else {
+        return policy_json(&RepoPolicy::empty());
+    };
+    match parse_bytes(&bytes) {
+        Ok(policy) => policy_json(&policy),
+        // A stored document that no longer validates must stay readable so an
+        // admin can see and repair it. The push lane fails closed and names the
+        // problem; this lane returns the bytes verbatim with a validity header.
+        Err(StoreError::InvalidArgument(msg)) => {
+            tracing::warn!(repo = %route.id, error = %msg, "policy.json: stored document is invalid");
+            Ok((
+                StatusCode::OK,
+                [
+                    (
+                        axum::http::header::CONTENT_TYPE,
+                        "application/json; charset=utf-8",
+                    ),
+                    (
+                        axum::http::header::HeaderName::from_static("x-walgit-policy-valid"),
+                        "false",
+                    ),
+                ],
+                bytes.to_vec(),
+            )
+                .into_response())
+        }
+        Err(e) => Err(store_err(e)),
+    }
+}
+
+fn policy_json(policy: &RepoPolicy) -> Result<Response, ApiError> {
+    let body = serde_json::to_vec_pretty(policy)
         .map_err(|e| ApiError::Internal(format!("encode policy: {e}")))?;
     Ok((
         StatusCode::OK,
@@ -1001,7 +1037,7 @@ async fn ensure_repo(st: &AppState, route: &RepoRoute) -> Result<(), ApiError> {
     })
 }
 
-fn store_err(e: StoreError) -> ApiError {
+pub(crate) fn store_err(e: StoreError) -> ApiError {
     match e {
         StoreError::InvalidArgument(msg) => ApiError::BadRequest(msg),
         StoreError::NotFound { key } => ApiError::NotFound(key),
