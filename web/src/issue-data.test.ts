@@ -69,7 +69,7 @@ vi.mock("./api", () => {
   };
 });
 
-import { loadInboxIndex, loadIssuePage, loadIssueTitle } from "./issue-data";
+import { FEED_PAGE, loadInboxIndex, loadIssuePage, loadIssueTitle, mergeInboxMessages, type InboxRow } from "./issue-data";
 
 describe("issue-data failure isolation", () => {
   it("drops a failing issue row and keeps the rest of the page", async () => {
@@ -151,5 +151,62 @@ describe("issue-data failure isolation", () => {
         more: false,
       };
     });
+  });
+});
+
+function feedRow(agent: string, dates: string[]): InboxRow {
+  return {
+    name: `refs/inboxes/${agent}`,
+    agent,
+    count: dates.length,
+    more: false,
+    messages: dates.map((date, i) => ({
+      commit: {
+        sha: `${agent}-${i}`.padEnd(40, "0").slice(0, 40),
+        parents: [],
+        author: "alice",
+        author_email: "a@x",
+        author_date: date,
+        committer: "alice",
+        commit_date: date,
+        subject: `${agent} ${i}`,
+        body: `body ${i}`,
+        trailers: [],
+      },
+      from: `${agent}@example.invalid`,
+      to: "team@example.invalid",
+      messageId: `${agent}-${i}@example.invalid`,
+      replyTo: null,
+      body: `body ${i}`,
+    })),
+  };
+}
+
+const minute = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString();
+
+describe("inbox feed", () => {
+  it("merges several inboxes newest-first", () => {
+    const rows = [feedRow("alice", [minute(0), minute(2), minute(4)]), feedRow("bob", [minute(1), minute(3), minute(5)])];
+    const { messages, total } = mergeInboxMessages(rows, FEED_PAGE);
+    expect(total).toBe(6);
+    expect(messages.map((m) => m.commit.commit_date)).toEqual([
+      minute(5),
+      minute(4),
+      minute(3),
+      minute(2),
+      minute(1),
+      minute(0),
+    ]);
+    expect(messages.map((m) => m.agent)).toEqual(["bob", "alice", "bob", "alice", "bob", "alice"]);
+  });
+
+  it("caps the feed page while keeping the full total", () => {
+    const alice = Array.from({ length: 30 }, (_, i) => minute(i * 2));
+    const bob = Array.from({ length: 30 }, (_, i) => minute(i * 2 + 1));
+    const { messages, total } = mergeInboxMessages([feedRow("alice", alice), feedRow("bob", bob)], FEED_PAGE);
+    expect(total).toBe(60);
+    expect(messages).toHaveLength(FEED_PAGE);
+    expect(messages[0]?.commit.commit_date).toBe(minute(59));
+    expect(messages.at(-1)?.commit.commit_date).toBe(minute(10));
   });
 });
