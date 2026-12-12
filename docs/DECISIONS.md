@@ -1025,3 +1025,15 @@
     --prune`. Since 5d9486d (2026-12-07) the collab fetches never prune: with
     wildcard refspecs a prune against a momentarily incomplete advertisement
     deleted every local collab ref. A read path must not delete local refs.
+
+- **D75** **D1 data is not migrated; the git-native workflow starts fresh (Owner
+  decision, 2026-12-12).** The Owner declined the D1 -> `refs/issues` export.
+  Existing `refs/collab/*` stay as historical data: they are not converted,
+  and no old thread becomes a work item. New work starts on the new
+  namespaces from now on: code on `feat/<id>`, records on `refs/issues/<id>`,
+  messages on `refs/agent-<name>/inbox`, notes on `refs/notes/*`; the WebUI
+  Issues/Inbox/Notes views are the entry points. The export tooling and the
+  per-project migration sign-off are dropped with this decision, and
+  `docs/D1_TO_GIT_MIGRATION.md` (branch `docs/git-native-workflow-refs`) is no
+  longer a plan under execution. The D1 write path lives until the layer is
+  removed in the next release (D74); nothing here deletes it.
