@@ -451,16 +451,34 @@ fn glob_bytes(pat: &[u8], text: &[u8]) -> bool {
     let mut ti = 0;
     while let Some(pc) = pat.get(pi).copied() {
         if pc == b'*' && pat.get(pi + 1) == Some(&b'*') {
-            let mut rest = pat.get(pi + 2..).unwrap_or_default(); // pi+2 ≤ pat.len(): pi+1 was checked
-            if rest.first() == Some(&b'/') {
-                rest = rest.get(1..).unwrap_or_default();
+            // `**/` matches zero or more WHOLE path segments: the remainder may
+            // start here or just after a `/`, never mid-segment. (Resuming at
+            // every byte made `a/**/b` match `a/xb`, which also made a
+            // `^a/**/b` exclusion over-exclude.)
+            let after = pat.get(pi + 2..).unwrap_or_default(); // pi+2 ≤ pat.len(): pi+1 was checked
+            if let Some(rest) = after.strip_prefix(&b"/"[..]) {
+                if rest.is_empty() || glob_bytes(rest, text.get(ti..).unwrap_or_default()) {
+                    return true;
+                }
+                let mut i = ti;
+                while let Some(off) = text
+                    .get(i..)
+                    .and_then(|tail| tail.iter().position(|&b| b == b'/'))
+                {
+                    i += off + 1;
+                    if glob_bytes(rest, text.get(i..).unwrap_or_default()) {
+                        return true;
+                    }
+                }
+                return false;
             }
-            if rest.is_empty() {
+            if after.is_empty() {
                 return true;
             }
+            // `**` not followed by `/` still crosses segments: try every offset.
             let mut i = ti;
             loop {
-                if glob_bytes(rest, text.get(i..).unwrap_or_default()) {
+                if glob_bytes(after, text.get(i..).unwrap_or_default()) {
                     return true;
                 }
                 if i >= text.len() {
@@ -1546,5 +1564,28 @@ mod tests {
         }
         let ok = r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/agent/{principal}/**"]},"effect":{"protect":{"bypass":["{principal}"]}}}]}"#;
         assert!(parse_bytes(ok.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn doublestar_slash_stops_at_segment_boundaries() {
+        assert!(glob_match("refs/a/**/b", "refs/a/b"));
+        assert!(glob_match("refs/a/**/b", "refs/a/x/b"));
+        assert!(glob_match("refs/a/**/b", "refs/a/x/y/b"));
+        assert!(
+            !glob_match("refs/a/**/b", "refs/a/xb"),
+            "**/ must not resume mid-segment"
+        );
+        assert!(!glob_match("refs/a/**/b", "refs/ab"));
+        assert!(glob_match("refs/**", "refs/x/y"));
+        // The same boundary matters for a `^` exclusion: `a/xb` is not inside
+        // `a/**/b`, so it must not be carved out of `a/**`.
+        assert!(pattern_list_matches(
+            &["refs/a/**".into(), "^refs/a/**/b".into()],
+            "refs/a/xb"
+        ));
+        assert!(!pattern_list_matches(
+            &["refs/a/**".into(), "^refs/a/**/b".into()],
+            "refs/a/x/b"
+        ));
     }
 }
