@@ -459,13 +459,13 @@ enum PrincipalMatch {
     Indeterminate,
 }
 
-impl PrincipalMatch {
-    fn admits(self) -> bool {
-        self == Self::Yes
-    }
-
-    fn excludes(self) -> bool {
-        self != Self::No
+fn merge_verdict(a: PrincipalMatch, b: PrincipalMatch) -> PrincipalMatch {
+    match (a, b) {
+        (PrincipalMatch::Yes, _) | (_, PrincipalMatch::Yes) => PrincipalMatch::Yes,
+        (PrincipalMatch::Indeterminate, _) | (_, PrincipalMatch::Indeterminate) => {
+            PrincipalMatch::Indeterminate
+        }
+        (PrincipalMatch::No, PrincipalMatch::No) => PrincipalMatch::No,
     }
 }
 
@@ -510,32 +510,57 @@ fn principal_matches(
     }
 }
 
+/// Inclusion OR minus `^` exclusions, in three values. An absent include list
+/// matches everything; a definite exclusion or definite non-inclusion is `No`,
+/// and any unresolved roster/tag that could change the answer is
+/// `Indeterminate`.
+fn actor_list_verdict(
+    patterns: &[String],
+    principal: &str,
+    groups: &HashMap<&str, &Group>,
+) -> PrincipalMatch {
+    let mut any_inc = false;
+    let mut inc = PrincipalMatch::No;
+    let mut exc = PrincipalMatch::No;
+    for p in patterns {
+        if let Some(rest) = p.strip_prefix('^') {
+            let mut seen = HashSet::new();
+            exc = merge_verdict(exc, principal_matches(rest, principal, groups, &mut seen));
+        } else {
+            any_inc = true;
+            let mut seen = HashSet::new();
+            inc = merge_verdict(inc, principal_matches(p, principal, groups, &mut seen));
+        }
+    }
+    if !any_inc {
+        inc = PrincipalMatch::Yes;
+    }
+    match (inc, exc) {
+        (_, PrincipalMatch::Yes) | (PrincipalMatch::No, _) => PrincipalMatch::No,
+        (PrincipalMatch::Yes, PrincipalMatch::No) => PrincipalMatch::Yes,
+        _ => PrincipalMatch::Indeterminate,
+    }
+}
+
+/// `protect.bypass`: only a definite membership exempts. An unresolvable
+/// roster or tag never becomes a bypass (fail closed).
 fn actor_list_matches(
     patterns: &[String],
     principal: &str,
     groups: &HashMap<&str, &Group>,
 ) -> bool {
-    // Same inclusion/exclusion as globs, but each non-^ entry is an actor spec.
-    let mut any_inc = false;
-    let mut inc = false;
-    let mut exc = false;
-    for p in patterns {
-        if let Some(rest) = p.strip_prefix('^') {
-            let mut seen = HashSet::new();
-            // Unresolvable exclusions (missing group, cycle, unbound tag) still
-            // exclude: treating them as "not a member" would fail open.
-            if principal_matches(rest, principal, groups, &mut seen).excludes() {
-                exc = true;
-            }
-        } else {
-            any_inc = true;
-            let mut seen = HashSet::new();
-            if principal_matches(p, principal, groups, &mut seen).admits() {
-                inc = true;
-            }
-        }
-    }
-    (inc || !any_inc) && !exc
+    actor_list_verdict(patterns, principal, groups) == PrincipalMatch::Yes
+}
+
+/// `match.principals`: a protect rule is a restriction, so an indeterminate
+/// selector must make the rule apply, not silently disappear. Only a definite
+/// "not selected" skips the rule (conservative).
+fn actor_list_selects(
+    patterns: &[String],
+    principal: &str,
+    groups: &HashMap<&str, &Group>,
+) -> bool {
+    actor_list_verdict(patterns, principal, groups) != PrincipalMatch::No
 }
 
 // ---------------------------------------------------------------------------
@@ -724,7 +749,7 @@ fn rule_matches(
             return None;
         }
     }
-    if !m.principals.is_empty() && !actor_list_matches(&m.principals, principal, groups) {
+    if !m.principals.is_empty() && !actor_list_selects(&m.principals, principal, groups) {
         return None;
     }
     // paths ignored on protect (see docs/POLICY.md)
@@ -1344,5 +1369,74 @@ mod tests {
                 "the error must explain the unsupported tag: {err}"
             );
         }
+    }
+
+    #[test]
+    fn match_principals_indeterminate_selector_applies_rule() {
+        // A protect rule whose actor selector is indeterminate must still
+        // apply; otherwise an unresolvable roster silently disables it.
+        let t = txn(vec![upd("refs/heads/main", "aaa", "bbb")], false);
+        let cyclic = parse_bytes(
+            br#"{"version":1,"groups":[{"name":"leads","members":["group:leads","alice@example.com"]}],"rules":[{"name":"lock-main","match":{"refs":["refs/heads/main"],"principals":["^group:leads"]},"effect":{"protect":{"restricts":["create","update","delete","force-push"]}}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            evaluate(&cyclic, "bob", &t, |_| false).per_ref[0].1.is_err(),
+            "a cyclic group in a rule-selection exclusion must keep the rule applied"
+        );
+
+        // A definite exclusion still lets the named member through.
+        let ok = parse_bytes(
+            br#"{"version":1,"groups":[{"name":"leads","members":["alice@example.com"]}],"rules":[{"name":"lock-main","match":{"refs":["refs/heads/main"],"principals":["^group:leads"]},"effect":{"protect":{"restricts":["update"]}}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            evaluate(&ok, "alice@example.com", &t, |_| false).per_ref[0].1.is_ok(),
+            "a resolvable exclusion excludes its members from the rule"
+        );
+        assert!(
+            evaluate(&ok, "bob", &t, |_| false).per_ref[0].1.is_err(),
+            "a non-member is still selected by a pure-exclusion rule"
+        );
+
+        // Nested missing group in a selection exclusion: indeterminate -> apply.
+        let nested = parse_bytes(
+            br#"{"version":1,"groups":[{"name":"outer","members":["group:missing"]}],"rules":[{"name":"lock-main","match":{"refs":["refs/heads/main"],"principals":["^group:outer"]},"effect":{"protect":{"restricts":["update"]}}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            evaluate(&nested, "bob", &t, |_| false).per_ref[0].1.is_err(),
+            "a nested missing group in a selection exclusion must keep the rule applied"
+        );
+
+        // Cyclic include group: indeterminate -> the rule still applies.
+        let cyc_inc = parse_bytes(
+            br#"{"version":1,"groups":[{"name":"g","members":["group:g"]}],"rules":[{"name":"lock-main","match":{"refs":["refs/heads/main"],"principals":["group:g"]},"effect":{"protect":{"restricts":["update"]}}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            evaluate(&cyc_inc, "bob", &t, |_| false).per_ref[0].1.is_err(),
+            "a cyclic include selector must keep the protect rule applied"
+        );
+
+        // Nested missing include group: indeterminate -> the rule still applies.
+        let nested_inc = parse_bytes(
+            br#"{"version":1,"groups":[{"name":"outer","members":["group:missing"]}],"rules":[{"name":"lock-main","match":{"refs":["refs/heads/main"],"principals":["group:outer"]},"effect":{"protect":{"restricts":["update"]}}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            evaluate(&nested_inc, "bob", &t, |_| false).per_ref[0].1.is_err(),
+            "a nested missing group in an include selector must keep the protect rule applied"
+        );
+
+        // Missing include group: indeterminate -> the rule still applies.
+        let missing = parse_bytes(
+            br#"{"version":1,"rules":[{"name":"lock-main","match":{"refs":["refs/heads/main"],"principals":["group:typo"]},"effect":{"protect":{"restricts":["update"]}}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            evaluate(&missing, "bob", &t, |_| false).per_ref[0].1.is_err(),
+            "an unresolvable include selector must not disable the protect rule"
+        );
     }
 }
