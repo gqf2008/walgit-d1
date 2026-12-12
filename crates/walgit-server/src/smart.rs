@@ -1523,9 +1523,20 @@ async fn receive_pack_process(
 
     let unpack_result: Result<(), String> = Ok(());
 
-    let policy = crate::policy::load(&st.store, &route_id)
-        .await
-        .map_err(ApiError::from)?;
+    let policy = match crate::policy::load(&st.store, &route_id).await {
+        Ok(policy) => policy,
+        Err(walgit_store::StoreError::InvalidArgument(msg)) => {
+            // A stored policy that no longer validates is a configuration
+            // error: fail the push closed and name it on the sideband so git
+            // prints the reason instead of a bare 500.
+            tracing::warn!(repo = %route_id, error = %msg, "receive-pack: policy.json is invalid");
+            metrics::counter!("walgit_push_refused_total", "reason" => "policy").increment(1);
+            // parse_bytes already prefixes its message with `policy.json: `.
+            let msg = msg.strip_prefix("policy.json: ").unwrap_or(msg.as_str());
+            return Ok(refusal_report(&caps, &txn, &format!("policy.json: {msg}")).await);
+        }
+        Err(e) => return Err(ApiError::from(e)),
+    };
     let mut forces = std::collections::HashSet::<String>::new();
     if policy.has_protect() {
         for u in &txn.updates {

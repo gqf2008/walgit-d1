@@ -516,7 +516,7 @@ pub async fn http_policy_dry_run(
     let policy = if bytes.iter().all(u8::is_ascii_whitespace) {
         crate::policy::load(&st.store, &route.id)
             .await
-            .map_err(ApiError::from)?
+            .map_err(crate::policy::store_err)?
     } else {
         crate::policy::parse_document(&bytes).map_err(|e| ApiError::BadRequest(e.to_string()))?
     };

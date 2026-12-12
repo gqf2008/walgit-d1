@@ -38,7 +38,7 @@ ref). That is the only implicit default.
 {
   "version": 1,
   "groups": [
-    { "name": "bypass-admin", "members": ["alice@example.com", "@okta:sre"] },
+    { "name": "bypass-admin", "members": ["alice@example.com", "sre@example.com"] },
     { "name": "bots", "members": ["svc:ci", "svc:merge-queue"] }
   ],
   "rules": [
@@ -104,7 +104,7 @@ Every rule is the same keys. Nothing else at the rule level.
 ```json
 "match": {
   "refs": ["refs/heads/**", "^refs/heads/tmp/**"],
-  "principals": ["@okta:platform", "group:bots", "^intern@example.com"],
+  "principals": ["platform@example.com", "group:bots", "^intern@example.com"],
   "paths": ["vendor/**"]
 }
 ```
@@ -119,24 +119,45 @@ Three laws:
    - `size`: spell paths explicitly; absent `paths` matching everything would
      raise the ceiling for the whole repo.
 3. **One glob dialect.** Doublestar. `*` and `?` stop at `/`. `**` crosses.
-   `^` is an exclusion, not a second field. Same grammar for refs, paths, and
-   principal names.
+   `^` is an exclusion, not a second field. The grammar covers **refs and
+   paths only**. Actor specs (`match.principals`, group members,
+   `protect.bypass`) are exact names or `group:` rosters, not globs: `*` and
+   `?` there are load errors, not a pattern that silently never matches.
 
 Actors are three spellings, nothing else:
 
 | Spelling | Means |
 |---|---|
 | `alice@example.com` | Exact principal (case-insensitive). |
-| `@okta:platform` | Tag the edge already bound. |
+| `@tag` | Tag the edge already bound. **Refused on this host**: there is no tag source, so the loader rejects any actor beginning with `@` (see below). |
 | `group:bots` | Roster in this file. |
 
+Tags are bound by the edge, and this host has no tag source. A policy that
+names an `@tag` anywhere it accepts an actor (`groups`, `match.principals`, or
+`protect.bypass`) is refused at load: `PUT` answers `400` naming the spec, and
+a document that was already stored keeps failing pushes **closed** (the `ng`
+line names `policy.json` and the spec). `GET /policy` still returns that stored
+document, marked `x-walgit-policy-valid: false`, so an admin can repair it.
+
+Actor specs are matched exactly as written. The evaluator strips exactly one
+leading `^` and never trims, so edge whitespace, whitespace after the marker,
+an empty spec, and more than one leading `^` are load errors; `"^^alice"` in a
+bypass would otherwise evaluate as an exclusion of the literal `"^alice"` and
+match everyone. A `protect.bypass` entry `"{principal}"` also requires a
+`{principal}` capture in the same rule's `match.refs`; without one it could
+exempt nobody and lock the rule shut.
+
 No implicit admin. A write bit on the request is not a bypass unless a rule
-lists that principal (or a group / tag that contains them).
+lists that principal (or a group that contains them).
 
 `group:` is resolved at **eval**, not parse. Edit the roster, next push sees
 it. A missing or unreadable roster is indeterminate, and indeterminate is not
-“no”: an unresolvable **include** does not admit; an unresolvable **exclude**
-still excludes.
+“no”, but the two positions treat doubt differently. In `protect.bypass` only
+a definite membership exempts: an unresolvable include does not admit and an
+unresolvable exclude still excludes (fail closed). In `match.principals` an
+indeterminate selector makes the rule **apply**, for include and exclude lists
+alike (conservative); only a definite “not selected” skips the rule. A
+resolvable exclusion still excludes its members.
 
 Do not allow `^` exclusions on a rule family whose combination is **union**.
 Under union, a carve-out in a narrow rule is defeated by any broader admitting
@@ -163,9 +184,17 @@ participant:
 ```
 
 The placeholder must be a whole segment (`inbox/{principal}/…`, not
-`inbox/x{principal}`), and it does not participate in the overlap audit — keep
-the capture form to one rule per namespace (the audit compares patterns
-literally).
+`inbox/x{principal}`), and its literal prefix must not contain globs
+(`refs/agent-*/{principal}/**` is a load error: the prefix is matched with
+`strip_prefix`, so it could never match). The prefix must also be a string a
+ref name could actually contain: spaces, control characters, `~ ^ : [ \`, a
+`..`, an `@{`, a component ending in `.` or `.lock` are load errors. The
+suffix is globbed and may carry `**`. A `bypass: ["{principal}"]` requires at
+least one inclusion pattern in `match.refs` that carries the placeholder. The placeholder is honoured nowhere else — a `^{principal}` in
+`protect.bypass`, a `{principal}` in `match.principals` or `match.paths`, a
+group member, or a misspelt `{Principal}` is a load error rather than a silent
+no-op. It does not participate in the overlap audit — keep the capture form to
+one rule per namespace (the audit compares patterns literally).
 
 ## Effect is a tagged union
 
@@ -200,7 +229,7 @@ Do not put secrets, signatures, or “required PR” in this file.
 {
   "version": 1,
   "groups": [
-    { "name": "admins", "members": ["@okta:sre"] },
+    { "name": "admins", "members": ["sre@example.com"] },
     { "name": "queue",  "members": ["svc:merge-queue"] }
   ],
   "rules": [
@@ -257,8 +286,9 @@ envelope; they will not change a verdict until this document says they do.
 - `combine: "first-match"` on the document. The effect type already decided.
 - Required reviews / status checks. Wrong layer.
 - Per-rule timeouts.
-- Principal email lists copied from Okta. That is what `group:` + `@tags`
-  are for.
+- Principal email lists copied from Okta. That is what `group:` is for;
+  `@tags` would be the other tool, but this host has no tag source and
+  refuses them (see “Actors”).
 
 The file should be boring: named rules, one match grammar, a closed set of
 effects, combination you can recite without opening the parser.
