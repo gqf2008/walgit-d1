@@ -2,6 +2,7 @@ import { Suspense, createContext, useContext, useEffect, useMemo, useRef, useSta
 import { Link, NavLink, Outlet, useLocation, useParams } from "react-router-dom";
 import { api, type Refs } from "../api";
 import { useData } from "../data";
+import { inboxRefs } from "../issue-data";
 import { OptionalBoundary, RouteBoundary, Skeleton } from "../components/Loading";
 import { CloneSetup } from "../components/CloneSetup";
 import { TasksOverlay } from "../components/TasksOverlay";
@@ -73,7 +74,7 @@ function TabCountValue({ repo, kind }: { repo: string; kind: "issues" | "inbox" 
       kind === "issues"
         ? await api.refsAll(repo, { prefix: "refs/issues", n: 1000 })
         : await api.refsAll(repo, { prefix: "refs/inboxes", n: 1000 });
-    const rows = kind === "issues" ? page.refs : page.refs.filter((r) => r.name.startsWith("refs/inboxes/"));
+    const rows = kind === "issues" ? page.refs : inboxRefs(page.refs);
     return { count: rows.length, more: page.more };
   }, 15_000);
   return (

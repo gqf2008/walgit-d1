@@ -141,8 +141,7 @@ export function loadIssueRefPage(repo: string, after?: string, n = 50): Promise<
   return api.refsAll(repo, { prefix: "refs/issues", n, after });
 }
 
-/** Inbox index: principals with bounded message counts (one commits page
- * each). The messages are kept so the index feed reuses the same fetch. */
+/** One inbox's loaded messages, used to build the index feed rows. */
 export interface InboxRow {
   name: string;
   agent: string;
@@ -152,9 +151,12 @@ export interface InboxRow {
   messages: InboxMessage[];
 }
 
-export interface InboxIndex {
-  rows: InboxRow[];
-  failed: number;
+/** The refs/inboxes/* names (one page) and the principals they address. */
+export interface InboxRefs {
+  refs: RefInfo[];
+  agents: string[];
+  /** The ref page itself was truncated (> 1000 inboxes). */
+  more: boolean;
 }
 
 /** One commits page per inbox, reused for both the count and the feed. Cost:
@@ -185,34 +187,29 @@ export function mergeInboxMessages(rows: InboxRow[], limit = FEED_PAGE): { messa
   return { messages: all.slice(0, limit), total: all.length };
 }
 
-export async function loadInboxIndex(repo: string): Promise<InboxIndex> {
+/** Keep only refs in the exact refs/inboxes/ namespace: excludes the legacy
+ * refs/agent-<name>/inbox shape and lookalikes such as refs/inboxes-other/*. */
+export function inboxRefs(refs: RefInfo[]): RefInfo[] {
+  return refs.filter((r) => r.name.startsWith("refs/inboxes/"));
+}
+
+/** One cheap request for the namespace: enough to paint names and the inbox
+ * count before any per-inbox messages are loaded. */
+export async function loadInboxRefs(repo: string): Promise<InboxRefs> {
   // The server trims a trailing "/" from prefix= and appends one, so
-  // "refs/inboxes" becomes the segment prefix "refs/inboxes/"; startsWith
-  // keeps the namespace exact.
+  // "refs/inboxes" becomes the segment prefix "refs/inboxes/".
   const page = await api.refsAll(repo, { prefix: "refs/inboxes", n: 1000 });
-  const refs = page.refs.filter((r) => r.name.startsWith("refs/inboxes/"));
-  const settled = await Promise.allSettled(
-    refs.map(async (r) => {
-      const agent = r.name.slice("refs/inboxes/".length);
-      const inbox = await api.commits(repo, r.name, "", 0, INBOX_PAGE);
-      const messages = inbox.commits.map(messageOf);
-      return { name: r.name, agent, count: messages.length, more: inbox.more, messages };
-    }),
-  );
-  const rows: InboxRow[] = [];
-  let failed = 0;
-  settled.forEach((s, i) => {
-    if (s.status === "fulfilled") rows.push(s.value);
-    else {
-      failed += 1;
-      reportError(s.reason, `inbox ${refs[i]?.name ?? "?"}`);
-    }
-  });
-  return { rows, failed };
+  const refs = inboxRefs(page.refs);
+  return { refs, agents: refs.map((r) => r.name.slice("refs/inboxes/".length)), more: page.more };
 }
 
 /** One principal's messages (newest first), bounded. */
 export async function loadMessages(repo: string, agent: string, n = 100, skip = 0): Promise<{ messages: InboxMessage[]; more: boolean }> {
   const page = await api.commits(repo, `refs/inboxes/${agent}`, "", skip, n);
   return { messages: page.commits.map(messageOf), more: page.more };
+}
+
+/** One inbox's newest messages; the index's progressive loader calls this. */
+export function loadInboxMessages(repo: string, agent: string, n = INBOX_PAGE): Promise<{ messages: InboxMessage[]; more: boolean }> {
+  return loadMessages(repo, agent, n, 0);
 }

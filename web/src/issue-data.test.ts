@@ -69,7 +69,7 @@ vi.mock("./api", () => {
   };
 });
 
-import { FEED_PAGE, loadInboxIndex, loadIssuePage, loadIssueTitle, mergeInboxMessages, type InboxRow } from "./issue-data";
+import { FEED_PAGE, inboxRefs, loadInboxRefs, loadIssuePage, loadIssueTitle, loadMessages, mergeInboxMessages, type InboxRow } from "./issue-data";
 
 describe("issue-data failure isolation", () => {
   it("drops a failing issue row and keeps the rest of the page", async () => {
@@ -90,13 +90,18 @@ describe("issue-data failure isolation", () => {
     await expect(loadIssueTitle("o/r", "w-04")).rejects.toThrow("server error");
   });
 
-  it("drops a failing inbox row instead of rejecting the index", async () => {
-    const { rows, failed } = await loadInboxIndex("o/r");
-    expect(rows.map((r) => r.agent)).toEqual(["alice"]);
-    expect(failed).toBe(1);
+  it("keeps the exact inbox namespace and excludes legacy refs", () => {
+    const refs = [
+      { name: "refs/inboxes/svc-w01", sha: "1".repeat(40) },
+      { name: "refs/inboxes-other/y", sha: "2".repeat(40) },
+      // Legacy namespace, must not match.
+      { name: "refs/agent-x/inbox", sha: "3".repeat(40) },
+      { name: "refs/issues/w-01", sha: "4".repeat(40) },
+    ];
+    expect(inboxRefs(refs).map((r) => r.name)).toEqual(["refs/inboxes/svc-w01"]);
   });
 
-  it("parses refs/inboxes/<principal> and ignores the legacy refs/agent-*/inbox shape", async () => {
+  it("loads the ref page first and parses refs/inboxes/<principal>", async () => {
     const { api } = await import("./api");
     const refsAll = api.refsAll as unknown as { mockResolvedValueOnce: (v: unknown) => void };
     refsAll.mockResolvedValueOnce({
@@ -107,13 +112,18 @@ describe("issue-data failure isolation", () => {
       ],
       more: false,
     });
+    const refs = await loadInboxRefs("o/r");
+    expect(refs.agents).toEqual(["svc-w01"]);
+    expect(refs.refs.map((r) => r.name)).toEqual(["refs/inboxes/svc-w01"]);
+    expect(api.refsAll).toHaveBeenCalledWith("o/r", { prefix: "refs/inboxes", n: 1000 });
+  });
+
+  it("builds exactly refs/inboxes/<principal>, percent-safe", async () => {
+    const { api } = await import("./api");
     const commits = api.commits as unknown as { mock: { calls: unknown[][] } };
     const before = commits.mock.calls.length;
-    const { rows } = await loadInboxIndex("o/r");
-    expect(rows.map((r) => r.agent)).toEqual(["svc-w01"]);
-    expect(rows[0]?.name).toBe("refs/inboxes/svc-w01");
-    expect(api.refsAll).toHaveBeenCalledWith("o/r", { prefix: "refs/inboxes", n: 1000 });
-    expect(commits.mock.calls.slice(before).map((c) => c[1])).toEqual(["refs/inboxes/svc-w01"]);
+    await loadMessages("o/r", "svc.w_01@example%2Fteam");
+    expect(commits.mock.calls[before]?.[1]).toBe("refs/inboxes/svc.w_01@example%2Fteam");
   });
 
   it("reports that every issue row failed so the page can say so", async () => {

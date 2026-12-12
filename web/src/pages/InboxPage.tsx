@@ -1,8 +1,16 @@
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { Link, useParams } from "react-router-dom";
-import { useData } from "../data";
+import { reportError, useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { FEED_PAGE, INBOX_PAGE, loadInboxIndex, loadMessages, mergeInboxMessages, type InboxIndex, type InboxRow } from "../issue-data";
+import {
+  FEED_PAGE,
+  INBOX_PAGE,
+  loadInboxMessages,
+  loadInboxRefs,
+  loadMessages,
+  mergeInboxMessages,
+  type InboxRow,
+} from "../issue-data";
 import { capText, type InboxMessage } from "../workflow";
 import { ClaimName, GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfHero } from "../components/wf";
 import { Linkified } from "../components/CommitMessage";
@@ -11,6 +19,7 @@ import { relTime } from "../format";
 import { useI18n } from "../i18n";
 
 const PREFIX = "refs/inboxes/";
+const INBOX_CONCURRENCY = 7;
 
 export function InboxPage() {
   const { full } = useRepo();
@@ -20,10 +29,82 @@ export function InboxPage() {
   return rest ? <InboxDetail key={rest} repo={full} agent={rest} /> : <InboxIndex key={full} repo={full} />;
 }
 
-/** The inbox list shared by the index sidebar and the detail sidebar. */
-function InboxLinks({ repo, rows, current }: { repo: string; rows: InboxRow[]; current?: string }) {
+interface InboxResult {
+  messages: InboxMessage[];
+  more: boolean;
+}
+
+interface InboxLoadState {
+  results: Record<string, InboxResult>;
+  failed: string[];
+  pending: number;
+}
+
+/** Load every inbox's newest messages with bounded concurrency, appending each
+ * result as it arrives: names paint from the ref page immediately and the feed
+ * grows instead of waiting for the slowest inbox. */
+function useInboxMessages(repo: string, agents: string[]): InboxLoadState {
+  const agentsKey = agents.join("\u0000");
+  const [state, setState] = useState<InboxLoadState>({ results: {}, failed: [], pending: agents.length });
+  useEffect(() => {
+    const list = agentsKey === "" ? [] : agentsKey.split("\u0000");
+    const results: Record<string, InboxResult> = {};
+    const failed: string[] = [];
+    let pending = list.length;
+    let cancelled = false;
+    setState({ results, failed, pending });
+    const queue = [...list];
+    // One self-rescheduling task per lane: bounded concurrency without awaiting
+    // inside a loop.
+    const worker = async (): Promise<void> => {
+      const agent = queue.shift();
+      if (agent === undefined) return;
+      try {
+        const page = await loadInboxMessages(repo, agent);
+        if (cancelled) return;
+        results[agent] = page;
+      } catch (e) {
+        if (cancelled) return;
+        failed.push(agent);
+        reportError(e, `inbox ${PREFIX}${agent}`);
+      }
+      pending -= 1;
+      setState({ results: { ...results }, failed: [...failed], pending });
+      if (!cancelled) void worker();
+    };
+    for (let i = 0; i < Math.min(INBOX_CONCURRENCY, queue.length); i += 1) void worker();
+    return () => {
+      cancelled = true;
+    };
+  }, [repo, agentsKey]);
+  return state;
+}
+
+/** Counts fill in as the progressive loader finishes; undefined = still loading. */
+interface InboxLinkRow {
+  name: string;
+  agent: string;
+  count?: number;
+  more?: boolean;
+}
+
+function InboxLinks({
+  repo,
+  rows,
+  current,
+  failed,
+  pending = 0,
+}: {
+  repo: string;
+  rows: InboxLinkRow[];
+  current?: string;
+  failed: string[];
+  pending?: number;
+}) {
   const { t } = useI18n();
-  if (rows.length === 0) return <span className="muted small">{t("inbox.empty")}</span>;
+  if (rows.length === 0) {
+    return <span className="muted small">{failed.length > 0 ? t("wf.inbox.loadFailed") : t("inbox.empty")}</span>;
+  }
   return (
     <>
       {rows.map((r) => (
@@ -33,44 +114,83 @@ function InboxLinks({ repo, rows, current }: { repo: string; rows: InboxRow[]; c
               {r.agent}
             </Link>
           </span>
-          <span className="wf-kvval">{r.more ? `${r.count}+` : r.count}</span>
+          <span className="wf-kvval">
+            {failed.includes(r.agent) ? "—" : r.count === undefined ? "…" : r.more ? `${r.count}+` : r.count}
+          </span>
         </div>
       ))}
+      {failed.length > 0 && <div className="muted small">{t("wf.inbox.someFailed", { n: failed.length, total: rows.length })}</div>}
+      {pending > 0 && <div className="muted small">{t("wf.inbox.loadingMore")}</div>}
     </>
   );
 }
 
-/** The principals' inbox card of the detail sidebar (optional data: a failed
- * index lookup degrades to "—", it never blanks the page). */
+function linkRows(agents: string[], results: Record<string, InboxResult>): InboxLinkRow[] {
+  return agents.map((agent) => {
+    const r = results[agent];
+    return { name: `${PREFIX}${agent}`, agent, count: r?.messages.length, more: r?.more };
+  });
+}
+
+/** The principals' inbox card of the detail sidebar: names paint from the ref
+ * page at once, counts fill in as their messages arrive. */
 function AgentLinks({ repo, current }: { repo: string; current: string }) {
   const { t } = useI18n();
-  const { rows } = useData(`inbox-index:${repo}`, () => loadInboxIndex(repo), 30_000);
+  const { agents } = useData(`inbox-refs:${repo}`, () => loadInboxRefs(repo), 30_000);
+  const { results, failed, pending } = useInboxMessages(repo, agents);
   return (
     <SideCard title={t("wf.inbox.inboxes")} note={t("wf.inbox.onePerAgent")}>
-      <InboxLinks repo={repo} rows={rows} current={current} />
+      <InboxLinks repo={repo} rows={linkRows(agents, results)} current={current} failed={failed} pending={pending} />
     </SideCard>
   );
 }
 
 function InboxIndex({ repo }: { repo: string }) {
   const { t } = useI18n();
-  const { rows, failed } = useData<InboxIndex>(`inbox-index:${repo}`, () => loadInboxIndex(repo), 30_000);
-  const inboxTotal = rows.reduce((n, r) => n + r.count, 0);
-  // The index already fetched up to INBOX_PAGE commits per inbox for the
-  // counts; merge those messages instead of adding a second fetch per inbox.
-  const { messages, total } = mergeInboxMessages(rows, FEED_PAGE);
-  const empty = rows.length === 0 ? (failed > 0 ? t("wf.inbox.loadFailed") : t("inbox.empty")) : t("wf.inbox.feedEmpty");
+  const { agents, more: refsMore } = useData(`inbox-refs:${repo}`, () => loadInboxRefs(repo), 30_000);
+  const { results, failed, pending } = useInboxMessages(repo, agents);
+  const feedRows: InboxRow[] = agents.flatMap((agent) => {
+    const r = results[agent];
+    return r ? [{ name: `${PREFIX}${agent}`, agent, count: r.messages.length, more: r.more, messages: r.messages }] : [];
+  });
+  const { messages, total: loadedTotal } = mergeInboxMessages(feedRows, FEED_PAGE);
+  const done = pending === 0;
+  // Exact only when every inbox finished, nothing failed and no page is
+  // truncated; otherwise the sum is a lower bound, never a repo total.
+  const exact = done && failed.length === 0 && !refsMore && feedRows.every((r) => !r.more);
+  const allFailed = done && agents.length > 0 && failed.length === agents.length;
+  const heroMessages = exact
+    ? t("wf.inbox.messagesTotal", { n: loadedTotal })
+    : done
+      ? t("wf.inbox.messagesAtLeast", { n: loadedTotal })
+      : t("wf.inbox.messagesLoaded", { n: loadedTotal });
+  const feedLine =
+    messages.length === 0
+      ? null
+      : exact
+        ? messages.length === loadedTotal
+          ? t("wf.inbox.showingAll", { n: loadedTotal })
+          : t("wf.inbox.showingLatest", { n: messages.length, total: loadedTotal })
+        : t("wf.inbox.showingLatestLoaded", { n: messages.length, total: loadedTotal });
+  const empty =
+    agents.length === 0
+      ? t("inbox.empty")
+      : allFailed
+        ? t("wf.inbox.loadFailed")
+        : done
+          ? t("wf.inbox.feedEmpty")
+          : t("wf.inbox.loadingMore");
   return (
     <>
       <WfHero eyebrow={t("wf.inbox.eyebrowIndex")} title={t("wf.inbox.indexTitle")}>
         <KindPill>{t("refbar.kind.ref")}</KindPill>
         <RefChip value="refs/inboxes/*" />
         <Sep />
-        <span>{t("wf.inbox.agents", { n: rows.length })}</span>
-        {rows.length > 0 && (
+        <span>{t("wf.inbox.agents", { n: agents.length })}</span>
+        {agents.length > 0 && (
           <>
             <Sep />
-            <span>{t("wf.inbox.messagesTotal", { n: inboxTotal })}</span>
+            <span>{heroMessages}</span>
           </>
         )}
       </WfHero>
@@ -80,24 +200,26 @@ function InboxIndex({ repo }: { repo: string }) {
             {t("wf.inbox.notApprovals")} <Link to={`/${repo}/issues`}>{t("wf.inbox.decisionsIn")}</Link>
           </p>
           <SectionHead title={t("wf.inbox.feedTitle")} hint={t("wf.inbox.feedHint")} />
-          {failed > 0 && rows.length > 0 && <p className="wf-footnote">{t("wf.inbox.someFailed", { n: failed })}</p>}
+          {done && failed.length > 0 && agents.length > 0 && (
+            <p className="wf-footnote">{t("wf.inbox.someFailed", { n: failed.length, total: agents.length })}</p>
+          )}
           {messages.length === 0 ? (
             <div className="wf-empty">{empty}</div>
           ) : (
             <>
               <p className="wf-footnote">
-                {t("wf.inbox.showingLatest", { n: messages.length, total })}{" "}
-                {t("wf.inbox.feedCost")}
+                {feedLine} {t("wf.inbox.feedCost")}
               </p>
               {messages.map((m) => (
                 <MessageCard key={`${m.agent}:${m.commit.sha}`} repo={repo} m={m} principal={m.agent} bodyLimit={320} />
               ))}
             </>
           )}
+          {pending > 0 && messages.length > 0 && <p className="wf-footnote">{t("wf.inbox.loadingMore")}</p>}
         </main>
         <aside className="wf-side" aria-label={t("wf.inbox.sideAria")}>
           <SideCard title={t("wf.inbox.inboxes")} note={t("wf.inbox.onePerAgent")}>
-            <InboxLinks repo={repo} rows={rows} />
+            <InboxLinks repo={repo} rows={linkRows(agents, results)} failed={failed} pending={pending} />
           </SideCard>
         </aside>
       </div>
