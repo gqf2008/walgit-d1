@@ -119,8 +119,10 @@ Three laws:
    - `size`: spell paths explicitly; absent `paths` matching everything would
      raise the ceiling for the whole repo.
 3. **One glob dialect.** Doublestar. `*` and `?` stop at `/`. `**` crosses.
-   `^` is an exclusion, not a second field. Same grammar for refs, paths, and
-   principal names.
+   `^` is an exclusion, not a second field. The grammar covers **refs and
+   paths only**. Actor specs (`match.principals`, group members,
+   `protect.bypass`) are exact names or `group:` rosters, not globs: `*` and
+   `?` there are load errors, not a pattern that silently never matches.
 
 Actors are three spellings, nothing else:
 
@@ -136,6 +138,14 @@ names an `@tag` anywhere it accepts an actor (`groups`, `match.principals`, or
 a document that was already stored keeps failing pushes **closed** (the `ng`
 line names `policy.json` and the spec). `GET /policy` still returns that stored
 document, marked `x-walgit-policy-valid: false`, so an admin can repair it.
+
+Actor specs are matched exactly as written. The evaluator strips exactly one
+leading `^` and never trims, so edge whitespace, whitespace after the marker,
+an empty spec, and more than one leading `^` are load errors; `"^^alice"` in a
+bypass would otherwise evaluate as an exclusion of the literal `"^alice"` and
+match everyone. A `protect.bypass` entry `"{principal}"` also requires a
+`{principal}` capture in the same rule's `match.refs`; without one it could
+exempt nobody and lock the rule shut.
 
 No implicit admin. A write bit on the request is not a bypass unless a rule
 lists that principal (or a group that contains them).
@@ -176,8 +186,11 @@ participant:
 The placeholder must be a whole segment (`inbox/{principal}/…`, not
 `inbox/x{principal}`), and its literal prefix must not contain globs
 (`refs/agent-*/{principal}/**` is a load error: the prefix is matched with
-`strip_prefix`, so it could never match). The suffix is globbed and may carry
-`**`. The placeholder is honoured nowhere else — a `^{principal}` in
+`strip_prefix`, so it could never match). The prefix must also be a string a
+ref name could actually contain: spaces, control characters, `~ ^ : [ \`, a
+`..`, an `@{`, a component ending in `.` or `.lock` are load errors. The
+suffix is globbed and may carry `**`. A `bypass: ["{principal}"]` requires at
+least one inclusion pattern in `match.refs` that carries the placeholder. The placeholder is honoured nowhere else — a `^{principal}` in
 `protect.bypass`, a `{principal}` in `match.principals` or `match.paths`, a
 group member, or a misspelt `{Principal}` is a load error rather than a silent
 no-op. It does not participate in the overlap audit — keep the capture form to

@@ -188,6 +188,18 @@ impl RepoPolicy {
             check_actor_specs(&label, &r.match_.principals, false)?;
             if let Some(protect) = &r.effect.protect {
                 check_actor_specs(&label, &protect.bypass, true)?;
+                if protect.bypass.iter().any(|b| b == "{principal}")
+                    && !r
+                        .match_
+                        .refs
+                        .iter()
+                        .any(|p| !p.starts_with('^') && p.contains("{principal}"))
+                {
+                    return Err(format!(
+                        "rule {:?}: bypass [\"{{principal}}\"] needs a {{principal}} capture in match.refs, otherwise nobody can be exempted",
+                        r.name
+                    ));
+                }
             }
             check_ref_placeholders(
                 &label,
@@ -249,25 +261,63 @@ fn check_actor_specs(
     allow_principal_entry: bool,
 ) -> Result<(), String> {
     for spec in specs {
-        // Normalize the exclusion marker and edge whitespace for the checks:
-        // `^^@tag` / `" @tag"` would otherwise slip through as never-matching
-        // specs.
-        let mut bare = spec.trim();
-        while let Some(rest) = bare.strip_prefix('^') {
-            bare = rest.trim_start();
+        // The evaluator strips exactly one leading `^` and never trims, so a
+        // raw spec that needs more normalization is one it can never match.
+        // Worse, `"^^alice"` is evaluated as an exclusion of the literal
+        // `"^alice"`: a pure-exclusion list then matches everyone and exempts
+        // the whole world from the protect rule.
+        if spec != spec.trim() {
+            return Err(format!(
+                "{label}: actor spec {spec:?} has leading/trailing whitespace"
+            ));
         }
-        if bare.starts_with('@') {
+        let body = spec.strip_prefix('^').unwrap_or(spec);
+        if body != body.trim() {
+            return Err(format!(
+                "{label}: actor spec {spec:?} has whitespace after the exclusion marker"
+            ));
+        }
+        if body.is_empty() {
+            return Err(format!("{label}: empty actor spec {spec:?}"));
+        }
+        if body.starts_with('^') {
+            return Err(format!(
+                "{label}: actor spec {spec:?} has more than one leading ^"
+            ));
+        }
+        if body.starts_with('@') {
             return Err(format!(
                 "{label}: tag actor {spec:?} is not supported (no tag source is configured on this host)"
             ));
         }
-        if has_braces(bare) && !(allow_principal_entry && spec == "{principal}") {
+        // Actor specs are exact names or rosters, never globs: `*`/`?` are
+        // compared literally and would silently never match.
+        if body.contains('*') || body.contains('?') {
+            return Err(format!(
+                "{label}: actor spec {spec:?} contains glob metacharacters; actor specs are exact"
+            ));
+        }
+        if has_braces(body) && !(allow_principal_entry && spec == "{principal}") {
             return Err(format!(
                 "{label}: {{principal}} is not honoured here ({spec:?}); it is only a whole entry of protect.bypass"
             ));
         }
     }
     Ok(())
+}
+
+/// Characters (and component shapes) Git forbids in a ref name. A literal
+/// `{principal}` prefix containing one could never match a real ref.
+fn impossible_ref_prefix(prefix: &str) -> bool {
+    prefix.chars().any(|c| {
+        c.is_control() || matches!(c, ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+    }) || prefix.contains("..")
+        || prefix.contains("@{")
+        || prefix
+            .split('/')
+            // Byte comparison: git's `.lock` rule is case-sensitive, and the
+            // lint for file-extension comparisons does not apply.
+            .any(|seg| seg.ends_with('.') || seg.as_bytes().ends_with(b".lock"))
 }
 
 /// `{principal}` is a capture segment honoured only in an inclusion pattern of
@@ -326,6 +376,11 @@ fn check_ref_placeholders(
         if prefix.contains('*') || prefix.contains('?') {
             return Err(format!(
                 "{label}: the literal prefix before {{principal}} must not contain globs ({p:?})"
+            ));
+        }
+        if impossible_ref_prefix(prefix) {
+            return Err(format!(
+                "{label}: the literal prefix before {{principal}} contains characters no ref name can contain ({p:?})"
             ));
         }
     }
@@ -1434,7 +1489,7 @@ mod tests {
         // No capture on a ref outside the pattern: `{principal}` admits nobody,
         // so an exact principal is not bypassed by it.
         let p2 = parse_bytes(
-            br#"{"version":1,"rules":[{"name":"y","match":{"refs":["refs/heads/main"]},"effect":{"protect":{"restricts":["update"],"bypass":["{principal}"]}}}]}"#,
+            br#"{"version":1,"rules":[{"name":"y","match":{"refs":["refs/collab/inbox/{principal}/**","refs/heads/main"]},"effect":{"protect":{"restricts":["update"],"bypass":["{principal}"]}}}]}"#,
         )
         .unwrap();
         let main = txn(vec![upd("refs/heads/main", "aaa", "bbb")], false);
@@ -1494,8 +1549,8 @@ mod tests {
                 .expect_err("a tag actor must not silently load")
                 .to_string();
             assert!(
-                err.contains("tag"),
-                "the error must explain the unsupported tag: {err}"
+                err.contains("actor"),
+                "the error must explain the actor problem: {err}"
             );
         }
     }
@@ -1588,6 +1643,13 @@ mod tests {
             r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/agent/{Principal}/**"]},"effect":{"protect":{}}}]}"#,
             // The capture is used by protect.bypass; history/size never match it.
             r#"{"version":1,"rules":[{"name":"h","match":{"refs":["refs/agent/{principal}/**"]},"effect":{"history":{"allow_unrelated":false}}}]}"#,
+            // A bypass {principal} without a capture in match.refs exempts nobody.
+            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/heads/main"]},"effect":{"protect":{"bypass":["{principal}"]}}}]}"#,
+            // Literal prefix characters/shapes no ref name can contain.
+            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/a b/{principal}/**"]},"effect":{"protect":{}}}]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/a:b/{principal}/**"]},"effect":{"protect":{}}}]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/a../{principal}/**"]},"effect":{"protect":{}}}]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/a.lock/{principal}/**"]},"effect":{"protect":{}}}]}"#,
         ];
         for doc in bad {
             let err = parse_bytes(doc.as_bytes())
@@ -1623,5 +1685,45 @@ mod tests {
             &["refs/a/**".into(), "^refs/a/**/b".into()],
             "refs/a/x/b"
         ));
+    }
+
+    #[test]
+    fn actor_specs_are_exact_and_unambiguous() {
+        let bad = [
+            // Glob metacharacters are compared literally and never match.
+            r#"{"version":1,"rules":[{"name":"x","match":{"principals":["*@example.com"]},"effect":{"protect":{}}}]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{"principals":["ali?ce"]},"effect":{"protect":{}}}]}"#,
+            // The evaluator never trims and strips exactly one leading `^`.
+            r#"{"version":1,"rules":[{"name":"x","match":{"principals":[" alice@example.com"]},"effect":{"protect":{}}}]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{"principals":["alice@example.com "]},"effect":{"protect":{}}}]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{"principals":["^ alice@example.com"]},"effect":{"protect":{}}}]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{"principals":["^^alice@example.com"]},"effect":{"protect":{}}}]}"#,
+            // Empty actor.
+            r#"{"version":1,"rules":[{"name":"x","match":{"principals":[""]},"effect":{"protect":{}}}]}"#,
+        ];
+        for doc in bad {
+            let err = parse_bytes(doc.as_bytes())
+                .expect_err("an actor spec the evaluator cannot match must not load")
+                .to_string();
+            assert!(
+                err.contains("actor spec"),
+                "the error must name the actor spec: {err}"
+            );
+        }
+
+        // The severe bypass case: `^^alice` evaluates as an exclusion of the
+        // literal `^alice`, which a pure-exclusion list treats as "everyone".
+        let bypass = r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/heads/main"]},"effect":{"protect":{"bypass":["^^alice"]}}}]}"#;
+        let err = parse_bytes(bypass.as_bytes())
+            .expect_err("^^alice in bypass must not load")
+            .to_string();
+        assert!(err.contains("actor spec"), "{err}");
+
+        // Exact, negated-exact and roster spellings still load.
+        let ok = r#"{"version":1,"groups":[{"name":"bots","members":["svc:ci"]}],"rules":[{"name":"x","match":{"principals":["alice@example.com","^alice@example.com","group:bots"]},"effect":{"protect":{}}}]}"#;
+        assert!(
+            parse_bytes(ok.as_bytes()).is_ok(),
+            "exact actor specs must still load"
+        );
     }
 }
