@@ -174,7 +174,7 @@ impl RepoPolicy {
             if !group_names.insert(&g.name) {
                 return Err(format!("groups: duplicate name {:?}", g.name));
             }
-            check_actor_specs(&format!("group {:?}", g.name), &g.members)?;
+            check_actor_specs(&format!("group {:?}", g.name), &g.members, false)?;
         }
         let mut rule_names = HashSet::new();
         for r in &self.rules {
@@ -184,10 +184,17 @@ impl RepoPolicy {
             if !rule_names.insert(&r.name) {
                 return Err(format!("rules: duplicate name {:?}", r.name));
             }
-            check_actor_specs(&format!("rule {:?}", r.name), &r.match_.principals)?;
+            let label = format!("rule {:?}", r.name);
+            check_actor_specs(&label, &r.match_.principals, false)?;
             if let Some(protect) = &r.effect.protect {
-                check_actor_specs(&format!("rule {:?}", r.name), &protect.bypass)?;
+                check_actor_specs(&label, &protect.bypass, true)?;
             }
+            check_ref_placeholders(
+                &label,
+                &r.match_.refs,
+                &r.match_.paths,
+                r.effect.protect.is_some(),
+            )?;
             let n = u8::from(r.effect.protect.is_some())
                 + u8::from(r.effect.history.is_some())
                 + u8::from(r.effect.size.is_some());
@@ -202,31 +209,6 @@ impl RepoPolicy {
                 && m != "audit"
             {
                 return Err(format!("rule {:?}: mode must be enforce|audit", r.name));
-            }
-            // `{principal}` is a capture segment (docs/POLICY.md): it must be
-            // one whole path segment, or the rule would silently protect a
-            // namespace nobody can match.
-            for p in &r.match_.refs {
-                if !p.contains("{principal}") {
-                    continue;
-                }
-                if p.matches("{principal}").count() > 1 {
-                    return Err(format!(
-                        "rule {:?}: at most one {{principal}} placeholder per pattern",
-                        r.name
-                    ));
-                }
-                let Some((prefix, suffix)) = p.split_once("{principal}") else {
-                    continue;
-                };
-                if (!prefix.is_empty() && !prefix.ends_with('/'))
-                    || (!suffix.is_empty() && !suffix.starts_with('/'))
-                {
-                    return Err(format!(
-                        "rule {:?}: {{principal}} must be a whole ref segment (…/{{principal}}/…)",
-                        r.name
-                    ));
-                }
             }
             // ^ exclusions forbidden on first-match (union-like) families.
             if r.effect.history.is_some() || r.effect.size.is_some() {
@@ -253,15 +235,105 @@ fn valid_name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
-/// This host binds no tags. An `@tag` actor can therefore never match, and a
-/// protect rule that names one would silently stop protecting: refuse it at
-/// load instead of failing open. Refs and paths are globs and are unaffected.
-fn check_actor_specs(label: &str, specs: &[String]) -> Result<(), String> {
+fn has_braces(s: &str) -> bool {
+    s.contains('{') || s.contains('}')
+}
+
+/// Actor specs are exact principals, `group:<name>` rosters, or `@tags`.
+/// Two spellings can never match and would silently disable a rule, so they
+/// are load errors: an `@tag` (this host has no tag source) and a
+/// `{principal}` placeholder outside `protect.bypass`'s whole-entry form.
+fn check_actor_specs(
+    label: &str,
+    specs: &[String],
+    allow_principal_entry: bool,
+) -> Result<(), String> {
     for spec in specs {
-        let bare = spec.strip_prefix('^').unwrap_or(spec);
+        // Normalize the exclusion marker and edge whitespace for the checks:
+        // `^^@tag` / `" @tag"` would otherwise slip through as never-matching
+        // specs.
+        let mut bare = spec.trim();
+        while let Some(rest) = bare.strip_prefix('^') {
+            bare = rest.trim_start();
+        }
         if bare.starts_with('@') {
             return Err(format!(
                 "{label}: tag actor {spec:?} is not supported (no tag source is configured on this host)"
+            ));
+        }
+        if has_braces(bare) && !(allow_principal_entry && spec == "{principal}") {
+            return Err(format!(
+                "{label}: {{principal}} is not honoured here ({spec:?}); it is only a whole entry of protect.bypass"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `{principal}` is a capture segment honoured only in an inclusion pattern of
+/// `match.refs` on a `protect` rule, as one whole segment, and only with a
+/// literal prefix: the prefix is matched with `strip_prefix`, so a glob there
+/// (`refs/agent-*/{principal}/**`) could never match. Everywhere else the
+/// placeholder is a silent no-op and is refused at load.
+fn check_ref_placeholders(
+    label: &str,
+    refs: &[String],
+    paths: &[String],
+    allow_ref_capture: bool,
+) -> Result<(), String> {
+    for p in refs {
+        let exclusion = p.starts_with('^');
+        let body = p.strip_prefix('^').unwrap_or(p);
+        let count = body.matches("{principal}").count();
+        if count == 0 {
+            if has_braces(body) {
+                return Err(format!(
+                    "{label}: unknown placeholder in ref pattern {p:?} (expected {{principal}})"
+                ));
+            }
+            continue;
+        }
+        if exclusion {
+            return Err(format!(
+                "{label}: {{principal}} is not honoured in a ^ exclusion ({p:?})"
+            ));
+        }
+        if !allow_ref_capture {
+            return Err(format!(
+                "{label}: {{principal}} in a ref pattern is honoured only on protect rules ({p:?})"
+            ));
+        }
+        if count > 1 {
+            return Err(format!(
+                "{label}: at most one {{principal}} placeholder per pattern"
+            ));
+        }
+        let Some((prefix, suffix)) = body.split_once("{principal}") else {
+            continue;
+        };
+        if has_braces(prefix) || has_braces(suffix) {
+            return Err(format!(
+                "{label}: unknown placeholder beside {{principal}} in {p:?}"
+            ));
+        }
+        if (!prefix.is_empty() && !prefix.ends_with('/'))
+            || (!suffix.is_empty() && !suffix.starts_with('/'))
+        {
+            return Err(format!(
+                "{label}: {{principal}} must be a whole ref segment (…/{{principal}}/…)"
+            ));
+        }
+        if prefix.contains('*') || prefix.contains('?') {
+            return Err(format!(
+                "{label}: the literal prefix before {{principal}} must not contain globs ({p:?})"
+            ));
+        }
+    }
+    for p in paths {
+        let bare = p.strip_prefix('^').unwrap_or(p);
+        if has_braces(bare) {
+            return Err(format!(
+                "{label}: {{principal}} is not honoured in match.paths ({p:?})"
             ));
         }
     }
@@ -1359,6 +1431,9 @@ mod tests {
             r#"{"version":1,"groups":[{"name":"g","members":["@okta:sre"]}],"rules":[]}"#,
             r#"{"version":1,"rules":[{"name":"x","match":{"principals":["@okta:sre"]},"effect":{"protect":{}}}]}"#,
             r#"{"version":1,"rules":[{"name":"x","match":{},"effect":{"protect":{"bypass":["^@okta:sre"]}}}]}"#,
+            // escaping the marker or padding it must not hide the tag
+            r#"{"version":1,"rules":[{"name":"x","match":{"principals":["^^@okta:sre"]},"effect":{"protect":{}}}]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{"principals":[" @okta:sre"]},"effect":{"protect":{}}}]}"#,
         ];
         for doc in docs {
             let err = parse_bytes(doc.as_bytes())
@@ -1438,5 +1513,38 @@ mod tests {
             evaluate(&missing, "bob", &t, |_| false).per_ref[0].1.is_err(),
             "an unresolvable include selector must not disable the protect rule"
         );
+    }
+
+    #[test]
+    fn principal_placeholder_positions_are_enforced() {
+        let bad = [
+            // A glob in the literal prefix can never match: strip_prefix is literal.
+            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/agent-*/{principal}/**"]},"effect":{"protect":{}}}]}"#,
+            // An exclusion pattern is globbed and never captures.
+            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["^refs/agent/{principal}/**"]},"effect":{"protect":{}}}]}"#,
+            // match.principals is an actor list, not a ref pattern.
+            r#"{"version":1,"rules":[{"name":"x","match":{"principals":["{principal}"]},"effect":{"protect":{}}}]}"#,
+            // paths are globs, never captures.
+            r#"{"version":1,"rules":[{"name":"x","match":{"paths":["{principal}/**"]},"effect":{"protect":{}}}]}"#,
+            // bypass honours only the whole entry, not a negation or compound.
+            r#"{"version":1,"rules":[{"name":"x","match":{},"effect":{"protect":{"bypass":["^{principal}"]}}}]}"#,
+            // A group roster is an actor list.
+            r#"{"version":1,"groups":[{"name":"g","members":["{principal}"]}],"rules":[]}"#,
+            // Misspelt placeholder.
+            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/agent/{Principal}/**"]},"effect":{"protect":{}}}]}"#,
+            // The capture is used by protect.bypass; history/size never match it.
+            r#"{"version":1,"rules":[{"name":"h","match":{"refs":["refs/agent/{principal}/**"]},"effect":{"history":{"allow_unrelated":false}}}]}"#,
+        ];
+        for doc in bad {
+            let err = parse_bytes(doc.as_bytes())
+                .expect_err("a silent no-op {principal} must not load")
+                .to_string();
+            assert!(
+                err.contains("principal") || err.contains("placeholder"),
+                "the error must name the placeholder problem: {err}"
+            );
+        }
+        let ok = r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/agent/{principal}/**"]},"effect":{"protect":{"bypass":["{principal}"]}}}]}"#;
+        assert!(parse_bytes(ok.as_bytes()).is_ok());
     }
 }
