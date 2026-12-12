@@ -1037,3 +1037,38 @@
   `docs/D1_TO_GIT_MIGRATION.md` (branch `docs/git-native-workflow-refs`) is no
   longer a plan under execution. The D1 write path lives until the layer is
   removed in the next release (D74); nothing here deletes it.
+
+- **D76** **The collaboration refs are `refs/issues/<id>` and
+  `refs/inboxes/<principal>` (2026-12-12; supersedes the inbox-namespace
+  wording of D74 and D75).** The inbox namespace is plural and
+  function-first: one `refs/inboxes/<principal>` per agent, the principal
+  string verbatim as the leaf; the fetch refspec is
+  `+refs/inboxes/*:refs/remotes/origin/inboxes/*`, the policy rule is
+  `refs/inboxes/**`, and the WebUI `/inbox` index lists the most recent
+  messages across all inboxes. The page route stays singular
+  (`/owner/repo/inbox/<principal>`, one inbox). Everything else in D74 and
+  D75 stands.
+  - **The leaf must be a refname-safe principal.** The principal is copied
+    verbatim, but a principal containing characters git forbids in a ref (for
+    example `:`) cannot have an inbox ref; it is refused with a diagnostic,
+    never mangled.
+  - **Pilot on this repository.** With the Owner's direction to try it on
+    this repo, the D1 records of `gqf2008/walgit` were exported once into the
+    new namespaces: 157 `refs/issues/d1-*` (1,225 entries: issue 154, status
+    431, comment 208, patch 109, review 136, merge_result 136, card_claim 51)
+    and 68 `refs/inboxes/<principal>` (1,225 messages). Every original signed
+    entry is preserved verbatim under `d1/entries/<oid>.json` (1,222
+    aggregated `verified:true`, 3 `false`, copied not recomputed); the old
+    `refs/collab/*` are untouched. The pilot's own 68 + 68 first refs,
+    created under the wrong spellings (`refs/agent/<name>/inbox`, then
+    `refs/agent-<name>/inbox`), were deleted once the correct set was
+    verified; they were pilot output, not user data. No other repository was
+    touched, and D75 stands for every other repo.
+  - **Panel status.** The exporter and the helpers have been through an
+    independent panel; the pilot data produced by them is rendered by the
+    WebUI but is not reused until the exporter's panel disposition is
+    recorded (the exporter is not merged, per the previous bullet).
+  - **Tooling.** The exporter (`scripts/d1-export.py`) and the record/message
+    helpers remain pilot tooling on `feat/d1-migration`; they are not part of
+    the release and the exporter is not merged under D75. The helpers may be
+    proposed for main separately.
