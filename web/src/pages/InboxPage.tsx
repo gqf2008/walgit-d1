@@ -2,7 +2,7 @@ import { useState, useTransition } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadInboxIndex, loadMessages, type InboxIndex } from "../issue-data";
+import { FEED_PAGE, loadInboxIndex, loadMessages, mergeInboxMessages, type InboxIndex, type InboxRow } from "../issue-data";
 import { capText, type InboxMessage } from "../workflow";
 import { ClaimName, GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfHero } from "../components/wf";
 import { Linkified } from "../components/CommitMessage";
@@ -21,6 +21,26 @@ export function InboxPage() {
   return rest ? <InboxDetail key={rest} repo={full} agent={rest} /> : <InboxIndex key={full} repo={full} />;
 }
 
+/** The inbox list shared by the index sidebar and the detail sidebar. */
+function InboxLinks({ repo, rows, current }: { repo: string; rows: InboxRow[]; current?: string }) {
+  const { t } = useI18n();
+  if (rows.length === 0) return <span className="muted small">{t("inbox.empty")}</span>;
+  return (
+    <>
+      {rows.map((r) => (
+        <div key={r.name} className="wf-kvrow">
+          <span>
+            <Link to={`/${repo}/inbox/${encodeURIComponent(r.agent)}`} aria-current={r.agent === current ? "page" : undefined}>
+              {r.agent}
+            </Link>
+          </span>
+          <span className="wf-kvval">{r.more ? `${r.count}+` : r.count}</span>
+        </div>
+      ))}
+    </>
+  );
+}
+
 /** The principals' inbox card of the detail sidebar (optional data: a failed
  * index lookup degrades to "—", it never blanks the page). */
 function AgentLinks({ repo, current }: { repo: string; current: string }) {
@@ -28,20 +48,7 @@ function AgentLinks({ repo, current }: { repo: string; current: string }) {
   const { rows } = useData(`inbox-index:${repo}`, () => loadInboxIndex(repo), 30_000);
   return (
     <SideCard title={t("wf.inbox.inboxes")} note={t("wf.inbox.onePerAgent")}>
-      {rows.length === 0 ? (
-        <span className="muted small">{t("inbox.empty")}</span>
-      ) : (
-        rows.map((r) => (
-          <div key={r.name} className="wf-kvrow">
-            <span>
-              <Link to={`/${repo}/inbox/${encodeURIComponent(r.agent)}`} aria-current={r.agent === current ? "page" : undefined}>
-                {r.agent}
-              </Link>
-            </span>
-            <span className="wf-kvval">{r.more ? `${r.count}+` : r.count}</span>
-          </div>
-        ))
-      )}
+      <InboxLinks repo={repo} rows={rows} current={current} />
     </SideCard>
   );
 }
@@ -49,7 +56,11 @@ function AgentLinks({ repo, current }: { repo: string; current: string }) {
 function InboxIndex({ repo }: { repo: string }) {
   const { t } = useI18n();
   const { rows, failed } = useData<InboxIndex>(`inbox-index:${repo}`, () => loadInboxIndex(repo), 30_000);
-  const total = rows.reduce((n, r) => n + r.count, 0);
+  const inboxTotal = rows.reduce((n, r) => n + r.count, 0);
+  // The index already fetched up to INBOX_PAGE commits per inbox for the
+  // counts; merge those messages instead of adding a second fetch per inbox.
+  const { messages, total } = mergeInboxMessages(rows, FEED_PAGE);
+  const empty = rows.length === 0 ? (failed > 0 ? t("wf.inbox.loadFailed") : t("inbox.empty")) : t("wf.inbox.feedEmpty");
   return (
     <>
       <WfHero eyebrow={t("wf.inbox.eyebrowIndex")} title={t("wf.inbox.indexTitle")}>
@@ -60,31 +71,36 @@ function InboxIndex({ repo }: { repo: string }) {
         {rows.length > 0 && (
           <>
             <Sep />
-            <span>{t("wf.inbox.messagesTotal", { n: total })}</span>
+            <span>{t("wf.inbox.messagesTotal", { n: inboxTotal })}</span>
           </>
         )}
       </WfHero>
-      <SectionHead title={t("wf.inbox.indexList")} hint={t("wf.inbox.onePerAgent")} />
-      <div className="wf-listbox">
-        {rows.length === 0 ? (
-          <div className="pad muted">{failed > 0 ? t("wf.inbox.loadFailed") : t("inbox.empty")}</div>
-        ) : (
-          rows.map((r) => (
-            <div key={r.name} className="wf-line-row">
-              <div>
-                <div className="wf-issue-title">
-                  <Link to={`/${repo}/inbox/${encodeURIComponent(r.agent)}`}>{r.agent}</Link>
-                </div>
-                <div className="wf-issue-meta">
-                  <code>{r.name}</code>
-                </div>
-              </div>
-              <div className="wf-issue-stats">
-                <span>{r.more ? t("wf.inbox.messagesMore", { n: r.count }) : t("wf.inbox.messages", { n: r.count })}</span>
-              </div>
-            </div>
-          ))
-        )}
+      <div className="wf-layout">
+        <main className="wf-main">
+          <p className="wf-footnote">
+            {t("wf.inbox.notApprovals")} <Link to={`/${repo}/issues`}>{t("wf.inbox.decisionsIn")}</Link>
+          </p>
+          <SectionHead title={t("wf.inbox.feedTitle")} hint={t("wf.inbox.feedHint")} />
+          {failed > 0 && rows.length > 0 && <p className="wf-footnote">{t("wf.inbox.someFailed", { n: failed })}</p>}
+          {messages.length === 0 ? (
+            <div className="wf-empty">{empty}</div>
+          ) : (
+            <>
+              <p className="wf-footnote">
+                {t("wf.inbox.showingLatest", { n: messages.length, total })}{" "}
+                {t("wf.inbox.feedCost")}
+              </p>
+              {messages.map((m) => (
+                <MessageCard key={`${m.agent}:${m.commit.sha}`} repo={repo} m={m} principal={m.agent} bodyLimit={320} />
+              ))}
+            </>
+          )}
+        </main>
+        <aside className="wf-side" aria-label={t("wf.inbox.sideAria")}>
+          <SideCard title={t("wf.inbox.inboxes")} note={t("wf.inbox.onePerAgent")}>
+            <InboxLinks repo={repo} rows={rows} />
+          </SideCard>
+        </aside>
       </div>
       <GitCommands
         title={t("wf.inbox.readGit")}
@@ -99,9 +115,14 @@ function InboxIndex({ repo }: { repo: string }) {
   );
 }
 
-function MessageCard({ repo, m }: { repo: string; m: InboxMessage }) {
+function MessageCard({ repo, m, principal, bodyLimit }: { repo: string; m: InboxMessage; principal?: string; bodyLimit?: number }) {
   const { t } = useI18n();
-  const envelope: [string, string][] = [["From", m.from ?? ""], ["To", m.to ?? ""], ["Message-ID", m.messageId ?? ""], ["Reply-To", m.replyTo ?? ""]];
+  const envelope: [string, string, boolean][] = [
+    [t("wf.inbox.from"), m.from ?? "", true],
+    [t("wf.inbox.to"), m.to ?? "", false],
+    [t("wf.inbox.messageId"), m.messageId ?? "", false],
+    [t("wf.inbox.replyTo"), m.replyTo ?? "", false],
+  ];
   return (
     <article className="wf-msg">
       <div className="wf-msghead">
@@ -111,19 +132,24 @@ function MessageCard({ repo, m }: { repo: string; m: InboxMessage }) {
       <div className="wf-envelope">
         {envelope
           .filter(([, v]) => v)
-          .map(([k, v]) => (
+          .map(([k, v, claim]) => (
             <span key={k}>
-              {k}: {k === "From" ? <ClaimName name={v} /> : capText(v, 300)}
+              {k}: {claim ? <ClaimName name={v} /> : capText(v, 300)}
             </span>
           ))}
       </div>
       <p>
-        <Linkified text={capText(m.body)} />
+        <Linkified text={capText(m.body, bodyLimit)} />
       </p>
       <div className="wf-trailers">
         <span className="wf-trailer">
           <Link to={`/${repo}/commit/${m.commit.sha}`}>{t("wf.record.openCommit")}</Link>
         </span>
+        {principal !== undefined && (
+          <span className="wf-trailer">
+            {t("wf.inbox.inboxKv")}: <Link to={`/${repo}/inbox/${encodeURIComponent(principal)}`}>{principal}</Link>
+          </span>
+        )}
       </div>
     </article>
   );
