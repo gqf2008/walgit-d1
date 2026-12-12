@@ -48,7 +48,7 @@ vi.mock("./api", () => {
           : [
               { name: "refs/inboxes/alice", sha: "3".repeat(40) },
               { name: "refs/inboxes/bob", sha: "4".repeat(40) },
-              // Legacy shape: the new parser must not match it.
+              // Legacy namespace, must not match.
               { name: "refs/agent-bob/inbox", sha: "5".repeat(40) },
             ],
         more: false,
@@ -102,6 +102,7 @@ describe("issue-data failure isolation", () => {
     refsAll.mockResolvedValueOnce({
       refs: [
         { name: "refs/inboxes/svc-w01", sha: "5".repeat(40) },
+        // Legacy namespace, must not match.
         { name: "refs/agent-x/inbox", sha: "6".repeat(40) },
       ],
       more: false,
@@ -198,6 +199,17 @@ describe("inbox feed", () => {
       minute(0),
     ]);
     expect(messages.map((m) => m.agent)).toEqual(["bob", "alice", "bob", "alice", "bob", "alice"]);
+  });
+
+  it("orders mixed UTC offsets by instant, not by the text", () => {
+    // 08:00Z, 09:00Z, 11:00Z — the old lexicographic sort put the 08:00Z
+    // message first because "10:00:00+02:00" sorts above "09:00:00Z".
+    const early = "2026-12-11T10:00:00+02:00";
+    const middle = "2026-12-11T09:00:00Z";
+    const newest = "2026-12-11T06:00:00-05:00";
+    const { messages } = mergeInboxMessages([feedRow("alice", [early, middle]), feedRow("bob", [newest])], FEED_PAGE);
+    expect(messages.map((m) => m.commit.commit_date)).toEqual([newest, middle, early]);
+    expect(messages.map((m) => m.agent)).toEqual(["bob", "alice", "alice"]);
   });
 
   it("caps the feed page while keeping the full total", () => {

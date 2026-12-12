@@ -130,7 +130,7 @@ fn fixture(server: &Server) -> anyhow::Result<std::path::PathBuf> {
     // D1 collaboration namespace: arbitrary refs under refs/collab/* must be
     // hostable (the design's inbox model) and listable via the new endpoints.
     git_in(&dir, &["update-ref", "refs/collab/inbox/alice/1", "HEAD"])?;
-    git_in(&dir, &["update-ref", "refs/agent-alice/inbox", "HEAD"])?;
+    git_in(&dir, &["update-ref", "refs/inboxes/alice", "HEAD"])?;
     git_in(&dir, &["update-ref", "refs/issues/w-01", "HEAD"])?;
     git_in(
         &dir,
@@ -308,7 +308,7 @@ async fn conformance(
         "refs/heads/feature/x",
         "refs/tags/v1.0",
         "refs/collab/inbox/alice/1",
-        "refs/agent-alice/inbox",
+        "refs/inboxes/alice",
         "refs/issues/w-01",
     ] {
         assert!(
@@ -322,8 +322,8 @@ async fn conformance(
     );
     let pg = json(server, "/o/r/api-browser/refs/all?prefix=refs/collab").await?;
     assert_eq!(pg["refs"].as_array().unwrap().len(), 1);
-    let pg = json(server, "/o/r/api-browser/refs/all?q=refs/agent-").await?;
-    assert_eq!(pg["refs"][0]["name"], "refs/agent-alice/inbox");
+    let pg = json(server, "/o/r/api-browser/refs/all?q=refs/inboxes").await?;
+    assert_eq!(pg["refs"][0]["name"], "refs/inboxes/alice");
     let pg = json(server, "/o/r/api-browser/refs/all?n=2").await?;
     assert_eq!(pg["refs"].as_array().unwrap().len(), 2);
     assert_eq!(pg["more"], true);
@@ -353,7 +353,7 @@ async fn conformance(
     assert_eq!(commits["sha"], head);
     let blob = json(server, "/o/r/api-browser/blob/refs/issues/w-01/src/app.rs").await?;
     assert_eq!(blob["path"], "src/app.rs");
-    assert_eq!(get(server, "/o/r/api-browser/resolve/refs/agent-nobody/inbox").await?.0, 404);
+    assert_eq!(get(server, "/o/r/api-browser/resolve/refs/inboxes/nobody").await?.0, 404);
     let (st, body, hdrs) = get_h(
         server,
         "/o/r/api-browser/refs/collab",

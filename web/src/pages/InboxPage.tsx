@@ -2,7 +2,7 @@ import { useState, useTransition } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { FEED_PAGE, loadInboxIndex, loadMessages, mergeInboxMessages, type InboxIndex, type InboxRow } from "../issue-data";
+import { FEED_PAGE, INBOX_PAGE, loadInboxIndex, loadMessages, mergeInboxMessages, type InboxIndex, type InboxRow } from "../issue-data";
 import { capText, type InboxMessage } from "../workflow";
 import { ClaimName, GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfHero } from "../components/wf";
 import { Linkified } from "../components/CommitMessage";
@@ -11,7 +11,6 @@ import { relTime } from "../format";
 import { useI18n } from "../i18n";
 
 const PREFIX = "refs/inboxes/";
-const PAGE = 100;
 
 export function InboxPage() {
   const { full } = useRepo();
@@ -158,7 +157,7 @@ function MessageCard({ repo, m, principal, bodyLimit }: { repo: string; m: Inbox
 function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
   const { t } = useI18n();
   const refName = `${PREFIX}${agent}`;
-  const first = useData(`inbox:${repo}:${agent}:0`, () => loadMessages(repo, agent, PAGE, 0), 30_000);
+  const first = useData(`inbox:${repo}:${agent}:0`, () => loadMessages(repo, agent, INBOX_PAGE, 0), 30_000);
   // Appended pages only — `first` is prepended exactly once at render time.
   const [extra, setExtra] = useState<{ messages: InboxMessage[]; more: boolean } | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -167,7 +166,7 @@ function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
   const loadMore = () =>
     startTransition(async () => {
       // Next page starts after every message already shown.
-      const next = await loadMessages(repo, agent, PAGE, first.messages.length + (extra?.messages.length ?? 0));
+      const next = await loadMessages(repo, agent, INBOX_PAGE, first.messages.length + (extra?.messages.length ?? 0));
       setExtra((prev) => ({ messages: [...(prev?.messages ?? []), ...next.messages], more: next.more }));
     });
   return (

@@ -171,17 +171,24 @@ export interface FeedMessage extends InboxMessage {
   agent: string;
 }
 
-/** Newest-first merge of the messages already loaded for each inbox. */
+/** Newest-first merge of the messages already loaded for each inbox. Sort by
+ * the parsed instant, not the text: commit_date keeps each commit's own UTC
+ * offset, so lexicographic order is wrong across offsets. */
 export function mergeInboxMessages(rows: InboxRow[], limit = FEED_PAGE): { messages: FeedMessage[]; total: number } {
   const all: FeedMessage[] = [];
   for (const row of rows) for (const m of row.messages) all.push({ ...m, agent: row.agent });
-  all.sort((a, b) => b.commit.commit_date.localeCompare(a.commit.commit_date));
+  all.sort(
+    (a, b) =>
+      Date.parse(b.commit.commit_date) - Date.parse(a.commit.commit_date) ||
+      a.commit.sha.localeCompare(b.commit.sha),
+  );
   return { messages: all.slice(0, limit), total: all.length };
 }
 
 export async function loadInboxIndex(repo: string): Promise<InboxIndex> {
-  // prefix= matches full ref names and this is one namespace segment, so the
-  // server matches "refs/inboxes/" for us; startsWith keeps it exact.
+  // The server trims a trailing "/" from prefix= and appends one, so
+  // "refs/inboxes" becomes the segment prefix "refs/inboxes/"; startsWith
+  // keeps the namespace exact.
   const page = await api.refsAll(repo, { prefix: "refs/inboxes", n: 1000 });
   const refs = page.refs.filter((r) => r.name.startsWith("refs/inboxes/"));
   const settled = await Promise.allSettled(
