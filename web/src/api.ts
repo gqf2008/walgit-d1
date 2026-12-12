@@ -130,7 +130,7 @@ export const api = {
   refs: (repo: string) => authRedirect(client.repo(repo).refs()),
   refList: (repo: string, kind: "branches" | "tags", q: { q?: string; prefix?: string; after?: string; n?: number } = {}) =>
     authRedirect(kind === "branches" ? client.repo(repo).branches(q) : client.repo(repo).tags(q)),
-  /** Every full ref, paged (`refs/issues/<id>`, `refs/agent-<name>/inbox`, `refs/notes/<name>`). */
+  /** Every full ref, paged (`refs/issues/<id>`, `refs/inboxes/<principal>`, `refs/notes/<name>`). */
   refsAll: (repo: string, q: { q?: string; prefix?: string; after?: string; n?: number } = {}) =>
     authRedirect(client.repo(repo).refsAll(q)),
   resolve: (repo: string, rest: string) => authRedirect(client.repo(repo).resolve(rest)),

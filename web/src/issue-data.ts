@@ -155,12 +155,13 @@ export interface InboxIndex {
 }
 
 export async function loadInboxIndex(repo: string): Promise<InboxIndex> {
-  // prefix= is a segment prefix and the server appends "/" — use q instead.
-  const page = await api.refsAll(repo, { q: "refs/agent-", n: 1000 });
-  const refs = page.refs.filter((r) => r.name.startsWith("refs/agent-") && r.name.endsWith("/inbox"));
+  // prefix= matches full ref names and this is one namespace segment, so the
+  // server matches "refs/inboxes/" for us; startsWith keeps it exact.
+  const page = await api.refsAll(repo, { prefix: "refs/inboxes", n: 1000 });
+  const refs = page.refs.filter((r) => r.name.startsWith("refs/inboxes/"));
   const settled = await Promise.allSettled(
     refs.map(async (r) => {
-      const agent = r.name.slice("refs/agent-".length, -"/inbox".length);
+      const agent = r.name.slice("refs/inboxes/".length);
       const inbox = await api.commits(repo, r.name, "", 0, 100);
       return { name: r.name, agent, count: inbox.commits.length, more: inbox.more };
     }),
@@ -179,6 +180,6 @@ export async function loadInboxIndex(repo: string): Promise<InboxIndex> {
 
 /** One agent's messages (newest first), bounded. */
 export async function loadMessages(repo: string, agent: string, n = 100, skip = 0): Promise<{ messages: InboxMessage[]; more: boolean }> {
-  const page = await api.commits(repo, `refs/agent-${agent}/inbox`, "", skip, n);
+  const page = await api.commits(repo, `refs/inboxes/${agent}`, "", skip, n);
   return { messages: page.commits.map(messageOf), more: page.more };
 }

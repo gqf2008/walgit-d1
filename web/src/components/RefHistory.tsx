@@ -6,7 +6,7 @@ import { CommitRow } from "./CommitRow";
 import { useI18n } from "../i18n";
 
 /** Commit history for any full ref name, including refs/issues/<id> and
- * refs/agent-<name>/inbox. It renders the same CommitRow as the branch pages. */
+ * refs/inboxes/<principal>. It renders the same CommitRow as the branch pages. */
 export function RefHistory({ repo, refName }: { repo: string; refName: string }) {
   const { t } = useI18n();
   const first = useData(`refhistory:${repo}:${refName}:0`, () => api.commits(repo, refName, "", 0), 5_000);

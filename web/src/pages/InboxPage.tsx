@@ -10,19 +10,18 @@ import { OptionalBoundary } from "../components/Loading";
 import { relTime } from "../format";
 import { useI18n } from "../i18n";
 
-const PREFIX = "refs/agent-";
-const SUFFIX = "/inbox";
+const PREFIX = "refs/inboxes/";
 const PAGE = 100;
 
 export function InboxPage() {
   const { full } = useRepo();
   // Route params arrive decoded; keep the name as the ref spells it (a legal
-  // ref/agent name may contain "%" — decoding again would throw).
+  // ref/principal name may contain "%" — decoding again would throw).
   const rest = (useParams()["*"] ?? "").replace(/^\/+|\/+$/g, "");
   return rest ? <InboxDetail key={rest} repo={full} agent={rest} /> : <InboxIndex key={full} repo={full} />;
 }
 
-/** The agents' inbox card of the detail sidebar (optional data: a failed
+/** The principals' inbox card of the detail sidebar (optional data: a failed
  * index lookup degrades to "—", it never blanks the page). */
 function AgentLinks({ repo, current }: { repo: string; current: string }) {
   const { t } = useI18n();
@@ -55,7 +54,7 @@ function InboxIndex({ repo }: { repo: string }) {
     <>
       <WfHero eyebrow={t("wf.inbox.eyebrowIndex")} title={t("wf.inbox.indexTitle")}>
         <KindPill>{t("refbar.kind.ref")}</KindPill>
-        <RefChip value="refs/agent-*/inbox" />
+        <RefChip value="refs/inboxes/*" />
         <Sep />
         <span>{t("wf.inbox.agents", { n: rows.length })}</span>
         {rows.length > 0 && (
@@ -91,8 +90,8 @@ function InboxIndex({ repo }: { repo: string }) {
         title={t("wf.inbox.readGit")}
         hint={t("wf.issues.ordinaryGit")}
         rows={[
-          [t("wf.inbox.cmdIndex"), "git for-each-ref 'refs/agent-*/inbox'"],
-          [t("wf.inbox.cmdHistory"), "git log refs/agent-<name>/inbox"],
+          [t("wf.inbox.cmdIndex"), "git for-each-ref 'refs/inboxes/*'"],
+          [t("wf.inbox.cmdHistory"), "git log refs/inboxes/<principal>"],
         ]}
         note={t("wf.inbox.notApprovals")}
       />
@@ -132,7 +131,7 @@ function MessageCard({ repo, m }: { repo: string; m: InboxMessage }) {
 
 function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
   const { t } = useI18n();
-  const refName = `${PREFIX}${agent}${SUFFIX}`;
+  const refName = `${PREFIX}${agent}`;
   const first = useData(`inbox:${repo}:${agent}:0`, () => loadMessages(repo, agent, PAGE, 0), 30_000);
   // Appended pages only — `first` is prepended exactly once at render time.
   const [extra, setExtra] = useState<{ messages: InboxMessage[]; more: boolean } | null>(null);

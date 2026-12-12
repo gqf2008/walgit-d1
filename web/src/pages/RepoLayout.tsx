@@ -72,8 +72,8 @@ function TabCountValue({ repo, kind }: { repo: string; kind: "issues" | "inbox" 
     const page =
       kind === "issues"
         ? await api.refsAll(repo, { prefix: "refs/issues", n: 1000 })
-        : await api.refsAll(repo, { q: "refs/agent-", n: 1000 });
-    const rows = kind === "issues" ? page.refs : page.refs.filter((r) => r.name.startsWith("refs/agent-") && r.name.endsWith("/inbox"));
+        : await api.refsAll(repo, { prefix: "refs/inboxes", n: 1000 });
+    const rows = kind === "issues" ? page.refs : page.refs.filter((r) => r.name.startsWith("refs/inboxes/"));
     return { count: rows.length, more: page.more };
   }, 15_000);
   return (
