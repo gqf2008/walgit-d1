@@ -282,7 +282,7 @@ never has the ref list) via `GET …/resolve/{rest}`:
 2. The **longest** candidate that exists wins; on equal length a branch
    beats a tag, and a branch/tag beats a custom ref. The remainder (leading
    `/` trimmed) is the path. A custom ref (`refs/issues/…`,
-   `refs/agent-…/inbox`, …) returns `kind: "ref"`.
+   `refs/inboxes/<principal>`, …) returns `kind: "ref"`.
 3. No match → the **first segment** must be a revision git can resolve to a
    commit (full/abbreviated sha; `HEAD`); `kind: "commit"`. Otherwise `404`.
 4. Empty `rest` → the default branch (`refs.head`); `404` if unborn.

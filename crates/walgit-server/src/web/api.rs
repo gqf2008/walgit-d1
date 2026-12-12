@@ -2542,7 +2542,7 @@ async fn resolve_rest(r: &Repo, rest: &str) -> Result<Resolved, ApiError> {
                 kind: "tag",
             });
         }
-        // Any other ref namespace (refs/issues/*, refs/agent-*/inbox, ...).
+        // Any other ref namespace (refs/issues/*, refs/inboxes/*, ...).
         // The index already holds the full-ref map; branch/tag above keep
         // their specific kinds, so this is the custom-ref fallback.
         if let Some((sha, _)) = r.index.by_name.get(name) {
