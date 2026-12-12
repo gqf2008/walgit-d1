@@ -1531,6 +1531,8 @@ async fn receive_pack_process(
             // prints the reason instead of a bare 500.
             tracing::warn!(repo = %route_id, error = %msg, "receive-pack: policy.json is invalid");
             metrics::counter!("walgit_push_refused_total", "reason" => "policy").increment(1);
+            // parse_bytes already prefixes its message with `policy.json: `.
+            let msg = msg.strip_prefix("policy.json: ").unwrap_or(msg.as_str());
             return Ok(refusal_report(&caps, &txn, &format!("policy.json: {msg}")).await);
         }
         Err(e) => return Err(ApiError::from(e)),

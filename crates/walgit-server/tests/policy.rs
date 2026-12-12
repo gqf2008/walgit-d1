@@ -436,5 +436,9 @@ async fn stored_invalid_policy_fails_closed_and_stays_readable() -> TestResult {
         stderr.contains("policy.json"),
         "stderr should name policy.json: {stderr}"
     );
+    assert!(
+        !stderr.contains("policy.json: policy.json"),
+        "the refusal must not double the policy.json prefix: {stderr}"
+    );
     Ok(())
 }

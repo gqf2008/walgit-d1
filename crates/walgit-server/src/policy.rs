@@ -999,7 +999,7 @@ pub async fn http_get(
     ensure_repo(st, route).await?;
     let key = store_key(&route.id);
     let stored = match st.store.get(&key, GetOptions::default()).await {
-        Ok(got) => got.bytes().await?,
+        Ok(got) => got.bytes().await.map_err(store_err)?,
         Err(StoreError::NotFound { .. }) => None,
         Err(e) => return Err(store_err(e)),
     };

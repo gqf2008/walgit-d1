@@ -1541,7 +1541,7 @@ async fn publish_collab_ref(
     // browser path too — one ref, one guard level, no second write semantics.
     let policy = crate::policy::load(&st.store, handle.id())
         .await
-        .map_err(ApiError::from)?;
+        .map_err(crate::policy::store_err)?;
     let mut forces = std::collections::HashSet::<String>::new();
     if policy.has_protect() {
         for u in &txn.updates {
@@ -1635,7 +1635,7 @@ pub(crate) async fn publish_refs(
     // `publish_collab_ref` applies: one ref, one guard level.
     let policy = crate::policy::load(&st.store, handle.id())
         .await
-        .map_err(ApiError::from)?;
+        .map_err(crate::policy::store_err)?;
     let mut forces = std::collections::HashSet::<String>::new();
     if policy.has_protect() {
         for u in &txn.updates {
