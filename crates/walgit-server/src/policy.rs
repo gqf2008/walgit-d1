@@ -174,6 +174,7 @@ impl RepoPolicy {
             if !group_names.insert(&g.name) {
                 return Err(format!("groups: duplicate name {:?}", g.name));
             }
+            check_actor_specs(&format!("group {:?}", g.name), &g.members)?;
         }
         let mut rule_names = HashSet::new();
         for r in &self.rules {
@@ -182,6 +183,10 @@ impl RepoPolicy {
             }
             if !rule_names.insert(&r.name) {
                 return Err(format!("rules: duplicate name {:?}", r.name));
+            }
+            check_actor_specs(&format!("rule {:?}", r.name), &r.match_.principals)?;
+            if let Some(protect) = &r.effect.protect {
+                check_actor_specs(&format!("rule {:?}", r.name), &protect.bypass)?;
             }
             let n = u8::from(r.effect.protect.is_some())
                 + u8::from(r.effect.history.is_some())
@@ -246,6 +251,21 @@ fn valid_name(s: &str) -> bool {
         && b.first().is_some_and(u8::is_ascii_lowercase)
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// This host binds no tags. An `@tag` actor can therefore never match, and a
+/// protect rule that names one would silently stop protecting: refuse it at
+/// load instead of failing open. Refs and paths are globs and are unaffected.
+fn check_actor_specs(label: &str, specs: &[String]) -> Result<(), String> {
+    for spec in specs {
+        let bare = spec.strip_prefix('^').unwrap_or(spec);
+        if bare.starts_with('@') {
+            return Err(format!(
+                "{label}: tag actor {spec:?} is not supported (no tag source is configured on this host)"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Two overlapping protect rules with non-empty, disjoint bypass lists cannot
@@ -429,29 +449,65 @@ pub fn pattern_list_matches(patterns: &[String], text: &str) -> bool {
 // Actors / groups
 // ---------------------------------------------------------------------------
 
+/// Three-valued actor match. A group roster or a tag can be *indeterminate*
+/// (missing group, cycle, or no tag source); docs/POLICY.md: an unresolvable
+/// include does not admit, and an unresolvable exclude still excludes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrincipalMatch {
+    No,
+    Yes,
+    Indeterminate,
+}
+
+impl PrincipalMatch {
+    fn admits(self) -> bool {
+        self == Self::Yes
+    }
+
+    fn excludes(self) -> bool {
+        self != Self::No
+    }
+}
+
 fn principal_matches(
     spec: &str,
     principal: &str,
     groups: &HashMap<&str, &Group>,
     seen: &mut HashSet<String>,
-) -> bool {
+) -> PrincipalMatch {
     if let Some(name) = spec.strip_prefix("group:") {
-        if !seen.insert(name.to_string()) {
-            return false; // cycle: do not admit
+        if seen.contains(name) {
+            return PrincipalMatch::Indeterminate; // cycle: not a "no"
         }
         let Some(g) = groups.get(name) else {
-            return false; // missing roster: include does not admit
+            return PrincipalMatch::Indeterminate; // missing roster
         };
-        return g
-            .members
-            .iter()
-            .any(|m| principal_matches(m, principal, groups, seen));
+        seen.insert(name.to_string());
+        let mut out = PrincipalMatch::No;
+        for m in &g.members {
+            match principal_matches(m, principal, groups, seen) {
+                PrincipalMatch::Yes => {
+                    seen.remove(name);
+                    return PrincipalMatch::Yes;
+                }
+                PrincipalMatch::Indeterminate => out = PrincipalMatch::Indeterminate,
+                PrincipalMatch::No => {}
+            }
+        }
+        seen.remove(name);
+        return out;
     }
     if spec.starts_with('@') {
-        // Tags are bound by the edge. We do not have a tag set yet.
-        return false;
+        // Tags are bound by the edge; this host has no tag source, so a tag is
+        // indeterminate. `validate` refuses tags outright so a protect rule
+        // that names one cannot silently never match.
+        return PrincipalMatch::Indeterminate;
     }
-    spec.eq_ignore_ascii_case(principal)
+    if spec.eq_ignore_ascii_case(principal) {
+        PrincipalMatch::Yes
+    } else {
+        PrincipalMatch::No
+    }
 }
 
 fn actor_list_matches(
@@ -466,17 +522,15 @@ fn actor_list_matches(
     for p in patterns {
         if let Some(rest) = p.strip_prefix('^') {
             let mut seen = HashSet::new();
-            // Unresolvable exclude still excludes: treat missing group as hit.
-            let group_missing = rest
-                .strip_prefix("group:")
-                .is_some_and(|g| !groups.contains_key(g));
-            if group_missing || principal_matches(rest, principal, groups, &mut seen) {
+            // Unresolvable exclusions (missing group, cycle, unbound tag) still
+            // exclude: treating them as "not a member" would fail open.
+            if principal_matches(rest, principal, groups, &mut seen).excludes() {
                 exc = true;
             }
         } else {
             any_inc = true;
             let mut seen = HashSet::new();
-            if principal_matches(p, principal, groups, &mut seen) {
+            if principal_matches(p, principal, groups, &mut seen).admits() {
                 inc = true;
             }
         }
@@ -581,12 +635,7 @@ fn deny_reason(
         let Some(captured) = rule_matches(&rule.match_, &u.name, principal, groups) else {
             continue;
         };
-        if bypasses(protect, principal, groups)
-            || (captured
-                .as_deref()
-                .is_some_and(|c| c.eq_ignore_ascii_case(principal))
-                && protect.bypass.iter().any(|b| b == "{principal}"))
-        {
+        if bypasses(protect, principal, groups, captured.as_deref()) {
             continue;
         }
         let set = restrict_set(protect);
@@ -682,11 +731,27 @@ fn rule_matches(
     Some(captured)
 }
 
-fn bypasses(p: &ProtectEffect, principal: &str, groups: &HashMap<&str, &Group>) -> bool {
+fn bypasses(
+    p: &ProtectEffect,
+    principal: &str,
+    groups: &HashMap<&str, &Group>,
+    captured: Option<&str>,
+) -> bool {
     if p.bypass.is_empty() {
         return false;
     }
-    actor_list_matches(&p.bypass, principal, groups)
+    // `{principal}` means the segment captured by the ref pattern. Expand it
+    // in place and evaluate the whole list once: the entry must intersect with
+    // its siblings, so `["{principal}", "^alice"]` still denies alice.
+    let expanded: Vec<String> = p
+        .bypass
+        .iter()
+        .map(|b| match captured {
+            Some(c) if b == "{principal}" => c.to_string(),
+            _ => b.clone(),
+        })
+        .collect();
+    actor_list_matches(&expanded, principal, groups)
 }
 
 // ---------------------------------------------------------------------------
@@ -1199,5 +1264,85 @@ mod tests {
           "rules": []
         }"#;
         assert!(parse_bytes(json.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn principal_relative_bypass_honours_sibling_exclusions() {
+        let p = parse_bytes(
+            br#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/collab/inbox/{principal}/**"]},"effect":{"protect":{"restricts":["create"],"bypass":["{principal}","^alice"]}}}]}"#,
+        )
+        .unwrap();
+        // alice owns the captured segment, but the explicit `^alice` exclusion
+        // still wins: `{principal}` must intersect with the rest of the list.
+        let t = txn(vec![upd("refs/collab/inbox/alice/x", "", "aaa")], false);
+        assert!(
+            evaluate(&p, "alice", &t, |_| false).per_ref[0].1.is_err(),
+            "{{principal}} must not short-circuit a sibling exclusion"
+        );
+
+        // No capture on a ref outside the pattern: `{principal}` admits nobody,
+        // so an exact principal is not bypassed by it.
+        let p2 = parse_bytes(
+            br#"{"version":1,"rules":[{"name":"y","match":{"refs":["refs/heads/main"]},"effect":{"protect":{"restricts":["update"],"bypass":["{principal}"]}}}]}"#,
+        )
+        .unwrap();
+        let main = txn(vec![upd("refs/heads/main", "aaa", "bbb")], false);
+        assert!(
+            evaluate(&p2, "alice", &main, |_| false).per_ref[0].1.is_err(),
+            "{{principal}} in bypass must not admit an exact principal when no ref segment was captured"
+        );
+    }
+
+    #[test]
+    fn unresolved_group_exclusions_are_fail_closed() {
+        // Top-level missing group: already excluded (regression guard).
+        let p = parse_bytes(
+            br#"{"version":1,"groups":[],"rules":[{"name":"x","match":{"refs":["refs/heads/main"]},"effect":{"protect":{"restricts":["update"],"bypass":["^group:missing"]}}}]}"#,
+        )
+        .unwrap();
+        let t = txn(vec![upd("refs/heads/main", "aaa", "bbb")], false);
+        assert!(
+            evaluate(&p, "bob", &t, |_| false).per_ref[0].1.is_err(),
+            "a top-level missing group in an exclusion must deny, not bypass"
+        );
+
+        // Nested missing group: outer -> group:missing. The exclusion is
+        // indeterminate and must still exclude, leaving protection in force.
+        let p = parse_bytes(
+            br#"{"version":1,"groups":[{"name":"outer","members":["group:missing"]}],"rules":[{"name":"x","match":{"refs":["refs/heads/main"]},"effect":{"protect":{"restricts":["update"],"bypass":["^group:outer"]}}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            evaluate(&p, "bob", &t, |_| false).per_ref[0].1.is_err(),
+            "a nested missing group in an exclusion must deny, not bypass"
+        );
+
+        // Cycle a -> b -> a: indeterminate too.
+        let p = parse_bytes(
+            br#"{"version":1,"groups":[{"name":"a","members":["group:b"]},{"name":"b","members":["group:a"]}],"rules":[{"name":"x","match":{"refs":["refs/heads/main"]},"effect":{"protect":{"restricts":["update"],"bypass":["^group:a"]}}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            evaluate(&p, "bob", &t, |_| false).per_ref[0].1.is_err(),
+            "a cyclic group in an exclusion must deny, not bypass"
+        );
+    }
+
+    #[test]
+    fn tag_actor_specs_are_refused_without_a_tag_source() {
+        let docs = [
+            r#"{"version":1,"groups":[{"name":"g","members":["@okta:sre"]}],"rules":[]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{"principals":["@okta:sre"]},"effect":{"protect":{}}}]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{},"effect":{"protect":{"bypass":["^@okta:sre"]}}}]}"#,
+        ];
+        for doc in docs {
+            let err = parse_bytes(doc.as_bytes())
+                .expect_err("a tag actor must not silently load")
+                .to_string();
+            assert!(
+                err.contains("tag"),
+                "the error must explain the unsupported tag: {err}"
+            );
+        }
     }
 }
