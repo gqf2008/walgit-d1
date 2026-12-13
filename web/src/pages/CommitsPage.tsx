@@ -153,15 +153,20 @@ function BranchesCard({ repo }: { repo: string }) {
 
 function BranchesBody({ repo, head }: { repo: string; head?: string }) {
   const { t } = useI18n();
-  const branches = useData(`branchlist:${repo}:50`, () => loadBranchList(repo, 50), 30_000);
+  const branches = useData(`branchlist:${repo}:1000`, () => loadBranchList(repo, 1000), 30_000);
+  // The current/default branch leads the card; name order follows.
+  const ordered = head ? [...branches.filter((b) => b.name === head), ...branches.filter((b) => b.name !== head)] : branches;
+  const shown = ordered.slice(0, 8);
+  const hidden = Math.max(0, ordered.length - shown.length);
   return (
     <SideCard title={t("wf.commits.branches")}>
-      {branches.slice(0, 8).map((b) => (
+      {shown.map((b) => (
         <KvRow key={b.name} label={<Link to={`/${repo}/commits/${b.name}`}>{b.name}</Link>}>
           {b.sha.slice(0, 7)}
           {head === b.name && <span className="pill default">{t("refbar.default")}</span>}
         </KvRow>
       ))}
+      {hidden > 0 && <div className="muted small">{t("wf.commits.moreBranches", { n: hidden })}</div>}
     </SideCard>
   );
 }

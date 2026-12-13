@@ -92,9 +92,9 @@ export function KvRow({ label, children }: { label: ReactNode; children: ReactNo
 }
 
 /** Hero: eyebrow + page title + the ref row (pills, counts, hints). */
-export function WfHero({ eyebrow, title, children }: { eyebrow: ReactNode; title: ReactNode; children?: ReactNode }) {
+export function WfHero({ eyebrow, title, children, className }: { eyebrow: ReactNode; title: ReactNode; children?: ReactNode; className?: string }) {
   return (
-    <section className="wf-hero">
+    <section className={className ? `wf-hero ${className}` : "wf-hero"}>
       <div className="eyebrow">{eyebrow}</div>
       <h1>{title}</h1>
       {children && (

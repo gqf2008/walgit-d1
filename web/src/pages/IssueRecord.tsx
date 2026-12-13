@@ -8,7 +8,7 @@ import { loadNotes } from "../notes";
 import { ClaimName, GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfBadge, WfHero } from "../components/wf";
 import { Linkified } from "../components/CommitMessage";
 import { OptionalBoundary } from "../components/Loading";
-import { relTime } from "../format";
+import { messageTime, relTime } from "../format";
 import { useI18n } from "../i18n";
 
 const PAGE = 100;
@@ -129,7 +129,7 @@ function EventNote({ repo, sha }: { repo: string; sha: string }) {
 }
 
 export function IssueRecord({ repo, id }: { repo: string; id: string }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { refs } = useRepo();
   // Events and optional metadata load in parallel behind one suspense point.
   const first = useData(`issue-record:${repo}:${id}`, () => loadIssueRecord(repo, id, PAGE), 15_000);
@@ -156,6 +156,7 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
         : t("wf.issues.awaitingReview");
   const review = d.review;
   const ciOk = !!d.ci && d.ci.onFinalTip && d.ci.conclusion.toLowerCase() === "success";
+  const mergeWhen = d.decision.state === "confirmed" ? messageTime(d.decision.merge.commit.commit_date, lang) : null;
 
   return (
     <>
@@ -260,18 +261,20 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
         </main>
 
         <aside className="wf-side" aria-label={t("wf.record.sideAria")}>
-          <SideCard title={t("wf.record.leaderDecision")} note={t("wf.record.leaderBody")}>
-            {d.decision.state === "confirmed" ? (
-              <div className="wf-kvrow">
-                <span>
-                  <strong>✓ {t("wf.record.confirmedAt", { time: relTime(d.decision.merge.commit.commit_date) })}</strong>
-                </span>
+          <SideCard title={t("wf.record.leaderDecision")}>
+            <div className="wf-decision">
+              <span className={mergeWhen ? "wf-check" : "wf-check wf-check-muted"} aria-hidden="true">
+                {mergeWhen ? "✓" : "—"}
+              </span>
+              <div>
+                {mergeWhen ? (
+                  <strong title={mergeWhen.title}>{t("wf.record.confirmedAt", { time: mergeWhen.label })}</strong>
+                ) : (
+                  <span className="muted small">{t("wf.record.notConfirmed")}</span>
+                )}
+                <p>{t("wf.record.leaderBody")}</p>
               </div>
-            ) : (
-              <div className="wf-kvrow">
-                <span>{t("wf.record.notConfirmed")}</span>
-              </div>
-            )}
+            </div>
           </SideCard>
 
           <SideCard title={t("wf.record.refsCard")}>
@@ -298,6 +301,7 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
 
           <SideCard title={t("wf.record.retention")} note={t("wf.record.retentionNote")}>
             <KvRow label={t("wf.record.retentionBackup")}>{t("wf.record.retentionUnknown")}</KvRow>
+            <KvRow label={t("wf.record.retentionCovers")}>{t("wf.record.retentionCoversValue")}</KvRow>
           </SideCard>
         </aside>
       </div>

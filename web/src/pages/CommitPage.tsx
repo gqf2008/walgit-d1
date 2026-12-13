@@ -5,9 +5,9 @@ import { FileDiff } from "@pierre/diffs/react";
 import { api, ApiError } from "../api";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadBranchTip } from "../issue-data";
+import { loadBranchTip, loadIssueEvents } from "../issue-data";
 import { loadNotesRefs } from "../notes";
-import { capText, parseSubject } from "../workflow";
+import { capText, eventOf, parseSubject } from "../workflow";
 import { Box } from "../components/Layout";
 import { Avatar } from "../components/CommitRow";
 import { Linkified } from "../components/CommitMessage";
@@ -41,7 +41,7 @@ export function CommitPage() {
   const committerDiffers = c.committer !== c.author || c.commit_date !== c.author_date;
   return (
     <>
-      <WfHero eyebrow={t("wf.commit.eyebrow", { sha: short })} title={capText(c.subject, 300)}>
+      <WfHero className="wf-hero-commit" eyebrow={t("wf.commit.eyebrow", { sha: short })} title={capText(c.subject, 300)}>
         <span className="row wrap gap">
           <Avatar name={c.author} />
           <span>
@@ -157,7 +157,7 @@ export function CommitPage() {
             loading={<SideCard title={t("wf.commit.related")}>…</SideCard>}
             error={<SideCard title={t("wf.commit.related")}>—</SideCard>}
           >
-            <RelatedCard repo={full} id={typed.kind === "plain" ? null : typed.id} />
+            <RelatedCard repo={full} id={typed.kind === "plain" ? null : typed.id} sha={c.sha} />
           </OptionalBoundary>
           <SideCard title={t("wf.commit.readGit")}>
             <KvRow label={t("wf.commit.cmdCommit")}>git show {short}</KvRow>
@@ -207,7 +207,7 @@ function NoteRefs({ repo }: { repo: string }) {
 
 /** Related issue / code branch, derived from the typed subject prefix and
  * checked with per-ref lookups (no truncated branch list). */
-function RelatedCard({ repo, id }: { repo: string; id: string | null }) {
+function RelatedCard({ repo, id, sha }: { repo: string; id: string | null; sha: string }) {
   const { t } = useI18n();
   const issueRef = id ? `refs/issues/${id}` : null;
   const issue = useData(`issue-exists:${repo}:${id ?? ""}`, async () => {
@@ -232,6 +232,24 @@ function RelatedCard({ repo, id }: { repo: string; id: string | null }) {
         </KvRow>
       )}
       {branch && <KvRow label={t("wf.commit.codeBranch")}>{`feat/${id}`}</KvRow>}
+      {issue && (
+        <OptionalBoundary loading={null} error={null}>
+          <RelatedCi repo={repo} id={id ?? ""} sha={sha} />
+        </OptionalBoundary>
+      )}
     </SideCard>
   );
+}
+
+/** The issue ref's CI event for this exact commit, when one is recorded. */
+function RelatedCi({ repo, id, sha }: { repo: string; id: string; sha: string }) {
+  const { t } = useI18n();
+  const page = useData(`issue-events:${repo}:${id}:related`, () => loadIssueEvents(repo, id, 100, 0), 15_000);
+  const ci = page.commits.map(eventOf).find((e) => {
+    if (e.kind !== "ci") return false;
+    const c = e.trailers.Commit;
+    return !!c && (sha.startsWith(c) || c.startsWith(sha));
+  });
+  if (!ci) return null;
+  return <KvRow label={t("wf.commit.ci")}>{ci.trailers.Conclusion || ci.trailers.Status || "—"}</KvRow>;
 }

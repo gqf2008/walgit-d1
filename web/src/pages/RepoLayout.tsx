@@ -2,7 +2,7 @@ import { Suspense, createContext, useContext, useEffect, useMemo, useRef, useSta
 import { Link, NavLink, Outlet, useLocation, useParams } from "react-router-dom";
 import { api, type Refs } from "../api";
 import { useData } from "../data";
-import { inboxRefs } from "../issue-data";
+import { loadNamespaceCount } from "../issue-data";
 import { OptionalBoundary, RouteBoundary, Skeleton } from "../components/Loading";
 import { CloneSetup } from "../components/CloneSetup";
 import { TasksOverlay } from "../components/TasksOverlay";
@@ -69,14 +69,7 @@ function TabCount({ repo, kind }: { repo: string; kind: "issues" | "inbox" }) {
 }
 
 function TabCountValue({ repo, kind }: { repo: string; kind: "issues" | "inbox" }) {
-  const n = useData(`tabcount:${kind}:${repo}`, async () => {
-    const page =
-      kind === "issues"
-        ? await api.refsAll(repo, { prefix: "refs/issues", n: 1000 })
-        : await api.refsAll(repo, { prefix: "refs/inboxes", n: 1000 });
-    const rows = kind === "issues" ? page.refs : inboxRefs(page.refs);
-    return { count: rows.length, more: page.more };
-  }, 15_000);
+  const n = useData(`tabcount:${kind}:${repo}`, () => loadNamespaceCount(repo, kind), 15_000);
   return (
     <span className="counter">
       {n.count}

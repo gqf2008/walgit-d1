@@ -193,6 +193,17 @@ export function inboxRefs(refs: RefInfo[]): RefInfo[] {
   return refs.filter((r) => r.name.startsWith("refs/inboxes/"));
 }
 
+/** Exact namespace count for the tab badge and page heroes (one refs page). */
+export interface NamespaceCount {
+  count: number;
+  more: boolean;
+}
+
+export async function loadNamespaceCount(repo: string, kind: "issues" | "inbox"): Promise<NamespaceCount> {
+  const page = await api.refsAll(repo, { prefix: kind === "issues" ? "refs/issues" : "refs/inboxes", n: 1000 });
+  return { count: (kind === "issues" ? page.refs : inboxRefs(page.refs)).length, more: page.more };
+}
+
 /** One cheap request for the namespace: enough to paint names and the inbox
  * count before any per-inbox messages are loaded. */
 export async function loadInboxRefs(repo: string): Promise<InboxRefs> {

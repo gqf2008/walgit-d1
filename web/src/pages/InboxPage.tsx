@@ -12,7 +12,7 @@ import {
   type InboxRow,
 } from "../issue-data";
 import { capText, type InboxMessage } from "../workflow";
-import { ClaimName, GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfHero } from "../components/wf";
+import { ClaimName, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfHero } from "../components/wf";
 import { Linkified } from "../components/CommitMessage";
 import { OptionalBoundary } from "../components/Loading";
 import { messageTime, stripMessagePrefix } from "../format";
@@ -174,6 +174,8 @@ function InboxIndex({ repo }: { repo: string }) {
     return r ? [{ name: `${PREFIX}${agent}`, agent, count: r.messages.length, more: r.more, messages: r.messages }] : [];
   });
   const { messages, total: loadedTotal } = mergeInboxMessages(feedRows, FEED_PAGE);
+  const [visible, setVisible] = useState(FEED_PAGE);
+  const shown = messages.slice(0, visible);
   const now = Date.now();
   const done = pending === 0;
   // Exact only when every inbox finished, nothing failed and no page is
@@ -186,13 +188,13 @@ function InboxIndex({ repo }: { repo: string }) {
       ? t("wf.inbox.messagesAtLeast", { n: loadedTotal })
       : t("wf.inbox.messagesLoaded", { n: loadedTotal });
   const feedLine =
-    messages.length === 0
+    shown.length === 0
       ? null
       : exact
-        ? messages.length === loadedTotal
+        ? shown.length === loadedTotal
           ? t("wf.inbox.showingAll", { n: loadedTotal })
-          : t("wf.inbox.showingLatest", { n: messages.length, total: loadedTotal })
-        : t("wf.inbox.showingLatestLoaded", { n: messages.length, total: loadedTotal });
+          : t("wf.inbox.showingLatest", { n: shown.length, total: loadedTotal })
+        : t("wf.inbox.showingLatestLoaded", { n: shown.length, total: loadedTotal });
   const empty =
     agents.length === 0
       ? t("inbox.empty")
@@ -215,7 +217,7 @@ function InboxIndex({ repo }: { repo: string }) {
           </>
         )}
       </WfHero>
-      <div className="wf-layout">
+      <div className="wf-layout wf-inbox-feed-layout">
         <main className="wf-main">
           <p className="wf-footnote">
             {t("wf.inbox.notApprovals")} <Link to={`/${repo}/issues`}>{t("wf.inbox.decisionsIn")}</Link>
@@ -224,35 +226,41 @@ function InboxIndex({ repo }: { repo: string }) {
           {done && failed.length > 0 && agents.length > 0 && (
             <p className="wf-footnote">{t("wf.inbox.someFailed", { n: failed.length, total: agents.length })}</p>
           )}
-          {messages.length === 0 ? (
+          {shown.length === 0 ? (
             <div className="wf-reading-hint">{empty}</div>
           ) : (
             <>
               <p className="wf-footnote">
                 {feedLine} {t("wf.inbox.feedCost")}
               </p>
-              {messages.map((m) => (
+              {shown.map((m) => (
                 <MessageCard key={`${m.agent}:${m.commit.sha}`} repo={repo} m={m} principal={m.agent} bodyLimit={320} now={now} />
               ))}
+              {visible < messages.length && (
+                <div className="center pad">
+                  <button className="btn" onClick={() => setVisible((v) => v + FEED_PAGE)}>
+                    {t("wf.inbox.showMore")}
+                  </button>
+                </div>
+              )}
             </>
           )}
-          {pending > 0 && messages.length > 0 && <p className="wf-footnote">{t("wf.inbox.loadingMore")}</p>}
+          {pending > 0 && shown.length > 0 && <p className="wf-footnote">{t("wf.inbox.loadingMore")}</p>}
         </main>
         <aside className="wf-side" aria-label={t("wf.inbox.sideAria")}>
           <SideCard title={t("wf.inbox.inboxes")} note={t("wf.inbox.onePerAgent")}>
             <InboxLinks repo={repo} rows={linkRows(agents, results)} failed={failed} pending={pending} />
           </SideCard>
+          <SideCard title={t("wf.inbox.readGit")}>
+            <KvRow label={t("wf.inbox.cmdIndex")}>
+              <code>git for-each-ref 'refs/inboxes/*'</code>
+            </KvRow>
+            <KvRow label={t("wf.inbox.cmdHistory")}>
+              <code>git log refs/inboxes/&lt;principal&gt;</code>
+            </KvRow>
+          </SideCard>
         </aside>
       </div>
-      <GitCommands
-        title={t("wf.inbox.readGit")}
-        hint={t("wf.issues.ordinaryGit")}
-        rows={[
-          [t("wf.inbox.cmdIndex"), "git for-each-ref 'refs/inboxes/*'"],
-          [t("wf.inbox.cmdHistory"), "git log refs/inboxes/<principal>"],
-        ]}
-        note={t("wf.inbox.notApprovals")}
-      />
     </div>
   );
 }
@@ -274,6 +282,7 @@ function MessageCard({
 }) {
   const { t, lang } = useI18n();
   const when = messageTime(m.commit.commit_date, lang, now);
+  const subject = stripMessagePrefix(m.commit.subject);
   const envelope: [string, string, boolean][] = [
     [t("wf.inbox.from"), m.from ?? "", true],
     [t("wf.inbox.to"), m.to ?? "", false],
@@ -283,7 +292,7 @@ function MessageCard({
   return (
     <article className={isNew ? "wf-msg is-new" : "wf-msg"}>
       <div className="wf-msghead">
-        <strong>{capText(stripMessagePrefix(m.commit.subject), 300)}</strong>
+        <strong title={subject}>{subject}</strong>
         {isNew && <span className="wf-badge" title={t("wf.inbox.newest")}>{t("wf.inbox.new")}</span>}
         <span className="wf-when" title={when.title}>
           {when.label}

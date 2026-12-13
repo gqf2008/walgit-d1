@@ -2,8 +2,9 @@ import { useState, useTransition, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadIssuePage } from "../issue-data";
+import { loadIssuePage, loadNamespaceCount } from "../issue-data";
 import { capText, filterIssues, issueDot, sortIssuesNewestFirst, type IssueDerived } from "../workflow";
+import { OptionalBoundary } from "../components/Loading";
 import { ClaimName, GitCommands, KindPill, RefChip, Seg, SectionHead, Sep, WfBadge, WfHero } from "../components/wf";
 import { relTime } from "../format";
 import { IssueRecord } from "./IssueRecord";
@@ -121,6 +122,13 @@ function IssueRow({ d, repo }: { d: IssueDerived; repo: string }) {
   );
 }
 
+/** The tab's exact refs count, not the loaded page size. */
+function IssueCount({ repo }: { repo: string }) {
+  const { t } = useI18n();
+  const n = useData(`tabcount:issues:${repo}`, () => loadNamespaceCount(repo, "issues"), 15_000);
+  return <span>{t("wf.issues.count", { n: n.more ? `${n.count}+` : n.count })}</span>;
+}
+
 function IssueList({ repo }: { repo: string }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
@@ -148,7 +156,9 @@ function IssueList({ repo }: { repo: string }) {
         <KindPill>{t("refbar.kind.ref")}</KindPill>
         <RefChip value="refs/issues/*" />
         <Sep />
-        <span>{t("wf.issues.count", { n: rowsAll.length })}</span>
+        <OptionalBoundary loading={<span>…</span>} error={<span>—</span>}>
+          <IssueCount repo={repo} />
+        </OptionalBoundary>
         <Sep />
         <span>{t("wf.issues.tagline")}</span>
       </WfHero>

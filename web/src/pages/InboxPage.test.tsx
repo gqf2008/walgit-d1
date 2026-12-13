@@ -176,6 +176,8 @@ describe("InboxPage", () => {
     expect(screen.getByText("wf.inbox.messageId: m-1")).toBeTruthy();
     expect(screen.getByText("wf.inbox.replyTo: m-0")).toBeTruthy();
     expect(screen.getByText("Looks good.")).toBeTruthy();
+    // Display strips the generated prefix; the tooltip keeps the display text.
+    expect(screen.getByText("special message").getAttribute("title")).toBe("special message");
     // Complete fixture: "all 6", not "latest 6 of 6".
     expect(screen.getByText("wf.inbox.messagesTotal:6")).toBeTruthy();
     expect(screen.getByText(/wf\.inbox\.showingAll:6/)).toBeTruthy();

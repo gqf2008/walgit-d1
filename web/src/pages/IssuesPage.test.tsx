@@ -27,7 +27,10 @@ const fixture = vi.hoisted(() => ({
 }));
 
 vi.mock("./RepoLayout", () => ({ useRepo: () => ({ full: "o/r" }) }));
-vi.mock("../data", () => ({ useData: () => fixture.first }));
+vi.mock("../data", () => ({
+  // The hero count comes from the tab's refs count, not the loaded rows.
+  useData: (key: string) => (key.startsWith("tabcount:issues") ? { count: 3, more: false } : fixture.first),
+}));
 vi.mock("../issue-data", () => ({
   loadIssuePage: (_repo: string, after?: string) => {
     fixture.calls.push(after);
@@ -96,7 +99,8 @@ describe("IssuesPage", () => {
     fixture.first.refMore = true;
     fixture.second.refMore = false;
     renderPage();
-    expect(screen.getByText("wf.issues.count:2")).toBeTruthy();
+    // Two loaded rows, but the hero reports the exact refs count (3).
+    expect(screen.getByText("wf.issues.count:3")).toBeTruthy();
     fireEvent.click(screen.getByText("commits.older"));
     expect(await screen.findByText("third title")).toBeTruthy();
     // each row exactly once: the first page is not re-prepended
