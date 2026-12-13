@@ -1646,7 +1646,7 @@ table.kv.compact td { padding: 2px 0; }
 .commit-timeline .box::before {
   content: "";
   position: absolute;
-  left: 33px;
+  left: 32px;
   top: 0;
   bottom: 0;
   width: 2px;
@@ -1667,7 +1667,7 @@ table.kv.compact td { padding: 2px 0; }
   .commit-timeline .commit-row { padding-left: 42px; }
   .commit-timeline .commit-day { padding-left: 42px; }
   .commit-timeline .commit-day::before { left: 26px; }
-  .commit-timeline .box::before { left: 26px; }
+  .commit-timeline .box::before { left: 25px; }
   .commit-timeline .commit-row .avatar { left: 12px; }
 }
 
@@ -2282,14 +2282,13 @@ a.wf-sha:hover {
    avatars) */
 .wf-commits {
   position: relative;
-}
-.wf-commits {
   padding: 16px 16px 4px;
 }
 .wf-commits::before {
   content: "";
   position: absolute;
-  left: 33px;
+  /* 2px line starting at 32 centres on the 34px avatar at 16 + 17. */
+  left: 32px;
   top: 16px;
   bottom: 4px;
   width: 2px;
@@ -2299,9 +2298,9 @@ a.wf-sha:hover {
   .wf-commits {
     padding: 12px 10px 2px;
   }
-  /* 28px avatar in a 36px track centred at 10 + 14. */
+  /* 28px avatar in a 36px track centred at 10 + 14; line centre 24. */
   .wf-commits::before {
-    left: 24px;
+    left: 23px;
     top: 12px;
     bottom: 2px;
   }
@@ -2505,13 +2504,12 @@ a.wf-sha:hover {
 }
 
 .wf-inbox-feed-layout {
-  grid-template-areas: "main side";
+  /* Feed-only composition: rail left / feed right; the DOM is rail-first too,
+     so visual and focus order agree at every breakpoint. */
+  grid-template-columns: 296px minmax(0, 1fr);
 }
-.wf-inbox-feed-layout .wf-main { grid-area: main; }
-.wf-inbox-feed-layout .wf-side { grid-area: side; }
 @media (max-width: 900px) {
-  /* Feed-only: the DOM is rail-first; stacking keeps rail first for focus and sight. */
   .wf-inbox-feed-layout {
-    grid-template-areas: "side" "main";
+    grid-template-columns: 1fr;
   }
 }

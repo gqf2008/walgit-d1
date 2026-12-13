@@ -271,6 +271,8 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
               <div>
                 {confirmed && mergeWhen ? (
                   <strong title={mergeWhen.title}>{t("wf.record.confirmedAt", { time: mergeWhen.label })}</strong>
+                ) : d.decision.state === "confirmed" ? (
+                  <span className="muted small">{t("wf.record.confirmedNoDate")}</span>
                 ) : (
                   <span className="muted small">{t("wf.record.notConfirmed")}</span>
                 )}

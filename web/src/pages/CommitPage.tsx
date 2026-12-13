@@ -7,7 +7,7 @@ import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
 import { loadBranchTip, loadIssueRecord } from "../issue-data";
 import { loadNotesRefs } from "../notes";
-import { capText, eventOf, parseSubject, sameOid } from "../workflow";
+import { capText, eventOf, parseSubject, sameOid, trailerOf } from "../workflow";
 import { Box } from "../components/Layout";
 import { Avatar } from "../components/CommitRow";
 import { Linkified } from "../components/CommitMessage";
@@ -247,10 +247,7 @@ function RelatedCard({ repo, id, sha }: { repo: string; id: string | null; sha: 
 export function RelatedCi({ repo, id, sha }: { repo: string; id: string; sha: string }) {
   const { t } = useI18n();
   const record = useData(`issue-record:${repo}:${id}`, () => loadIssueRecord(repo, id, 100), 15_000);
-  const ci = record.commits.map(eventOf).find((e) => {
-    if (e.kind !== "ci") return false;
-    return sameOid(sha, e.trailers.Commit);
-  });
+  const ci = record.commits.map(eventOf).find((e) => e.kind === "ci" && sameOid(sha, trailerOf(e, "Commit")));
   if (!ci) return null;
   return <KvRow label={t("wf.commit.ci")}>{ci.trailers.Conclusion || ci.trailers.Status || "—"}</KvRow>;
 }

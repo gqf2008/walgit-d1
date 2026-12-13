@@ -36,9 +36,6 @@ export async function loadBranchPage(repo: string, n = 50): Promise<{ refs: RefI
   return { refs: page.refs, more: page.more };
 }
 
-export async function loadBranchList(repo: string, n = 50): Promise<RefInfo[]> {
-  return (await loadBranchPage(repo, n)).refs;
-}
 
 /** `refs/heads/<branch>` tip, or null when the branch does not exist. A 401 /
  * 5xx still surfaces (only a genuine 404 means "absent"). */
