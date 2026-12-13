@@ -10,6 +10,11 @@ serves no MCP endpoint (D72). The `walgit` binary is for the local, privileged
 acts (keys, fold, host operations), never a second way to talk to the host. No
 interactive steps anywhere.
 
+> New work uses the git-native workflow in the walgit repository's
+> `skills/workflow/SKILL.md` (D74/D76): code on `feat/<id>`, records on
+> `refs/issues/<id>`, messages on `refs/inboxes/<principal>`. The `wg collab` /
+> `refs/collab/*` lane below remains available until the next release.
+
 ## Quick start — identity → roles → worktree → collaboration
 
 Everything in this section runs as-is; it is the short path. The normative

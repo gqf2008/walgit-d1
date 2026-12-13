@@ -1,0 +1,41 @@
+# Default workflow stages and feedback edges.
+#
+# This file is GUIDANCE, not an enforced state machine: no hook, server rule
+# or helper reads it to block a transition. The Leader decides which earlier
+# results remain usable after a change. See skills/workflow/SKILL.md §8.
+
+version = 1
+
+# Acceptance is the Leader's merge decision, not a fourth stage.
+acceptance = "leader"
+
+# Stage order. A docs-only item may skip implement (no code branch).
+stages = ["design", "implement", "verify"]
+
+# Forward edges: the normal path.
+[[advance]]
+from = "design"
+to = "implement"
+when = "design.md records the requirements and acceptance criteria"
+
+[[advance]]
+from = "implement"
+to = "verify"
+when = "the final code tip M exists after the Leader's main-in merge"
+
+# Feedback edges: reopen an earlier stage by appending a new artifact or code
+# commit with a Supersedes trailer. The new target needs its own review.
+[[feedback]]
+from = "verify"
+to = "implement"
+when = "the latest review on M is request-changes or CI on M fails"
+
+[[feedback]]
+from = "verify"
+to = "design"
+when = "the acceptance criteria change; append a new design.md with Supersedes"
+
+[[feedback]]
+from = "implement"
+to = "design"
+when = "implementation exposes a requirement gap; append a new design.md with Supersedes"
