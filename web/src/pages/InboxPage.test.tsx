@@ -209,7 +209,7 @@ describe("InboxPage", () => {
     expect(screen.getByText("Looks good.")).toBeTruthy();
     expect(screen.getAllByText(/\(wf\.claim\)/).length).toBe(2);
     // The newest message alone carries the mock's badge and left accent.
-    expect(screen.getByText("wf.inbox.new")).toBeTruthy();
+    expect(screen.getByText("wf.inbox.new").getAttribute("title")).toBe("wf.inbox.newest");
     expect(document.querySelectorAll(".wf-msg.is-new")).toHaveLength(1);
     // Absolute time with a full-timestamp tooltip, and the reading hint below.
     expect(document.querySelector(".wf-when")?.getAttribute("title")).toBeTruthy();
