@@ -1072,3 +1072,51 @@
     helpers remain pilot tooling on `feat/d1-migration`; they are not part of
     the release and the exporter is not merged under D75. The helpers may be
     proposed for main separately.
+
+- **D77** **The git-native workflow helpers and skill are promoted to main;
+  the D1 exporter stays pilot-only (Owner instruction, 2026-12-13).** The Owner
+  directed that the helper scripts and the workflow skill merge separately from
+  the exporter. Merged from `feat/d1-migration`: `scripts/work-record.sh`,
+  `scripts/agent-msg.sh`, `skills/workflow/SKILL.md`,
+  `workflow/pipeline.toml`, and a helpers-only
+  `scripts/tests/workflow-helpers-test.sh` wired into `just test`.
+  `scripts/d1-export.py` and the pilot's combined exporter test remain on
+  `feat/d1-migration`; D76's exporter disposition is unchanged, and the old
+  `refs/collab/*` data is untouched.
+  - **Panel.** Three independent non-author reviewers, two rounds. Round 1
+    produced two rejects: a fresh clone's documented fetch created only
+    remote-tracking refs while `log`/`read` read local refs; the fixed
+    `reviews/<stage>-<target>.md` path refused a second reviewer on the same
+    target; `--file` message bodies without a trailing newline could splice
+    envelope trailers; `--push ""` silently no-opped; the test ran in no gate;
+    and the skill was unreachable from the shipped guides. Round 2: all three
+    approve, no Critical/Important open.
+  - **Changes from the pilot artifacts.** Reads and the no-push parent fall
+    back to `refs/remotes/origin/{issues,inboxes}/<leaf>`; review findings are
+    per reviewer (`reviews/<stage>-<target>-<reviewer-slug>.md`); review/ci
+    targets must be a 7-64 hex commit; an empty `--push` is refused; lost-race
+    retries no longer treat a policy refusal as a race; a local ref ahead of
+    the remote fast-forwards while only true divergence is refused; the
+    post-push local update is CAS; message bodies are newline-normalized and a
+    final envelope-looking line (case-insensitive, optional space before `:`)
+    is refused; both helpers default `GIT_TERMINAL_PROMPT=0`; the scripts and
+    test are mode 100755.
+  - **Gate evidence.** `just warnings`, `just clippy` and `just e2e` green; the
+    helper suite green from a fresh clone (4 runs); `just sim` green except one
+    load-related sync-count assertion that passed alone; the wg unit content
+    ran 86 passed / 1 skipped from the compiled binary. A full local
+    `just test` could not complete because `zig build test` deadlocks on this
+    machine (WORKING_RULES) and the loaded host produced two documented
+    flakes; the branch changes no Rust or SPA code.
+  - **Follow-ups (minor, accepted).** agent-msg body normalization also drops
+    trailing blank lines; a final `---` divider can hide the envelope from
+    `git interpret-trailers` (not from the documented `%(trailers)` read);
+    `--file -` still means stdin; a non-Latin `--reviewer` cannot derive a
+    slug; same-reviewer re-review and `ci/<target>.md` remain one file per
+    target; stale remote locks retry before failing; `--supersedes` is not
+    shape-checked; the `just test` line has no `{{t5}}`; the Windows Git Bash
+    leg does not run the script; AGENTS §0/§1/§9 still describe the
+    transitional D1 flow; the skill does not restate the inbox leaf's
+    refname-safety; the spec on `docs/git-native-workflow-refs` still names
+    the old review path; and the tray skill registry does not ship
+    `skills/workflow`.
