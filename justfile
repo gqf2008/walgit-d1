@@ -164,9 +164,9 @@ test:
     {{t5}} cargo test --workspace --lib --bins
     {{t5}} just test-wildcard-crates
     {{t10}} just test-server-integration
-    just wg-test
     # Git-native workflow helpers (skills/workflow); hermetic, no wg.
     bash scripts/tests/workflow-helpers-test.sh
+    just wg-test
 
 # Smart-HTTP end-to-end against real git (≈ 20 s) — run when touching smart.rs/receive/upload-pack/wal.
 e2e *ARGS:
