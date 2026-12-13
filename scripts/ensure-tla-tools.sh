@@ -20,14 +20,22 @@ VERSION="v1.8.0"
 # 011267fc..., matching the release asset digest, the downloaded bytes and
 # Main-class tlc2.TLC. On 2026-12-01 the asset rolled to revision
 # faafd1753ce53f89ea378419a697cfd2c905f3b7 (Build-TimeStamp
-# 2026-12-01T20:18:16.968Z, Main-class tlc2.TLC). The digest below comes from
-# GitHub release asset 819078360 and matches the 4,512,282 downloaded bytes;
-# the official v1.8.0 tag resolves to the manifest revision, whose GitHub commit
-# signature is verified and which is 58 commits ahead of (zero behind) the old
-# pin. A mismatch still fails closed: inspect MANIFEST.MF, upstream commit
-# history and the release asset digest before changing it. Never accept an
-# unverified replacement automatically.
-SHA256="71c10e61d3ffe3b55549a9915142f5e2da106449d83119ee5418524ac719aae7"
+# 2026-12-01T20:18:16.968Z, Main-class tlc2.TLC); that pin came from GitHub
+# release asset 819078360 and matched the 4,512,282 downloaded bytes, and the
+# official v1.8.0 tag then resolved to the manifest revision, whose GitHub
+# commit signature was verified and which was 58 commits ahead of (zero behind)
+# the old pin. On 2026-12-13 the asset rolled again; the digest below comes
+# from release asset 871557598 (updated 2026-12-12T19:52:38Z) and matches the
+# 4,514,483 downloaded bytes. Its MANIFEST Build-TimeStamp is
+# 2026-12-12T19:48:19.720Z, Implementation-Version "2.0 2026-12-12",
+# Main-class tlc2.TLC and X-Git-Revision
+# 3ebc60cede06482dd9cd5e5718c759a0d95cea3d — the commit the official v1.8.0
+# tag resolves to (the API reports that commit unsigned; the release-asset
+# digest, the manifest and the downloaded bytes agree). A mismatch still fails
+# closed: inspect MANIFEST.MF, upstream commit history and the release asset
+# digest before changing it. Never accept an unverified replacement
+# automatically.
+SHA256="60f4f0a3d591b159868005c3a00c76859b4cd709a8a7817a414b6e9380f0875f"
 URL="https://github.com/tlaplus/tlaplus/releases/download/$VERSION/tla2tools.jar"
 
 # `command -v java` alone accepts macOS's /usr/bin/java stub, which exists but

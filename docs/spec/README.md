@@ -143,16 +143,27 @@ again: 2026-10-20 built `d2e1472` (digest `5bd7b64d...`), and 2026-10-24 built
 [`2ef2af8c767b76e5db5cba2878f027ac07aad36c`](https://github.com/tlaplus/tlaplus/commit/2ef2af8c767b76e5db5cba2878f027ac07aad36c).
 The 2026-10-25 pin was
 `d15655eeaff4b3f7b3d65c46b838bc0f35d131b2ef4b1e473689b62c98d4726f`, verified against the
-release asset, the downloaded bytes and the jar manifest (`X-Git-Revision: 2ef2af8`). The pin current as
-of 2026-12-02 is `71c10e61d3ffe3b55549a9915142f5e2da106449d83119ee5418524ac719aae7`, from the
+release asset, the downloaded bytes and the jar manifest (`X-Git-Revision: 2ef2af8`). The
+2026-12-02 pin was `71c10e61d3ffe3b55549a9915142f5e2da106449d83119ee5418524ac719aae7`, from the
 [release asset digest](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) for official asset
-819078360. It matches the 4,512,282 downloaded bytes and the jar manifest
+819078360. It matched the 4,512,282 downloaded bytes and the jar manifest
 (`Build-TimeStamp: 2026-12-01T20:18:16.968Z`, `Main-class: tlc2.TLC`,
-`X-Git-Revision: faafd1753ce53f89ea378419a697cfd2c905f3b7`). The official `v1.8.0` tag resolves to
-[`faafd1753ce53f89ea378419a697cfd2c905f3b7`](https://github.com/tlaplus/tlaplus/commit/faafd1753ce53f89ea378419a697cfd2c905f3b7),
-whose GitHub commit signature is verified; it is 58 commits ahead of and zero behind the previous
-`2ef2af8` revision. The first-batch matrix arms must be rerun after this re-pin; the remaining arms are
-exercised by `just spec` / `just spec-full` and are not claimed green by this document. This tag is
-rolling. A changed asset must fail checksum verification until provenance is reviewed and checks rerun.
+`X-Git-Revision: faafd1753ce53f89ea378419a697cfd2c905f3b7`). The official `v1.8.0` tag then resolved
+to [`faafd1753ce53f89ea378419a697cfd2c905f3b7`](https://github.com/tlaplus/tlaplus/commit/faafd1753ce53f89ea378419a697cfd2c905f3b7),
+whose GitHub commit signature was verified; it was 58 commits ahead of and zero behind the previous
+`2ef2af8` revision.
+
+The pin current as of 2026-12-13 is
+`60f4f0a3d591b159868005c3a00c76859b4cd709a8a7817a414b6e9380f0875f`, from the
+[release asset digest](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) for official asset
+871557598. It matches the 4,514,483 downloaded bytes and the jar manifest
+(`Build-TimeStamp: 2026-12-12T19:48:19.720Z`, `Implementation-Version: "2.0 2026-12-12"`,
+`Main-class: tlc2.TLC`, `X-Git-Revision: 3ebc60cede06482dd9cd5e5718c759a0d95cea3d`). The official
+`v1.8.0` tag resolves to
+[`3ebc60cede06482dd9cd5e5718c759a0d95cea3d`](https://github.com/tlaplus/tlaplus/commit/3ebc60cede06482dd9cd5e5718c759a0d95cea3d);
+the GitHub API reports that commit unsigned, so no signature verification is claimed. The first-batch
+matrix arms must be rerun after this re-pin; the remaining arms are exercised by `just spec` /
+`just spec-full` and are not claimed green by this document. This tag is rolling. A changed asset must
+fail checksum verification until provenance is reviewed and checks rerun.
 Historical state counts are not reused as new evidence. The runner does not substitute another checker,
 especially one without equivalent result, liveness and input semantics.
