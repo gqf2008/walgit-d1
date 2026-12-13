@@ -216,9 +216,10 @@ no merge.
 
 ```sh
 scripts/agent-msg.sh send bob --subject 'review request for w-01' \
-    (--body <text>|--file <path>) \
-    [--from <principal>] [--in-reply-to <message-id>] \
-    [--message-id <id>] [--push origin]
+    --body 'Please review the final tip M.' \
+    --from 'alice <alice@example.com>' --push origin
+# --file <path> replaces --body <text>; --in-reply-to <message-id> and
+# --message-id <id> are optional.
 
 scripts/agent-msg.sh read bob [--n 20]   # --n 0 shows all
 ```
@@ -240,9 +241,10 @@ Inboxes are messages only: never issue state, approvals or merge gates. Do not
 put a `Decision` trailer there. The helper is append-only and uses the same
 no-force push/retry discipline. `--message-id` defaults to a generated unique
 id. `AGENT_MSG_MAX_BYTES` (default 512 KiB) caps the body and
-`AGENT_MSG_RETRIES` (default 5) caps lost-race retries. The body must end with
-a newline; a final non-empty line that looks like `From:`, `To:`,
-`Message-ID:` or `Reply-To:` is refused as a trailer splice.
+`AGENT_MSG_RETRIES` (default 5) caps lost-race retries. The helper normalizes
+the body to end with one newline; a final non-empty line that looks like
+`From:`, `To:`, `Message-ID:` or `Reply-To:` (case-insensitive, optional
+whitespace before the colon) is refused as a trailer splice.
 
 ## 7. Read without the helper
 
