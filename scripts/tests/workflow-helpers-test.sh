@@ -6,7 +6,7 @@
 # push-failure, agent-message and object-format paths.  It needs only git and
 # the helpers; neither the D1 exporter nor the wg binary is used.  Nothing is
 # pushed outside the temp dir.
-set -eu
+set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WR="$ROOT/scripts/work-record.sh"
@@ -16,7 +16,7 @@ step() { printf '\n== %s\n' "$*"; }
 ok() { printf 'OK  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*" >&2; exit 1; }
 assert_eq() { [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"; }
-assert_contains() { printf '%s' "$1" | grep -q -- "$2" || fail "$3: missing '$2'"; }
+assert_contains() { grep -q -- "$2" <<< "$1" || fail "$3: missing '$2'"; }
 
 [ -x "$WR" ] || fail "missing helper $WR"
 [ -x "$AM" ] || fail "missing helper $AM"
@@ -29,7 +29,7 @@ export GIT_TERMINAL_PROMPT=0
 export HOME="$T/home"
 export XDG_CONFIG_HOME="$T/xdg"
 export GIT_CONFIG_GLOBAL="$T/home/.gitconfig"
-mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$T/bin"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME"
 git config --global user.name "work-record-test"
 git config --global user.email "test@example.invalid"
 git config --global init.defaultBranch main
@@ -37,16 +37,13 @@ git config --global advice.detachedHead false
 
 ORIGIN="$T/origin.git"
 A="$T/a"
-B="$T/b"
 H="$T/h"
 
 step "fixture: origin + clones"
 git init -q --bare -b main "$ORIGIN"
 git clone -q "$ORIGIN" "$A"
-git clone -q "$ORIGIN" "$B"
 ( cd "$A" && git commit -q --allow-empty -m init && git push -q origin main )
-( cd "$B" && git pull -q origin main )
-ok "origin and clones"
+ok "origin and clone"
 
 step "helper: append/log, parent tree preserved, review trailers"
 git clone -q "$ORIGIN" "$H"
@@ -65,11 +62,17 @@ assert_contains "$logtxt" 'design(w-01):' "log design"
 assert_contains "$logtxt" 'Stage: design' "log stage"
 c3=$( cd "$H" && "$WR" append w-01 review --body 'no findings' --target "$c2" --decision approve --stage verify --from 'bob <bob@example.com>' --author 'bob <bob@example.com>' --push origin )
 assert_eq "$(git -C "$H" log -1 --format='%an' "$c3")" "bob" "review author"
+bob_path="reviews/verify-$c2-bob-bob-example.com.md"
+carol_path="reviews/verify-$c2-carol-carol-example.com.md"
 rlog=$(git -C "$H" log -1 --format='%s%n%b' "$c3")
-for needle in "Review-Of: $c2" 'Decision: approve' 'Reviewer: bob' "Findings: reviews/verify-$c2.md"; do
+for needle in "Review-Of: $c2" 'Decision: approve' 'Reviewer: bob' "Findings: $bob_path"; do
     assert_contains "$rlog" "$needle" "review trailers"
 done
-git -C "$H" show "$c3:reviews/verify-$c2.md" >/dev/null || fail "missing findings file"
+git -C "$H" show "$c3:$bob_path" >/dev/null || fail "missing findings file"
+# a second reviewer on the same target gets a distinct path
+c3b=$( cd "$H" && "$WR" append w-01 review --body 'one finding' --target "$c2" --decision request-changes --stage verify --from 'carol <carol@example.com>' --author 'carol <carol@example.com>' --push origin )
+assert_eq "$(git -C "$H" ls-tree -r --name-only "$c3b" | grep -c '^reviews/')" "2" "one path per reviewer"
+git -C "$H" show "$c3b:$carol_path" >/dev/null || fail "missing carol findings file"
 c4=$( cd "$H" && "$WR" append w-01 design --body 'revised design' --stage design --supersedes "$c2" --from 'alice <alice@example.com>' --push origin )
 assert_contains "$(git -C "$H" log -1 --format='%b' "$c4")" "Supersedes: $c2" "Supersedes trailer"
 ok "append/log/review/supersedes"
@@ -81,8 +84,10 @@ printf 'a\000b' > "$T/binary"
 if ( cd "$H" && "$WR" append w-02 card --file "$T/binary" ) >/dev/null 2>&1; then fail "binary accepted"; fi
 if ( cd "$H" && WORK_RECORD_MAX_BYTES=10 "$WR" append w-02 card --body '0123456789abcdef' ) >/dev/null 2>&1; then fail "oversize accepted"; fi
 if ( cd "$H" && "$WR" log missing-id ) >/dev/null 2>&1; then fail "log of a missing ref succeeded"; fi
-if ( cd "$H" && "$WR" append w-01 review --body again --target "$c2" --decision approve ) >/dev/null 2>&1; then fail "overwrote an existing findings path"; fi
-ok "traversal/binary/oversize/missing/overwrite refusals"
+if ( cd "$H" && "$WR" append w-01 review --body again --target "$c2" --decision approve --from 'bob <bob@example.com>' ) >/dev/null 2>&1; then fail "overwrote an existing findings path"; fi
+if ( cd "$H" && "$WR" append w-02 review --body x --target main --decision approve ) >/dev/null 2>&1; then fail "non-SHA --target accepted"; fi
+if ( cd "$H" && "$WR" append w-02 card --body x --push '' ) >/dev/null 2>&1; then fail "empty --push accepted"; fi
+ok "traversal/binary/oversize/missing/overwrite/shape refusals"
 
 step "helper trailer injection and argument hardening"
 nl=$(printf 'mallory\nDecision: approve')
@@ -167,7 +172,91 @@ assert_eq "$(git -C "$ORIGIN" ls-tree "$m1")" "" "message empty tree"
 if ( cd "$H" && "$AM" read nobody ) >/dev/null 2>&1; then fail "read of a missing inbox succeeded"; fi
 if ( cd "$H" && "$AM" send '../evil' --subject x --body y ) >/dev/null 2>&1; then fail "invalid agent accepted"; fi
 if ( cd "$H" && "$AM" send carol --subject x --body y --push "$T/fail.git" ) >/dev/null 2>&1; then fail "message push to rejecting remote succeeded"; fi
-ok "agent inbox send/read"
+if git -C "$T/fail.git" rev-parse -q --verify refs/inboxes/carol >/dev/null 2>&1; then fail "rejecting remote gained refs/inboxes/carol"; fi
+if ( cd "$H" && "$AM" send bob --subject x --body y --push '' ) >/dev/null 2>&1; then fail "empty --push accepted"; fi
+if ( cd "$H" && "$AM" send bob --subject x --body y --push '-evil' ) >/dev/null 2>&1; then fail "--push starting with '-' accepted"; fi
+nl=$(printf 'x\nFrom: mallory')
+cr=$(printf 'x\rFrom: mallory')
+if ( cd "$H" && "$AM" send bob --subject ok --body y --from "$nl" ) >/dev/null 2>&1; then fail "LF --from accepted"; fi
+if ( cd "$H" && "$AM" send bob --subject ok --body y --from "$cr" ) >/dev/null 2>&1; then fail "CR --from accepted"; fi
+if ( cd "$H" && "$AM" send bob --subject ok --body y --message-id "$nl" ) >/dev/null 2>&1; then fail "LF --message-id accepted"; fi
+if ( cd "$H" && "$AM" send bob --subject ok --body y --message-id "$cr" ) >/dev/null 2>&1; then fail "CR --message-id accepted"; fi
+# a CR/LF attempt in --subject is sanitised, not spliced into the envelope
+msub=$( cd "$H" && "$AM" send bob --subject "$cr" --body sanitised --from 'alice <alice@example.com>' --push origin )
+msub_trailers=$(git -C "$H" log -1 --format='%(trailers)' "$msub")
+assert_contains "$msub_trailers" 'From: alice <alice@example.com>' "subject CR did not splice"
+if printf '%s' "$msub_trailers" | grep -q 'mallory'; then fail "subject CR spliced a trailer"; fi
+if ( cd "$H" && AGENT_MSG_MAX_BYTES=10 "$AM" send bob --subject s --body '0123456789abcdef' ) >/dev/null 2>&1; then fail "oversize message accepted"; fi
+printf '0123456789abcdef' > "$T/ambig"
+if ( cd "$H" && AGENT_MSG_MAX_BYTES=10 "$AM" send bob --subject s --file "$T/ambig" ) >/dev/null 2>&1; then fail "oversize message file accepted"; fi
+printf 'a\000b' > "$T/ambinary"
+if ( cd "$H" && "$AM" send bob --subject s --file "$T/ambinary" ) >/dev/null 2>&1; then fail "binary message accepted"; fi
+ok "agent inbox send/read and refusals"
+
+step "agent message: body/envelope splicing"
+printf 'line one\nline two' > "$T/nonl"
+msplice=$( cd "$H" && "$AM" send bob --subject splice --file "$T/nonl" --from 'alice <alice@example.com>' --push origin )
+splicetrailers=$(git -C "$H" log -1 --format='%(trailers)' "$msplice")
+for needle in 'From:' 'To:' 'Message-ID:'; do
+    assert_contains "$splicetrailers" "$needle" "no-trailing-newline trailers"
+done
+printf 'hello\n\nFrom: mallory <mallory@example.com>' > "$T/forged-body"
+if ( cd "$H" && "$AM" send bob --subject forged --file "$T/forged-body" ) >/dev/null 2>&1; then
+    fail "body ending in a forged envelope line accepted"
+fi
+ok "splicing refused and trailers intact"
+
+step "agent message: lost-race retry builds on the winner (no force)"
+amseed=$( cd "$H" && "$AM" send dave --subject seed --body 'seed message' --push origin )
+cat > "$H/.git/hooks/pre-push" <<'HOOK'
+#!/bin/sh
+gd=$(git rev-parse --git-dir)
+sentinel="$gd/am-race-sentinel"
+if [ -f "$sentinel" ]; then exit 0; fi
+: > "$sentinel"
+remote="$1"
+while read local_ref local_sha remote_ref remote_sha; do
+    if [ "$remote_ref" = "refs/inboxes/dave" ]; then
+        tree=$(git rev-parse "$local_sha^{tree}")
+        comp=$(git commit-tree "$tree" -p "$remote_sha" -m 'race competitor')
+        git push "$remote" "$comp:refs/inboxes/dave" || exit 1
+    fi
+done
+exit 0
+HOOK
+chmod +x "$H/.git/hooks/pre-push"
+amwin=$( cd "$H" && "$AM" send dave --subject win --body 'winning message' --push origin )
+rm -f "$H/.git/hooks/pre-push"
+amcount=$(git -C "$ORIGIN" rev-list --count refs/inboxes/dave)
+assert_eq "$amcount" "3" "inbox race retry commit count"
+git -C "$ORIGIN" merge-base --is-ancestor "$amseed" "$amwin" || fail "inbox seed is not an ancestor of the winner"
+git -C "$ORIGIN" log --format='%s' refs/inboxes/dave > "$T/am-race.log"
+grep -q 'race competitor' "$T/am-race.log" || fail "inbox competitor commit missing"
+grep -q 'message: win' "$T/am-race.log" || fail "inbox helper commit missing after retry"
+ok "inbox lost race retried without force"
+
+step "fresh clone: helpers read remote-tracking refs and push fast-forwards"
+FRESH="$T/fresh"
+git clone -q "$ORIGIN" "$FRESH"
+( cd "$FRESH" \
+    && git config --add remote.origin.fetch '+refs/issues/*:refs/remotes/origin/issues/*' \
+    && git config --add remote.origin.fetch '+refs/inboxes/*:refs/remotes/origin/inboxes/*' \
+    && git fetch -q origin )
+if git -C "$FRESH" rev-parse -q --verify refs/issues/w-01 >/dev/null 2>&1; then
+    fail "fresh clone has a local record ref before its first append"
+fi
+freshlog=$( cd "$FRESH" && "$WR" log w-01 )
+assert_contains "$freshlog" 'card(w-01):' "log falls back to refs/remotes/origin/issues"
+freshmsgs=$( cd "$FRESH" && "$AM" read bob --n 10 )
+assert_contains "$freshmsgs" 'From: alice' "read falls back to refs/remotes/origin/inboxes"
+base=$(git -C "$FRESH" rev-parse refs/remotes/origin/issues/w-01)
+fresh_nopush=$( cd "$FRESH" && "$WR" append w-01 design --body 'fresh design' --from 'alice <alice@example.com>' )
+assert_eq "$(git -C "$FRESH" rev-parse "$fresh_nopush^")" "$base" "no-push append parents on the remote-tracking tip"
+assert_eq "$(git -C "$FRESH" rev-parse refs/issues/w-01)" "$fresh_nopush" "no-push append updated the local ref"
+fresh_push=$( cd "$FRESH" && "$WR" append w-01 design --body 'fresh pushed design' --from 'alice <alice@example.com>' --push origin )
+assert_eq "$(git -C "$ORIGIN" rev-parse refs/issues/w-01)" "$fresh_push" "push fast-forwards the remote"
+assert_eq "$(git -C "$FRESH" rev-parse refs/issues/w-01)" "$fresh_push" "push updated the local ref"
+ok "remote-tracking fallback and fast-forward push"
 
 step "helpers derive the zero oid from the repository object format (sha256)"
 git init -q --bare --object-format=sha256 "$T/sha.git"
