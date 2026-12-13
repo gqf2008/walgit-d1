@@ -48,8 +48,14 @@ nested="$(find crates/*/tests -mindepth 2 -name '*.rs' -not -name 'mod.rs' 2>/de
 # the lane's removal loud.
 grep -qE '^[[:space:]]*cargo test -p walgit-server \{\{SERVER_TESTS\}\}[[:space:]]*$' justfile \
     || die "test-server-integration no longer interpolates SERVER_TESTS on its own line — the single source became decorative"
-grep -qE '^[[:space:]]*cd wg && GIT_CONFIG_NOSYSTEM=1 zig build test[[:space:]]*$' justfile \
-    || die 'wg-test no longer runs `GIT_CONFIG_NOSYSTEM=1 zig build test` on its own line — the single source became decorative'
+grep -qE '^[[:space:]]*cd wg && GIT_CONFIG_NOSYSTEM=1 zig build test-bin[[:space:]]*$' justfile \
+    || die 'wg-test no longer builds the test binary (`zig build test-bin`) on its own line — the single source became decorative'
+# The direct run is the one intentional `{{t10}}` line: Zig 0.17's `zig build
+# test` runner deadlocks (WORKING_RULES), so the gate runs the installed binary.
+# It is reached only through `just test` on ubuntu/wsl; the windows leg never
+# invokes wg-test, so the probe never resolves to System32's timeout.exe there.
+grep -qE '^[[:space:]]*cd wg && GIT_CONFIG_NOSYSTEM=1 \{\{t10\}\} \./zig-out/bin/wg-test[[:space:]]*$' justfile \
+    || die 'wg-test no longer runs ./zig-out/bin/wg-test directly on its own line — the single source became decorative'
 grep -qE '^[[:space:]]*(bash )?scripts/wg-e2e\.sh[[:space:]]*$' justfile \
     || die "wg-e2e no longer runs the script on its own line — the single source became decorative"
 grep -qE '^[[:space:]]*cargo test \{\{WILDCARD_TEST_PKGS\}\} --tests[[:space:]]*$' justfile \
