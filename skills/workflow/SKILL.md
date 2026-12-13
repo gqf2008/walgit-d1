@@ -3,7 +3,7 @@ name: workflow
 description: "Work a walgit item on plain Git: code on feat/<id>, design/review/CI evidence on refs/issues/<id>, agent messages on refs/inboxes/<principal>. Use when starting, appending to, reviewing, or reading a work item without the D1/wg layer; commands scripts/work-record.sh and scripts/agent-msg.sh plus ordinary git log/show/fetch/push."
 metadata:
   requires:
-    bins: ["git", "bash", "awk", "sed", "tr"]
+    bins: ["git", "bash", "awk", "sed", "tr", "mktemp", "od", "date", "cut", "grep", "wc", "cat", "sleep", "rm"]
   platform: "macOS / Linux / Windows (Git Bash)"
 ---
 
@@ -30,6 +30,12 @@ ref is never checked out and never merged. The helpers write it through a
 temporary index, so the product tree is untouched and you do not need a second
 worktree.
 
+The helpers read the local ref first; when it is absent they read
+`refs/remotes/origin/issues/<id>` or `refs/remotes/origin/inboxes/<principal>`,
+which the fetch refspec below maintains. A first append/send with no local ref
+parents on the remote-tracking tip; `git fetch origin
+'+refs/issues/*:refs/issues/*'` copies the refs locally instead.
+
 ### Clone / fetch once
 
 A normal clone only follows `refs/heads/*` and tags. Add the record and inbox
@@ -51,7 +57,7 @@ card.md                          # the item: title and description
 design.md                        # requirements and acceptance criteria
 verify.md                        # verification evidence
 accept.md                        # optional Leader acceptance note
-reviews/<stage>-<target-sha>.md  # review findings for one target
+reviews/<stage>-<target-sha>-<reviewer-slug>.md  # one file per reviewer
 ci/<target-sha>.md               # optional CI log summary
 ```
 
@@ -94,27 +100,40 @@ script_output="$(scripts/work-record.sh ...)"   # stdout: the new commit oid
 
 Kinds and destination paths:
 
-| kind | path | required flags |
+| kind | path | notes |
 | --- | --- | --- |
-| `card` | `card.md` | — |
-| `design` | `design.md` | — |
-| `verify` | `verify.md` | — |
-| `accept` | `accept.md` | — |
-| `artifact` | `<stage>.md` | `--stage` |
-| `review` | `reviews/<stage>-<target-sha>.md` | `--target`, `--decision` |
-| `ci` | `ci/<target-sha>.md` | `--target`, `--conclusion` |
+| `card` | `card.md` | rewrites the path |
+| `design` | `design.md` | rewrites; revisions use `--supersedes` |
+| `verify` | `verify.md` | rewrites; revisions use `--supersedes` |
+| `accept` | `accept.md` | rewrites |
+| `artifact` | `<stage>.md` | `--stage` required (e.g. `--stage implement` for `implement.md`); rewrites |
+| `review` | `reviews/<stage>-<target-sha>-<reviewer-slug>.md` | `--target`; `--decision` defaults to `comment`; one file per reviewer |
+| `ci` | `ci/<target-sha>.md` | `--target`, `--conclusion`; one verdict per target |
+
+`--body <text>` or `--file <path>` is required for every kind. `card`,
+`design`, `verify`, `accept` and `artifact` rewrite their fixed path on each
+append (use `--supersedes` to record a revision). `review` and `ci` refuse an
+existing same-path record: a different reviewer of the same target is a new
+file, while the same reviewer and target is refused.
 
 Rules the helper enforces:
 
 - the parent tree is preserved; only the named path is added;
-- `review` and `ci` refuse to overwrite an existing target-named path (a new
-  target means a new file);
+- `review` and `ci` refuse to overwrite an existing same-path record (a new
+  target or a different reviewer is a new file);
+- `--target` is a 7-64 hex commit sha, never a branch name;
 - `..`, absolute paths, binary documents (NUL) and documents over the size
   cap (default 512 KiB, `WORK_RECORD_MAX_BYTES`) are refused;
 - a published record commit is never rewritten; `--push` fetches the remote
   tip, builds on it, pushes **without force**, and retries a lost race with
-  bounded backoff (`WORK_RECORD_RETRIES`, default 5);
-- any push failure exits non-zero.
+  bounded backoff (`WORK_RECORD_RETRIES`, default 5). Only a
+  non-fast-forward/stale race is retried; a policy refusal is not;
+- a local ref that is ahead of the remote is built on, so the push
+  fast-forwards; only true divergence (unpublished commits on both sides) is
+  refused;
+- any push failure exits non-zero. The bookkeeping refs
+  `refs/work-record/remote/<id>` (and `refs/inbox-msg/remote/inbox` for
+  messages) are safe to prune.
 
 The helper writes these trailers, with `Stage` and `Agent` on every commit:
 
@@ -124,7 +143,7 @@ review(w-01): approve final tip
 Review-Of: <target sha>
 Decision: approve
 Reviewer: bob <bob@example.com>
-Findings: reviews/verify-<target sha>.md
+Findings: reviews/verify-<target sha>-<reviewer-slug>.md
 Stage: verify
 Agent: bob <bob@example.com>
 ```
@@ -179,12 +198,13 @@ The Leader (only) runs the final merge:
 
 ```sh
 git fetch origin
-git switch feat/w-01
-git merge origin/main            # resolve, run the gates, push the new tip M
+git switch -c feat/w-01 --track origin/feat/w-01
+git merge origin/main            # resolve, run the gates, push the new tip
 git push origin feat/w-01
+M=$(git rev-parse origin/feat/w-01)
 # re-read the latest review/CI on M, then:
 git switch main && git pull --ff-only
-git merge --ff-only M
+git merge --ff-only "$M"
 git push origin main
 scripts/work-record.sh append w-01 accept --body 'Merged as M.' --push origin
 ```
@@ -196,11 +216,11 @@ no merge.
 
 ```sh
 scripts/agent-msg.sh send bob --subject 'review request for w-01' \
-    --body 'Please review the final tip M.' \
-    --from 'alice <alice@example.com>' [--in-reply-to <message-id>] \
-    [--push origin]
+    (--body <text>|--file <path>) \
+    [--from <principal>] [--in-reply-to <message-id>] \
+    [--message-id <id>] [--push origin]
 
-scripts/agent-msg.sh read bob [--n 20]
+scripts/agent-msg.sh read bob [--n 20]   # --n 0 shows all
 ```
 
 Each message is an empty-tree commit with the envelope in trailers:
@@ -218,7 +238,11 @@ Reply-To: <optional parent message-id>
 
 Inboxes are messages only: never issue state, approvals or merge gates. Do not
 put a `Decision` trailer there. The helper is append-only and uses the same
-no-force push/retry discipline.
+no-force push/retry discipline. `--message-id` defaults to a generated unique
+id. `AGENT_MSG_MAX_BYTES` (default 512 KiB) caps the body and
+`AGENT_MSG_RETRIES` (default 5) caps lost-race retries. The body must end with
+a newline; a final non-empty line that looks like `From:`, `To:`,
+`Message-ID:` or `Reply-To:` is refused as a trailer splice.
 
 ## 7. Read without the helper
 
@@ -229,6 +253,9 @@ git show refs/remotes/origin/issues/w-01:design.md
 git log --format='%h %s%n%b' refs/remotes/origin/inboxes/bob
 scripts/work-record.sh log w-01
 ```
+
+The helpers read the local ref first, then the `refs/remotes/origin/...` ref
+that the fetch refspec maintains.
 
 The WebUI opens the same data at
 `/commits/refs/issues/<id>` and `/commits/refs/inboxes/<principal>`
