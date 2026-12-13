@@ -177,6 +177,9 @@ just web-test        # SPA 改动时；另跑 just web-build
 - **唯一事实源**：每个跨团队请求开一张 D1 卡片（`refs/collab/*` 的 `issue`
   条目；镜像的 GitHub Issues 已停用，D46），至少写清：背景、期望结果、验收
   标准、负责人/团队、截止时间、相关链接（分支、commit、卡片线程）。
+  新工作按 D76 走 git-native（记录 `refs/issues/<id>`、消息
+  `refs/inboxes/<principal>`，见 `skills/workflow/SKILL.md`）；D1 卡片流程保留到
+  下一个 release。
 - **流程**：
   1. Leader 创建或指派卡片，指定 owner；状态变化以 `status` 条目留痕。
   2. 成员在独立 worktree 开发；提交信息引用卡片线程 id。

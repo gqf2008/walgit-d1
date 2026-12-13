@@ -14,6 +14,11 @@ serves smart HTTP, LFS, bundles and the web UI, local disk is a cache, there is 
 primary node. See the host's `/SKILL.md` for the *consumer* guide (clone recipes, HTTP API, collab lane);
 this skill is the *operator* guide.
 
+> New work uses the git-native workflow in `skills/workflow/SKILL.md`
+> (D74/D76): `refs/issues/<id>` for the record and `refs/inboxes/<principal>`
+> for messages. The `wg collab` / `refs/collab/*` lane remains available until
+> the next release.
+
 ## Downloads
 
 Release assets for every platform live at <https://github.com/gqf2008/walgit-d1/releases/latest>: the linux `.deb`,
