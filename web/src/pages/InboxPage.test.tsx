@@ -63,6 +63,21 @@ const fixture = vi.hoisted(() => {
         messages: [msg("6".repeat(40), "message: special message", "2026-12-11T12:45:00Z", "Special.", "alice", "svc.w_01@example%foo", "x-1")],
       },
     },
+    longInbox: {
+      more: false,
+      messages: Array.from({ length: 60 }, (_, i) =>
+        msg(
+          String(i).padStart(40, "0"),
+          `Long ${i}`,
+          new Date(Date.UTC(2026, 11, 10, 0, i)).toISOString(),
+          "Body.",
+          "alice",
+          "alice",
+          `long-${i}`,
+        ),
+      ),
+    },
+    longMode: false,
     page1: {
       messages: [
         {
@@ -115,7 +130,10 @@ vi.mock("../issue-data", async (importOriginal) => {
     loadInboxRefs: () => Promise.resolve(fixture.refs),
     loadInboxMessages: (_repo: string, agent: string) => {
       if (fixture.failAll || fixture.failAgents.includes(agent)) return Promise.reject(new Error("boom"));
-      const inbox = (fixture.inboxes as Record<string, { messages: unknown[]; more: boolean }>)[agent];
+      const inbox =
+        fixture.longMode && agent === "alice"
+          ? fixture.longInbox
+          : (fixture.inboxes as Record<string, { messages: unknown[]; more: boolean }>)[agent];
       return inbox ? Promise.resolve(inbox) : Promise.reject(new Error("missing"));
     },
     loadMessages: (_repo: string, _agent: string, _n: number, skip = 0) => {
@@ -137,6 +155,7 @@ afterEach(() => {
   fixture.calls = [];
   fixture.failAgents = [];
   fixture.failAll = false;
+  fixture.longMode = false;
   vi.restoreAllMocks();
 });
 
@@ -189,6 +208,17 @@ describe("InboxPage", () => {
     // The "new" badge is detail-only, as in the mock.
     expect(screen.queryByText("wf.inbox.new")).toBeNull();
     expect(document.querySelector(".wf-msg.is-new")).toBeNull();
+  });
+
+  it("reveals more loaded messages and drops the control at exhaustion", async () => {
+    fixture.longMode = true;
+    renderAt("/");
+    await waitFor(() => expect(screen.getByText(/wf\.inbox\.showingLatest:50:64/)).toBeTruthy());
+    expect(document.querySelectorAll(".wf-msg")).toHaveLength(50);
+    fireEvent.click(screen.getByText("wf.inbox.showMore"));
+    await waitFor(() => expect(document.querySelectorAll(".wf-msg")).toHaveLength(64));
+    expect(screen.getByText(/wf\.inbox\.showingAll:64/)).toBeTruthy();
+    expect(screen.queryByText("wf.inbox.showMore")).toBeNull();
   });
 
   it("keeps the loaded messages and names failed inboxes when one fails", async () => {

@@ -1905,6 +1905,11 @@ table.kv.compact td { padding: 2px 0; }
   overflow-wrap: anywhere;
   min-width: 0;
 }
+.wf-kvrow .wf-kvval code {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+}
 
 /* summary cards (issue record) */
 .wf-summary {
@@ -2267,26 +2272,39 @@ a.wf-sha:hover {
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr);
   gap: 12px;
-  padding: 12px 14px;
-  border-top: 1px solid var(--border);
+  padding: 0 0 20px;
   align-items: start;
 }
-.wf-commit-row:first-child {
-  border-top: 0;
+.wf-commits .wf-commit-row:last-child {
+  padding-bottom: 6px;
 }
 /* avatar rail for the commits timeline (mockup: a vertical line through the
    avatars) */
 .wf-commits {
   position: relative;
 }
+.wf-commits {
+  padding: 16px 16px 4px;
+}
 .wf-commits::before {
   content: "";
   position: absolute;
-  left: 31px;
-  top: 10px;
-  bottom: 10px;
+  left: 33px;
+  top: 16px;
+  bottom: 4px;
   width: 2px;
   background: var(--border);
+}
+@media (max-width: 650px) {
+  .wf-commits {
+    padding: 12px 10px 2px;
+  }
+  /* 28px avatar in a 36px track centred at 10 + 14. */
+  .wf-commits::before {
+    left: 24px;
+    top: 12px;
+    bottom: 2px;
+  }
 }
 .wf-commits .wf-commit-row .avatar {
   position: relative;
@@ -2298,7 +2316,7 @@ a.wf-sha:hover {
   align-items: center;
   gap: 8px;
   margin: 4px 0 12px;
-  padding: 0 14px;
+  padding: 0;
   color: var(--muted);
   font-size: 11px;
   font-weight: 600;
@@ -2312,7 +2330,7 @@ a.wf-sha:hover {
   flex: 1;
 }
 .wf-day:first-child {
-  margin-top: 12px;
+  margin-top: 4px;
 }
 .wf-commit-line {
   display: flex;
@@ -2322,14 +2340,14 @@ a.wf-sha:hover {
   min-width: 0;
 }
 .wf-commit-meta {
-  color: var(--faint);
+  color: var(--muted);
   font-size: 12px;
   margin-top: 2px;
   overflow-wrap: anywhere;
 }
 .wf-commit-meta b {
-  color: var(--muted);
-  font-weight: 550;
+  color: var(--fg);
+  font-weight: 500;
 }
 .wf-commit-badges {
   display: flex;
@@ -2486,8 +2504,14 @@ a.wf-sha:hover {
   text-align: center;
 }
 
+.wf-inbox-feed-layout {
+  grid-template-areas: "main side";
+}
+.wf-inbox-feed-layout .wf-main { grid-area: main; }
+.wf-inbox-feed-layout .wf-side { grid-area: side; }
 @media (max-width: 900px) {
-  /* Feed-only: keep the Inboxes rail reachable above 50 message cards. */
-  .wf-inbox-page .wf-inbox-feed-layout .wf-main { order: 2; }
-  .wf-inbox-page .wf-inbox-feed-layout .wf-side { order: 1; }
+  /* Feed-only: the DOM is rail-first; stacking keeps rail first for focus and sight. */
+  .wf-inbox-feed-layout {
+    grid-template-areas: "side" "main";
+  }
 }

@@ -157,6 +157,8 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
   const review = d.review;
   const ciOk = !!d.ci && d.ci.onFinalTip && d.ci.conclusion.toLowerCase() === "success";
   const mergeWhen = d.decision.state === "confirmed" ? messageTime(d.decision.merge.commit.commit_date, lang) : null;
+  // A missing/invalid merge date must not render a green "Confirmed —".
+  const confirmed = mergeWhen !== null && mergeWhen.label !== "—";
 
   return (
     <>
@@ -263,11 +265,11 @@ export function IssueRecord({ repo, id }: { repo: string; id: string }) {
         <aside className="wf-side" aria-label={t("wf.record.sideAria")}>
           <SideCard title={t("wf.record.leaderDecision")}>
             <div className="wf-decision">
-              <span className={mergeWhen ? "wf-check" : "wf-check wf-check-muted"} aria-hidden="true">
-                {mergeWhen ? "✓" : "—"}
+              <span className={confirmed ? "wf-check" : "wf-check wf-check-muted"} aria-hidden="true">
+                {confirmed ? "✓" : "—"}
               </span>
               <div>
-                {mergeWhen ? (
+                {confirmed && mergeWhen ? (
                   <strong title={mergeWhen.title}>{t("wf.record.confirmedAt", { time: mergeWhen.label })}</strong>
                 ) : (
                   <span className="muted small">{t("wf.record.notConfirmed")}</span>

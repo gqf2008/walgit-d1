@@ -5,9 +5,9 @@ import { FileDiff } from "@pierre/diffs/react";
 import { api, ApiError } from "../api";
 import { useData } from "../data";
 import { useRepo } from "./RepoLayout";
-import { loadBranchTip, loadIssueEvents } from "../issue-data";
+import { loadBranchTip, loadIssueRecord } from "../issue-data";
 import { loadNotesRefs } from "../notes";
-import { capText, eventOf, parseSubject } from "../workflow";
+import { capText, eventOf, parseSubject, sameOid } from "../workflow";
 import { Box } from "../components/Layout";
 import { Avatar } from "../components/CommitRow";
 import { Linkified } from "../components/CommitMessage";
@@ -241,14 +241,15 @@ function RelatedCard({ repo, id, sha }: { repo: string; id: string | null; sha: 
   );
 }
 
-/** The issue ref's CI event for this exact commit, when one is recorded. */
-function RelatedCi({ repo, id, sha }: { repo: string; id: string; sha: string }) {
+/** The issue ref's CI event for this exact commit, when one is recorded.
+ * Reuses IssueRecord's exact cache key/loader so opening the record and the
+ * commit costs one fetch. */
+export function RelatedCi({ repo, id, sha }: { repo: string; id: string; sha: string }) {
   const { t } = useI18n();
-  const page = useData(`issue-events:${repo}:${id}:related`, () => loadIssueEvents(repo, id, 100, 0), 15_000);
-  const ci = page.commits.map(eventOf).find((e) => {
+  const record = useData(`issue-record:${repo}:${id}`, () => loadIssueRecord(repo, id, 100), 15_000);
+  const ci = record.commits.map(eventOf).find((e) => {
     if (e.kind !== "ci") return false;
-    const c = e.trailers.Commit;
-    return !!c && (sha.startsWith(c) || c.startsWith(sha));
+    return sameOid(sha, e.trailers.Commit);
   });
   if (!ci) return null;
   return <KvRow label={t("wf.commit.ci")}>{ci.trailers.Conclusion || ci.trailers.Status || "—"}</KvRow>;

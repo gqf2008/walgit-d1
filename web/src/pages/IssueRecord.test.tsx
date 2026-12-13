@@ -42,7 +42,13 @@ vi.mock("../issue-data", () => ({
   },
 }));
 vi.mock("../i18n", () => ({
-  useI18n: () => ({ t: (k: string, p?: Record<string, string | number>) => (p && p.n !== undefined ? `${k}:${p.n}` : k) }),
+  useI18n: () => ({
+    lang: "en",
+    t: (k: string, p?: Record<string, string | number>) => {
+      if (k === "wf.record.confirmedAt") return `Confirmed ${p?.time ?? ""}`;
+      return p ? Object.entries(p).reduce((s, [key, v]) => s.replaceAll(`{${key}}`, String(v)), k) : k;
+    },
+  }),
 }));
 
 afterEach(() => {
@@ -75,6 +81,21 @@ describe("IssueRecord", () => {
     }
     expect(fixture.calls).toEqual([2]);
     expect(screen.queryByText("commits.older")).toBeNull();
+  });
+
+  it("shows the absolute confirmation time and never green-confirms an invalid date", () => {
+    const valid = new Date(2026, 11, 11, 12, 4).toISOString();
+    fixture.first.commits = [commit("1".repeat(40), "merge_result(w-01): merged", valid)];
+    renderRecord();
+    expect(screen.getByText(/Confirmed Dec 11, 12:04/)).toBeTruthy();
+    expect(document.querySelector(".wf-check:not(.wf-check-muted)")).toBeTruthy();
+
+    cleanup();
+    fixture.first.commits = [commit("1".repeat(40), "merge_result(w-01): merged", "")];
+    renderRecord();
+    expect(document.querySelector(".wf-check-muted")).toBeTruthy();
+    expect(screen.getByText("wf.record.notConfirmed")).toBeTruthy();
+    expect(screen.queryByText(/Confirmed Dec/)).toBeNull();
   });
 
   it("keeps the record visible when a note lookup rejects (no error box)", () => {

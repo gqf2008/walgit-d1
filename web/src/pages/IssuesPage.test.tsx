@@ -24,14 +24,20 @@ const fixture = vi.hoisted(() => ({
   first: { rows: [] as unknown[], refMore: true, after: "refs/issues/w-02" },
   second: { rows: [] as unknown[], refMore: false, after: "refs/issues/w-03" },
   calls: [] as (string | undefined)[],
+  keys: [] as string[],
+  tabCount: { count: 3, more: false },
 }));
 
 vi.mock("./RepoLayout", () => ({ useRepo: () => ({ full: "o/r" }) }));
 vi.mock("../data", () => ({
   // The hero count comes from the tab's refs count, not the loaded rows.
-  useData: (key: string) => (key.startsWith("tabcount:issues") ? { count: 3, more: false } : fixture.first),
+  useData: (key: string) => {
+    fixture.keys.push(key);
+    return key.startsWith("tabcount:issues") ? fixture.tabCount : fixture.first;
+  },
 }));
 vi.mock("../issue-data", () => ({
+  loadNamespaceCount: () => Promise.resolve({ count: 3, more: false }),
   loadIssuePage: (_repo: string, after?: string) => {
     fixture.calls.push(after);
     return Promise.resolve(after ? fixture.second : fixture.first);
@@ -47,6 +53,8 @@ vi.mock("../i18n", () => ({
 afterEach(() => {
   cleanup();
   fixture.calls = [];
+  fixture.keys = [];
+  fixture.tabCount = { count: 3, more: false };
 });
 
 function renderPage() {
@@ -91,6 +99,14 @@ describe("IssuesPage", () => {
     expect(screen.getByText("wf.issues.reviewUnknown")).toBeTruthy();
     expect(screen.queryByText("wf.issues.reviewApprove")).toBeNull();
     expect(screen.getByText("git for-each-ref refs/issues")).toBeTruthy();
+  });
+
+  it("reports the exact ref count, with + when the ref page is truncated", () => {
+    fixture.tabCount = { count: 157, more: true };
+    renderPage();
+    expect(screen.getByText("wf.issues.count:157+")).toBeTruthy();
+    // The hero reads the same cache key as the repository tab count.
+    expect(fixture.keys).toContain("tabcount:issues:o/r");
   });
 
   it("appends the older page without duplicating or skipping rows", async () => {

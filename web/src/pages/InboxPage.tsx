@@ -173,7 +173,9 @@ function InboxIndex({ repo }: { repo: string }) {
     const r = results[agent];
     return r ? [{ name: `${PREFIX}${agent}`, agent, count: r.messages.length, more: r.more, messages: r.messages }] : [];
   });
-  const { messages, total: loadedTotal } = mergeInboxMessages(feedRows, FEED_PAGE);
+  // Keep the full merged list here; `visible` (starting at FEED_PAGE) is the
+  // display window the Show more control grows.
+  const { messages, total: loadedTotal } = mergeInboxMessages(feedRows, Infinity);
   const [visible, setVisible] = useState(FEED_PAGE);
   const shown = messages.slice(0, visible);
   const now = Date.now();
@@ -218,6 +220,19 @@ function InboxIndex({ repo }: { repo: string }) {
         )}
       </WfHero>
       <div className="wf-layout wf-inbox-feed-layout">
+        <aside className="wf-side" aria-label={t("wf.inbox.sideAria")}>
+          <SideCard title={t("wf.inbox.inboxes")} note={t("wf.inbox.onePerAgent")}>
+            <InboxLinks repo={repo} rows={linkRows(agents, results)} failed={failed} pending={pending} />
+          </SideCard>
+          <SideCard title={t("wf.inbox.readGit")}>
+            <KvRow label={t("wf.inbox.cmdIndex")}>
+              <code>git for-each-ref 'refs/inboxes/*'</code>
+            </KvRow>
+            <KvRow label={t("wf.inbox.cmdHistory")}>
+              <code>git log refs/inboxes/&lt;principal&gt;</code>
+            </KvRow>
+          </SideCard>
+        </aside>
         <main className="wf-main">
           <p className="wf-footnote">
             {t("wf.inbox.notApprovals")} <Link to={`/${repo}/issues`}>{t("wf.inbox.decisionsIn")}</Link>
@@ -247,19 +262,6 @@ function InboxIndex({ repo }: { repo: string }) {
           )}
           {pending > 0 && shown.length > 0 && <p className="wf-footnote">{t("wf.inbox.loadingMore")}</p>}
         </main>
-        <aside className="wf-side" aria-label={t("wf.inbox.sideAria")}>
-          <SideCard title={t("wf.inbox.inboxes")} note={t("wf.inbox.onePerAgent")}>
-            <InboxLinks repo={repo} rows={linkRows(agents, results)} failed={failed} pending={pending} />
-          </SideCard>
-          <SideCard title={t("wf.inbox.readGit")}>
-            <KvRow label={t("wf.inbox.cmdIndex")}>
-              <code>git for-each-ref 'refs/inboxes/*'</code>
-            </KvRow>
-            <KvRow label={t("wf.inbox.cmdHistory")}>
-              <code>git log refs/inboxes/&lt;principal&gt;</code>
-            </KvRow>
-          </SideCard>
-        </aside>
       </div>
     </div>
   );

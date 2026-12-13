@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { api, type Commit, type Resolved } from "../api";
 import { useRepo } from "./RepoLayout";
 import { useData } from "../data";
-import { loadBranchList } from "../issue-data";
+import { loadBranchPage } from "../issue-data";
 import { capText, commitChips, eventOf } from "../workflow";
 import { loadAnnotatedShas, loadNotesRefs } from "../notes";
 import { Avatar } from "../components/CommitRow";
@@ -153,11 +153,15 @@ function BranchesCard({ repo }: { repo: string }) {
 
 function BranchesBody({ repo, head }: { repo: string; head?: string }) {
   const { t } = useI18n();
-  const branches = useData(`branchlist:${repo}:1000`, () => loadBranchList(repo, 1000), 30_000);
-  // The current/default branch leads the card; name order follows.
+  const page = useData(`branchpage:${repo}:1000`, () => loadBranchPage(repo, 1000), 30_000);
+  const branches = page.refs;
+  // `head` is the repository default branch (pill: "default"), not necessarily
+  // the viewed ref; the card sorts it first by design and says so.
   const ordered = head ? [...branches.filter((b) => b.name === head), ...branches.filter((b) => b.name !== head)] : branches;
   const shown = ordered.slice(0, 8);
   const hidden = Math.max(0, ordered.length - shown.length);
+  // The refs page itself can be truncated; "N+" says so instead of claiming an exact count.
+  const hiddenLabel = page.more ? `${hidden}+` : hidden;
   return (
     <SideCard title={t("wf.commits.branches")}>
       {shown.map((b) => (
@@ -166,7 +170,7 @@ function BranchesBody({ repo, head }: { repo: string; head?: string }) {
           {head === b.name && <span className="pill default">{t("refbar.default")}</span>}
         </KvRow>
       ))}
-      {hidden > 0 && <div className="muted small">{t("wf.commits.moreBranches", { n: hidden })}</div>}
+      {hidden > 0 && <div className="muted small">{t("wf.commits.moreBranches", { n: hiddenLabel })}</div>}
     </SideCard>
   );
 }

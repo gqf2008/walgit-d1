@@ -30,10 +30,14 @@ function cached<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return p;
 }
 
-/** Branch list for the commits sidebar (the per-issue question uses refByName). */
-export async function loadBranchList(repo: string, n = 50): Promise<RefInfo[]> {
+/** Branch page for the commits sidebar (the per-issue question uses refByName). */
+export async function loadBranchPage(repo: string, n = 50): Promise<{ refs: RefInfo[]; more: boolean }> {
   const page = await api.refList(repo, "branches", { n });
-  return page.refs;
+  return { refs: page.refs, more: page.more };
+}
+
+export async function loadBranchList(repo: string, n = 50): Promise<RefInfo[]> {
+  return (await loadBranchPage(repo, n)).refs;
 }
 
 /** `refs/heads/<branch>` tip, or null when the branch does not exist. A 401 /
