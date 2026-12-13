@@ -137,6 +137,7 @@ afterEach(() => {
   fixture.calls = [];
   fixture.failAgents = [];
   fixture.failAll = false;
+  vi.restoreAllMocks();
 });
 
 function renderAt(path: string) {
@@ -151,6 +152,10 @@ function renderAt(path: string) {
 
 function feedTitles(): (string | null)[] {
   return Array.from(document.querySelectorAll(".wf-msghead strong")).map((e) => e.textContent);
+}
+
+function rect(top: number, bottom: number): DOMRect {
+  return { top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
 }
 
 describe("InboxPage", () => {
@@ -214,6 +219,18 @@ describe("InboxPage", () => {
     // Absolute time with a full-timestamp tooltip, and the reading hint below.
     expect(document.querySelector(".wf-when")?.getAttribute("title")).toBeTruthy();
     expect(document.querySelector(".wf-reading-hint")?.textContent).toContain("git log refs/inboxes/alice");
+  });
+
+  it("scrolls only the inbox card to the current principal", () => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.classList?.contains("wf-inbox-links-scroll")) return rect(0, 220);
+      if (this.matches?.('[aria-current="page"]')) return rect(400, 420);
+      return rect(0, 0);
+    });
+    renderAt("/alice");
+    const box = document.querySelector(".wf-inbox-links-scroll") as HTMLElement;
+    // Only the card's own scrollTop moves; the page/viewport is untouched.
+    expect(box.scrollTop).toBe(400);
   });
 
   it("appends the older page starting after every shown message", async () => {

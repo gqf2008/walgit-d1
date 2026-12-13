@@ -20,6 +20,9 @@ import { useI18n } from "../i18n";
 
 const PREFIX = "refs/inboxes/";
 const INBOX_CONCURRENCY = 7;
+/** About eight rows fit the 220px Inboxes scroll; `N more` is an affordance,
+ * not a mock value. */
+const VISIBLE_ROWS = 8;
 
 export function InboxPage() {
   const { full } = useRepo();
@@ -102,15 +105,20 @@ function InboxLinks({
   pending?: number;
 }) {
   const { t } = useI18n();
-  // The 220px scroll area shows about eight rows; "N more" is an affordance,
-  // not a mock value. The current principal scrolls into view on the detail page.
-  const VISIBLE_ROWS = 8;
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!current) return;
-    const el = scrollRef.current?.querySelector('[aria-current="page"]');
-    if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "nearest" });
+    const box = scrollRef.current;
+    const el = box?.querySelector('[aria-current="page"]');
+    if (!box || !el) return;
+    // Scroll only this card, never the page: scrollIntoView would also move
+    // every scrollable ancestor (below 900px the sidebar follows the list).
+    const boxRect = box.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    if (elRect.top < boxRect.top || elRect.bottom > boxRect.bottom) {
+      box.scrollTop += elRect.top - boxRect.top;
+    }
   }, [current]);
+  const hiddenRows = Math.max(0, rows.length - VISIBLE_ROWS - 1);
   if (rows.length === 0) {
     return <span className="muted small">{failed.length > 0 ? t("wf.inbox.loadFailed") : t("inbox.empty")}</span>;
   }
@@ -130,9 +138,7 @@ function InboxLinks({
           </div>
         ))}
       </div>
-      {rows.length > VISIBLE_ROWS && (
-        <div className="muted small">{t("wf.inbox.moreRows", { n: rows.length - VISIBLE_ROWS })}</div>
-      )}
+      {hiddenRows > 0 && <div className="muted small">{t("wf.inbox.moreRows", { n: hiddenRows })}</div>}
       {failed.length > 0 && <div className="muted small">{t("wf.inbox.someFailed", { n: failed.length, total: rows.length })}</div>}
       {pending > 0 && <div className="muted small">{t("wf.inbox.loadingMore")}</div>}
     </>
@@ -219,7 +225,7 @@ function InboxIndex({ repo }: { repo: string }) {
             <p className="wf-footnote">{t("wf.inbox.someFailed", { n: failed.length, total: agents.length })}</p>
           )}
           {messages.length === 0 ? (
-            <div className="wf-empty">{empty}</div>
+            <div className="wf-reading-hint">{empty}</div>
           ) : (
             <>
               <p className="wf-footnote">
