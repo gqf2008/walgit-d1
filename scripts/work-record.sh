@@ -9,7 +9,7 @@
 # tree and adds one fixed-layout file:
 #
 #   card.md  design.md  verify.md  accept.md
-#   reviews/<stage>-<target-sha>.md
+#   reviews/<stage>-<target-sha>-<reviewer-slug>.md
 #   ci/<target-sha>.md
 #
 # A published record commit is never rewritten: append always builds a child
@@ -19,6 +19,10 @@
 # Exit codes: 0 = appended (the new commit oid is printed on stdout);
 # 2 = usage; 1 = any refusal or push failure (diagnostics on stderr).
 set -eu
+
+# Never hang on a credential prompt; a background agent has no one to answer it.
+: "${GIT_TERMINAL_PROMPT:=0}"
+export GIT_TERMINAL_PROMPT
 
 PROG="work-record.sh"
 MAX_BYTES="${WORK_RECORD_MAX_BYTES:-524288}"
@@ -63,6 +67,20 @@ valid_token() {
     [ ${#1} -le 128 ]
 }
 
+valid_target() {
+    # review/ci targets are commit shas, never branch names
+    case "$1" in ''|*[!0-9a-f]*) return 1 ;; esac
+    [ ${#1} -ge 7 ] && [ ${#1} -le 64 ]
+}
+
+reviewer_slug() {
+    # lowercase; keep [a-z0-9._], map anything else to '-', collapse and trim
+    # '-', then cap at 32 characters.
+    printf '%s' "$1" | tr 'A-Z' 'a-z' \
+        | sed -e 's/[^a-z0-9._]/-/g' -e 's/--*/-/g' -e 's/^-//' -e 's/-$//' \
+        | cut -c1-32 | sed -e 's/-$//'
+}
+
 valid_trailer() {
     # a trailer value must be one line: no CR/LF (header injection)
     case "$1" in *$'\n'*|*$'\r'*) return 1 ;; esac
@@ -100,8 +118,15 @@ cmd_log() {
     valid_id "$id" || die "invalid work id (lowercase [a-z0-9-], max 64): $id"
     [ $# -eq 0 ] || die "log takes only <id>"
     ref="refs/issues/$id"
-    git rev-parse -q --verify "$ref" >/dev/null 2>&1 || die "no record ref $ref"
-    git log --format='%h %s%n%b' "$ref"
+    remote_ref="refs/remotes/origin/issues/$id"
+    if git rev-parse -q --verify "$ref" >/dev/null 2>&1; then
+        show="$ref"
+    elif git rev-parse -q --verify "$remote_ref" >/dev/null 2>&1; then
+        show="$remote_ref"
+    else
+        die "no record ref $ref or $remote_ref; fetch with: git fetch origin '+refs/issues/*:refs/issues/*' (or append with --push origin)"
+    fi
+    git log --format='%h %s%n%b' "$show"
 }
 
 # ---------------------------------------------------------------- append
@@ -114,7 +139,7 @@ cmd_append() {
 
     body_set=0; body=""; src_file=""; stage=""; target=""; decision=""
     reviewer=""; conclusion=""; runner=""; logloc=""; supersedes=""; from=""
-    subject=""; author=""; push=""
+    subject=""; author=""; push=""; push_set=0
 
     while [ $# -gt 0 ]; do
         arg="$1"
@@ -145,20 +170,35 @@ cmd_append() {
             --subject=*) subject="${arg#*=}"; shift ;;
             --author)   [ $# -ge 2 ] || die "--author requires a value"; author="$2"; shift 2 ;;
             --author=*) author="${arg#*=}"; shift ;;
-            --push)     [ $# -ge 2 ] || die "--push requires a value";   push="$2"; shift 2 ;;
-            --push=*)   push="${arg#*=}"; shift ;;
+            --push)     [ $# -ge 2 ] || die "--push requires a value";   push="$2"; push_set=1; shift 2 ;;
+            --push=*)   push="${arg#*=}"; push_set=1; shift ;;
             --) shift; [ $# -eq 0 ] || die "unexpected positional argument: $1" ;;
             *) die "unknown argument: $arg" ;;
         esac
     done
 
     case "$push" in -*) die "--push must not start with '-'" ;; esac
+    if [ "$push_set" = 1 ] && [ -z "$push" ]; then
+        die "--push requires a non-empty remote"
+    fi
     if [ "$body_set" = 1 ] && [ -n "$src_file" ]; then
         die "--body and --file are mutually exclusive"
     fi
     if [ "$body_set" = 0 ] && [ -z "$src_file" ]; then
         die "one of --body <text> or --file <path> is required"
     fi
+
+    # identity for the Agent / Reviewer / Runner trailers (resolved before the
+    # kind switch because the review path embeds the reviewer slug)
+    if [ -z "$from" ]; then
+        gname=$(git config user.name 2>/dev/null || true)
+        gmail=$(git config user.email 2>/dev/null || true)
+        if [ -n "$gname" ] && [ -n "$gmail" ]; then from="$gname <$gmail>"
+        elif [ -n "$gname" ]; then from="$gname"
+        else from=unknown; fi
+    fi
+    [ -n "$reviewer" ] || reviewer="$from"
+    [ -n "$runner" ] || runner="$from"
 
     case "$kind" in
         card)     dest=card.md;   [ -n "$stage" ] || stage=card ;;
@@ -171,15 +211,17 @@ cmd_append() {
             [ -n "$decision" ] || decision=comment
             case "$decision" in approve|request-changes|comment) : ;; *) die "invalid review decision: $decision" ;; esac
             valid_token "$stage" || die "invalid stage: $stage"
-            valid_token "$target" || die "invalid target: $target"
-            dest="reviews/${stage}-${target}.md"
+            valid_target "$target" || die "invalid target (a 7-64 hex sha is required): $target"
+            rslug=$(reviewer_slug "$reviewer")
+            [ -n "$rslug" ] || die "cannot derive a reviewer slug from: $reviewer"
+            dest="reviews/${stage}-${target}-${rslug}.md"
             ;;
         ci)
             [ -n "$target" ] || die "ci append requires --target <sha>"
             [ -n "$conclusion" ] || die "ci append requires --conclusion"
             case "$conclusion" in success|failure|timeout|error) : ;; *) die "invalid ci conclusion: $conclusion" ;; esac
             [ -n "$stage" ] || stage=verify
-            valid_token "$target" || die "invalid target: $target"
+            valid_target "$target" || die "invalid target (a 7-64 hex sha is required): $target"
             dest="ci/${target}.md"
             ;;
         artifact)
@@ -200,7 +242,7 @@ cmd_append() {
         [ -f "$src_file" ] || die "no such file: $src_file"
         fbytes=$(wc -c < "$src_file" | tr -d ' ') || die "cannot stat $src_file"
         [ "$fbytes" -le "$MAX_BYTES" ] || die "document is $fbytes bytes; limit is $MAX_BYTES"
-        cat "$src_file" > "$tmp/content" || die "cannot read $src_file"
+        cat -- "$src_file" > "$tmp/content" || die "cannot read $src_file"
     fi
 
     bytes=$(wc -c < "$tmp/content" | tr -d ' ')
@@ -210,17 +252,6 @@ cmd_append() {
 
     git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git repository"
     ZERO=$(object_zero)
-
-    # identity for the Agent / Reviewer / Runner trailers
-    if [ -z "$from" ]; then
-        gname=$(git config user.name 2>/dev/null || true)
-        gmail=$(git config user.email 2>/dev/null || true)
-        if [ -n "$gname" ] && [ -n "$gmail" ]; then from="$gname <$gmail>"
-        elif [ -n "$gname" ]; then from="$gname"
-        else from=unknown; fi
-    fi
-    [ -n "$reviewer" ] || reviewer="$from"
-    [ -n "$runner" ] || runner="$from"
 
     for pair in "from:$from" "reviewer:$reviewer" "runner:$runner" \
                 "log:$logloc" "supersedes:$supersedes" "target:$target" \
@@ -309,7 +340,11 @@ cmd_append() {
     # resolve the parent the new commit must build on
     resolve_parent() {
         PARENT=""
-        lt=$(git rev-parse -q --verify "refs/issues/$id" 2>/dev/null || true)
+        # the local ref is authoritative when it exists; otherwise read the
+        # remote-tracking ref that the documented fetch refspec maintains.
+        LOCAL_REF=$(git rev-parse -q --verify "refs/issues/$id" 2>/dev/null || true)
+        lt="$LOCAL_REF"
+        [ -n "$lt" ] || lt=$(git rev-parse -q --verify "refs/remotes/origin/issues/$id" 2>/dev/null || true)
         if [ -n "$push" ]; then
             if ! out=$(git ls-remote "$push" "refs/issues/$id" 2>"$tmp/lsremote.err"); then
                 cat "$tmp/lsremote.err" >&2
@@ -322,12 +357,20 @@ cmd_append() {
                 rt=$(git rev-parse -q --verify "refs/work-record/remote/$id" 2>/dev/null || true)
             fi
             if [ -n "$lt" ] && [ -n "$rt" ] && [ "$lt" != "$rt" ]; then
-                if ! git merge-base --is-ancestor "$lt" "$rt"; then
-                    die "local refs/issues/$id is not an ancestor of the remote tip; refusing to drop unpublished commits"
+                if git merge-base --is-ancestor "$lt" "$rt"; then
+                    PARENT="$rt"
+                elif git merge-base --is-ancestor "$rt" "$lt"; then
+                    # the local ref is ahead of the remote; build on it so the
+                    # push fast-forwards instead of being refused as diverged.
+                    PARENT="$lt"
+                else
+                    die "local refs/issues/$id and the remote tip have diverged; refusing to drop unpublished commits"
                 fi
+            elif [ -n "$rt" ]; then
+                PARENT="$rt"
+            else
+                PARENT="$lt"
             fi
-            PARENT="$rt"
-            [ -n "$PARENT" ] || PARENT="$lt"
         else
             PARENT="$lt"
         fi
@@ -343,11 +386,13 @@ cmd_append() {
 
         if [ -n "$push" ]; then
             if git push "$push" "$REPLY_OID:refs/issues/$id" >"$tmp/push.out" 2>"$tmp/push.err"; then
-                git update-ref "refs/issues/$id" "$REPLY_OID" || true
+                # CAS on the local tip we resolved; never blind-write it.
+                git update-ref "refs/issues/$id" "$REPLY_OID" "${LOCAL_REF:-$ZERO}" 2>/dev/null \
+                    || warn "pushed, but could not fast-forward the local record ref (it moved concurrently)"
                 printf '%s\n' "$REPLY_OID"
                 exit 0
             fi
-            if grep -qE 'rejected|non-fast-forward|fetch first|stale info' "$tmp/push.err"; then
+            if grep -qE 'non-fast-forward|fetch first|stale info|cannot lock ref' "$tmp/push.err"; then
                 attempt=$((attempt + 1))
                 if [ "$attempt" -gt "$RETRIES" ]; then
                     cat "$tmp/push.err" >&2
@@ -361,8 +406,7 @@ cmd_append() {
             die "push failed"
         fi
 
-        old="$PARENT"
-        [ -n "$old" ] || old="$ZERO"
+        old="${LOCAL_REF:-$ZERO}"
         if uerr=$(git update-ref "refs/issues/$id" "$REPLY_OID" "$old" 2>&1); then
             printf '%s\n' "$REPLY_OID"
             exit 0
