@@ -14,6 +14,10 @@
 # 2 = usage; 1 = any refusal or push failure (diagnostics on stderr).
 set -eu
 
+# Never hang on a credential prompt; a background agent has no one to answer it.
+: "${GIT_TERMINAL_PROMPT:=0}"
+export GIT_TERMINAL_PROMPT
+
 PROG="agent-msg.sh"
 MAX_BYTES="${AGENT_MSG_MAX_BYTES:-524288}"
 RETRIES="${AGENT_MSG_RETRIES:-5}"
@@ -41,12 +45,13 @@ valid_agent() {
     case "$1" in *[!A-Za-z0-9._@-]*) return 1 ;; esac
     lower=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
     case "$lower" in *.lock) return 1 ;; esac
-    [ ${#1} -le 255 ]
+    [ ${#1} -le 255 ] || return 1
+    git check-ref-format "refs/inboxes/$1" >/dev/null 2>&1
 }
 
 valid_envelope() {
-    case "$1" in *'
-'*) return 1 ;; esac
+    # one line: no LF and no CR (header injection)
+    case "$1" in *$'\n'*|*$'\r'*) return 1 ;; esac
     [ ${#1} -le 512 ]
 }
 
@@ -84,11 +89,18 @@ cmd_read() {
     done
     case "$limit" in ''|*[!0-9]*) die "--n must be a non-negative integer" ;; esac
     ref="refs/inboxes/$agent"
-    git rev-parse -q --verify "$ref" >/dev/null 2>&1 || die "no inbox ref $ref"
-    if [ "$limit" = 0 ]; then
-        git log --format='%h %s%n%b' "$ref"
+    remote_ref="refs/remotes/origin/inboxes/$agent"
+    if git rev-parse -q --verify "$ref" >/dev/null 2>&1; then
+        show="$ref"
+    elif git rev-parse -q --verify "$remote_ref" >/dev/null 2>&1; then
+        show="$remote_ref"
     else
-        git log -n "$limit" --format='%h %s%n%b' "$ref"
+        die "no inbox ref $ref or $remote_ref; fetch with: git fetch origin '+refs/inboxes/*:refs/inboxes/*' (or send with --push origin)"
+    fi
+    if [ "$limit" = 0 ]; then
+        git log --format='%h %s%n%b' "$show"
+    else
+        git log -n "$limit" --format='%h %s%n%b' "$show"
     fi
 }
 
@@ -100,7 +112,7 @@ cmd_send() {
     valid_agent "$agent" || die "invalid agent name: $agent"
 
     subject=""; subject_set=0; body_set=0; body=""; src_file=""
-    from=""; reply_to=""; message_id=""; push=""
+    from=""; reply_to=""; message_id=""; push=""; push_set=0
 
     while [ $# -gt 0 ]; do
         arg="$1"
@@ -117,14 +129,17 @@ cmd_send() {
             --in-reply-to=*) reply_to="${arg#*=}"; shift ;;
             --message-id) [ $# -ge 2 ] || die "--message-id requires a value"; message_id="$2"; shift 2 ;;
             --message-id=*) message_id="${arg#*=}"; shift ;;
-            --push)       [ $# -ge 2 ] || die "--push requires a value"; push="$2"; shift 2 ;;
-            --push=*)     push="${arg#*=}"; shift ;;
+            --push)       [ $# -ge 2 ] || die "--push requires a value"; push="$2"; push_set=1; shift 2 ;;
+            --push=*)     push="${arg#*=}"; push_set=1; shift ;;
             --) shift; [ $# -eq 0 ] || die "unexpected positional argument: $1" ;;
             *) die "unknown argument: $arg" ;;
         esac
     done
 
     case "$push" in -*) die "--push must not start with '-'" ;; esac
+    if [ "$push_set" = 1 ] && [ -z "$push" ]; then
+        die "--push requires a non-empty remote"
+    fi
     [ "$subject_set" = 1 ] || die "--subject is required"
     if [ "$body_set" = 1 ] && [ -n "$src_file" ]; then
         die "--body and --file are mutually exclusive"
@@ -158,19 +173,31 @@ cmd_send() {
         [ -f "$src_file" ] || die "no such file: $src_file"
         fbytes=$(wc -c < "$src_file" | tr -d ' ') || die "cannot stat $src_file"
         [ "$fbytes" -le "$MAX_BYTES" ] || die "message is $fbytes bytes; limit is $MAX_BYTES"
-        cat "$src_file" > "$tmp/body" || die "cannot read $src_file"
+        cat -- "$src_file" > "$tmp/body" || die "cannot read $src_file"
     fi
     bytes=$(wc -c < "$tmp/body" | tr -d ' ')
     [ "$bytes" -le "$MAX_BYTES" ] || die "message is $bytes bytes; limit is $MAX_BYTES"
     nonnul=$(LC_ALL=C tr -d '\000' < "$tmp/body" | wc -c | tr -d ' ')
     [ "$bytes" = "$nonnul" ] || die "refusing a binary message (NUL byte)"
 
+    # A body must end with exactly one newline: the blank line after it is what
+    # separates the message from the envelope trailers.
+    body_text=$(cat -- "$tmp/body")
+    printf '%s\n' "$body_text" > "$tmp/body"
+    # Only the final non-empty line can splice into the trailer block; refuse a
+    # body that ends with something the envelope parser would read as a header.
+    last_line=$(awk 'NF { line=$0 } END { print line }' "$tmp/body")
+    case "$last_line" in
+        From:*|To:*|Message-ID:*|Reply-To:*)
+            die "message body's last non-empty line looks like an envelope trailer (refusing splicing)" ;;
+    esac
+
     git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git repository"
     ZERO=$(object_zero)
 
     {
         printf 'message: %s\n\n' "$subject"
-        cat "$tmp/body"
+        cat -- "$tmp/body"
         printf '\n'
         printf 'From: %s\n' "$from"
         printf 'To: %s\n' "$agent"
@@ -184,7 +211,11 @@ cmd_send() {
     # resolve the parent the new message must build on
     resolve_parent() {
         PARENT=""
-        lt=$(git rev-parse -q --verify "$ref" 2>/dev/null || true)
+        # the local ref is authoritative when it exists; otherwise read the
+        # remote-tracking ref that the documented fetch refspec maintains.
+        LOCAL_REF=$(git rev-parse -q --verify "$ref" 2>/dev/null || true)
+        lt="$LOCAL_REF"
+        [ -n "$lt" ] || lt=$(git rev-parse -q --verify "refs/remotes/origin/inboxes/$agent" 2>/dev/null || true)
         if [ -n "$push" ]; then
             if ! out=$(git ls-remote "$push" "$ref" 2>"$tmp/lsremote.err"); then
                 cat "$tmp/lsremote.err" >&2
@@ -197,12 +228,20 @@ cmd_send() {
                 rt=$(git rev-parse -q --verify "refs/inbox-msg/remote/inbox" 2>/dev/null || true)
             fi
             if [ -n "$lt" ] && [ -n "$rt" ] && [ "$lt" != "$rt" ]; then
-                if ! git merge-base --is-ancestor "$lt" "$rt"; then
-                    die "local $ref is not an ancestor of the remote tip; refusing to drop unpublished messages"
+                if git merge-base --is-ancestor "$lt" "$rt"; then
+                    PARENT="$rt"
+                elif git merge-base --is-ancestor "$rt" "$lt"; then
+                    # the local inbox is ahead of the remote; build on it so
+                    # the push fast-forwards instead of being refused.
+                    PARENT="$lt"
+                else
+                    die "local $ref and the remote tip have diverged; refusing to drop unpublished messages"
                 fi
+            elif [ -n "$rt" ]; then
+                PARENT="$rt"
+            else
+                PARENT="$lt"
             fi
-            PARENT="$rt"
-            [ -n "$PARENT" ] || PARENT="$lt"
         else
             PARENT="$lt"
         fi
@@ -219,11 +258,13 @@ cmd_send() {
 
         if [ -n "$push" ]; then
             if git push "$push" "$oid:$ref" >"$tmp/push.out" 2>"$tmp/push.err"; then
-                git update-ref "$ref" "$oid" || true
+                # CAS on the local tip we resolved; never blind-write it.
+                git update-ref "$ref" "$oid" "${LOCAL_REF:-$ZERO}" 2>/dev/null \
+                    || warn "pushed, but could not fast-forward the local inbox ref (it moved concurrently)"
                 printf '%s\n' "$oid"
                 exit 0
             fi
-            if grep -qE 'rejected|non-fast-forward|fetch first|stale info' "$tmp/push.err"; then
+            if grep -qE 'non-fast-forward|fetch first|stale info|cannot lock ref' "$tmp/push.err"; then
                 attempt=$((attempt + 1))
                 if [ "$attempt" -gt "$RETRIES" ]; then
                     cat "$tmp/push.err" >&2
@@ -237,8 +278,7 @@ cmd_send() {
             die "push failed"
         fi
 
-        old="$PARENT"
-        [ -n "$old" ] || old="$ZERO"
+        old="${LOCAL_REF:-$ZERO}"
         if uerr=$(git update-ref "$ref" "$oid" "$old" 2>&1); then
             printf '%s\n' "$oid"
             exit 0
