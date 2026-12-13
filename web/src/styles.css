@@ -2378,3 +2378,55 @@ a.wf-sha:hover {
   margin-left: auto;
   white-space: nowrap;
 }
+
+/* Inbox pages follow the approved mock (inbox.html): the shared 1280px
+   container keeps its base 24px gutter, so .repo-head's -24px margins stay
+   aligned and the lazy chunk causes no layout jump. */
+.wf-inbox-page .wf-hero {
+  padding: 18px 0 0;
+}
+.wf-inbox-page .wf-hero .eyebrow {
+  color: var(--muted);
+  font-weight: 600;
+  font-family: inherit;
+}
+.wf-inbox-page .wf-hero h1 {
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.wf-inbox-page .wf-kind {
+  line-height: normal;
+}
+.wf-inbox-page .wf-refchip {
+  gap: 7px;
+  padding: 2px 5px 2px 7px;
+}
+.wf-inbox-page .wf-card-body {
+  gap: 9px;
+}
+.wf-inbox-page .wf-card-note {
+  margin: 10px 12px;
+  padding: 8px 0 0;
+}
+.wf-inbox-page .wf-inbox-links-scroll {
+  display: grid;
+  gap: 9px;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.wf-inbox-page .wf-msghead .wf-when {
+  color: var(--muted);
+}
+.wf-inbox-page .wf-msg.is-new {
+  border-left: 3px solid var(--accent);
+}
+.wf-inbox-page .wf-reading-hint {
+  margin-top: 12px;
+  padding: 12px 0;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}

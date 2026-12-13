@@ -1,4 +1,4 @@
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { Link, useParams } from "react-router-dom";
 import { reportError, useData } from "../data";
 import { useRepo } from "./RepoLayout";
@@ -15,11 +15,14 @@ import { capText, type InboxMessage } from "../workflow";
 import { ClaimName, GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfHero } from "../components/wf";
 import { Linkified } from "../components/CommitMessage";
 import { OptionalBoundary } from "../components/Loading";
-import { relTime } from "../format";
+import { messageTime, stripMessagePrefix } from "../format";
 import { useI18n } from "../i18n";
 
 const PREFIX = "refs/inboxes/";
 const INBOX_CONCURRENCY = 7;
+/** About eight rows fit the 220px Inboxes scroll; `N more` is an affordance,
+ * not a mock value. */
+const VISIBLE_ROWS = 8;
 
 export function InboxPage() {
   const { full } = useRepo();
@@ -102,23 +105,40 @@ function InboxLinks({
   pending?: number;
 }) {
   const { t } = useI18n();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = scrollRef.current;
+    const el = box?.querySelector('[aria-current="page"]');
+    if (!box || !el) return;
+    // Scroll only this card, never the page: scrollIntoView would also move
+    // every scrollable ancestor (below 900px the sidebar follows the list).
+    const boxRect = box.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    if (elRect.top < boxRect.top || elRect.bottom > boxRect.bottom) {
+      box.scrollTop += elRect.top - boxRect.top;
+    }
+  }, [current]);
+  const hiddenRows = Math.max(0, rows.length - VISIBLE_ROWS - 1);
   if (rows.length === 0) {
     return <span className="muted small">{failed.length > 0 ? t("wf.inbox.loadFailed") : t("inbox.empty")}</span>;
   }
   return (
     <>
-      {rows.map((r) => (
-        <div key={r.name} className="wf-kvrow">
-          <span>
-            <Link to={`/${repo}/inbox/${encodeURIComponent(r.agent)}`} aria-current={r.agent === current ? "page" : undefined}>
-              {r.agent}
-            </Link>
-          </span>
-          <span className="wf-kvval">
-            {failed.includes(r.agent) ? "—" : r.count === undefined ? "…" : r.more ? `${r.count}+` : r.count}
-          </span>
-        </div>
-      ))}
+      <div className="wf-inbox-links-scroll" ref={scrollRef}>
+        {rows.map((r) => (
+          <div key={r.name} className="wf-kvrow">
+            <span>
+              <Link to={`/${repo}/inbox/${encodeURIComponent(r.agent)}`} aria-current={r.agent === current ? "page" : undefined}>
+                {r.agent}
+              </Link>
+            </span>
+            <span className="wf-kvval">
+              {failed.includes(r.agent) ? "—" : r.count === undefined ? "…" : r.more ? `${r.count}+` : r.count}
+            </span>
+          </div>
+        ))}
+      </div>
+      {hiddenRows > 0 && <div className="muted small">{t("wf.inbox.moreRows", { n: hiddenRows })}</div>}
       {failed.length > 0 && <div className="muted small">{t("wf.inbox.someFailed", { n: failed.length, total: rows.length })}</div>}
       {pending > 0 && <div className="muted small">{t("wf.inbox.loadingMore")}</div>}
     </>
@@ -154,6 +174,7 @@ function InboxIndex({ repo }: { repo: string }) {
     return r ? [{ name: `${PREFIX}${agent}`, agent, count: r.messages.length, more: r.more, messages: r.messages }] : [];
   });
   const { messages, total: loadedTotal } = mergeInboxMessages(feedRows, FEED_PAGE);
+  const now = Date.now();
   const done = pending === 0;
   // Exact only when every inbox finished, nothing failed and no page is
   // truncated; otherwise the sum is a lower bound, never a repo total.
@@ -181,7 +202,7 @@ function InboxIndex({ repo }: { repo: string }) {
           ? t("wf.inbox.feedEmpty")
           : t("wf.inbox.loadingMore");
   return (
-    <>
+    <div className="wf-inbox-page">
       <WfHero eyebrow={t("wf.inbox.eyebrowIndex")} title={t("wf.inbox.indexTitle")}>
         <KindPill>{t("refbar.kind.ref")}</KindPill>
         <RefChip value="refs/inboxes/*" />
@@ -204,14 +225,14 @@ function InboxIndex({ repo }: { repo: string }) {
             <p className="wf-footnote">{t("wf.inbox.someFailed", { n: failed.length, total: agents.length })}</p>
           )}
           {messages.length === 0 ? (
-            <div className="wf-empty">{empty}</div>
+            <div className="wf-reading-hint">{empty}</div>
           ) : (
             <>
               <p className="wf-footnote">
                 {feedLine} {t("wf.inbox.feedCost")}
               </p>
               {messages.map((m) => (
-                <MessageCard key={`${m.agent}:${m.commit.sha}`} repo={repo} m={m} principal={m.agent} bodyLimit={320} />
+                <MessageCard key={`${m.agent}:${m.commit.sha}`} repo={repo} m={m} principal={m.agent} bodyLimit={320} now={now} />
               ))}
             </>
           )}
@@ -232,12 +253,27 @@ function InboxIndex({ repo }: { repo: string }) {
         ]}
         note={t("wf.inbox.notApprovals")}
       />
-    </>
+    </div>
   );
 }
 
-function MessageCard({ repo, m, principal, bodyLimit }: { repo: string; m: InboxMessage; principal?: string; bodyLimit?: number }) {
-  const { t } = useI18n();
+function MessageCard({
+  repo,
+  m,
+  principal,
+  bodyLimit,
+  isNew,
+  now,
+}: {
+  repo: string;
+  m: InboxMessage;
+  principal?: string;
+  bodyLimit?: number;
+  isNew?: boolean;
+  now: number;
+}) {
+  const { t, lang } = useI18n();
+  const when = messageTime(m.commit.commit_date, lang, now);
   const envelope: [string, string, boolean][] = [
     [t("wf.inbox.from"), m.from ?? "", true],
     [t("wf.inbox.to"), m.to ?? "", false],
@@ -245,10 +281,13 @@ function MessageCard({ repo, m, principal, bodyLimit }: { repo: string; m: Inbox
     [t("wf.inbox.replyTo"), m.replyTo ?? "", false],
   ];
   return (
-    <article className="wf-msg">
+    <article className={isNew ? "wf-msg is-new" : "wf-msg"}>
       <div className="wf-msghead">
-        <strong>{capText(m.commit.subject, 300)}</strong>
-        <span className="wf-when">{relTime(m.commit.commit_date)}</span>
+        <strong>{capText(stripMessagePrefix(m.commit.subject), 300)}</strong>
+        {isNew && <span className="wf-badge" title={t("wf.inbox.newest")}>{t("wf.inbox.new")}</span>}
+        <span className="wf-when" title={when.title}>
+          {when.label}
+        </span>
       </div>
       <div className="wf-envelope">
         {envelope
@@ -285,6 +324,7 @@ function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
   const [isPending, startTransition] = useTransition();
   const messages = [...first.messages, ...(extra?.messages ?? [])];
   const more = extra ? extra.more : first.more;
+  const now = Date.now();
   const loadMore = () =>
     startTransition(async () => {
       // Next page starts after every message already shown.
@@ -292,7 +332,7 @@ function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
       setExtra((prev) => ({ messages: [...(prev?.messages ?? []), ...next.messages], more: next.more }));
     });
   return (
-    <>
+    <div className="wf-inbox-page">
       <WfHero eyebrow={t("wf.inbox.eyebrow")} title={t("wf.inbox.for", { agent })}>
         <KindPill>{t("refbar.kind.ref")}</KindPill>
         <RefChip value={refName} />
@@ -307,13 +347,14 @@ function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
             {t("wf.inbox.notApprovals")}{" "}
             <Link to={`/${repo}/issues`}>{t("wf.inbox.decisionsIn")}</Link>
           </p>
-          {messages.length === 0 ? (
-            <div className="wf-empty">
-              {t("wf.inbox.emptyText")} <code>git log {refName}</code>
-            </div>
-          ) : (
-            messages.map((m) => <MessageCard key={m.commit.sha} repo={repo} m={m} />)
-          )}
+          {messages.map((m, i) => (
+            <MessageCard key={m.commit.sha} repo={repo} m={m} isNew={i === 0} now={now} />
+          ))}
+          <div className="wf-reading-hint">
+            {messages.length === 0 && <>{t("wf.inbox.emptyText")} </>}
+            {t("wf.inbox.readHint")} <code>git log {refName}</code>
+            {t("wf.inbox.sendHint")}
+          </div>
           {more && (
             <div className="center pad">
               <button className="btn" disabled={isPending} aria-busy={isPending} onClick={loadMore}>
@@ -342,6 +383,6 @@ function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
           </SideCard>
         </aside>
       </div>
-    </>
+    </div>
   );
 }
