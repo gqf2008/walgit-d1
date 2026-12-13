@@ -69,7 +69,7 @@ vi.mock("./api", () => {
   };
 });
 
-import { FEED_PAGE, inboxRefs, loadInboxRefs, loadIssuePage, loadIssueTitle, loadMessages, mergeInboxMessages, type InboxRow } from "./issue-data";
+import { FEED_PAGE, inboxRefs, loadInboxRefs, loadIssuePage, loadIssueTitle, loadMessages, loadNamespaceCount, mergeInboxMessages, type InboxRow } from "./issue-data";
 
 describe("issue-data failure isolation", () => {
   it("drops a failing issue row and keeps the rest of the page", async () => {
@@ -99,6 +99,23 @@ describe("issue-data failure isolation", () => {
       { name: "refs/issues/w-01", sha: "4".repeat(40) },
     ];
     expect(inboxRefs(refs).map((r) => r.name)).toEqual(["refs/inboxes/svc-w01"]);
+  });
+
+  it("counts a namespace page and reports truncation", async () => {
+    const { api } = await import("./api");
+    const refsAll = api.refsAll as unknown as { mockResolvedValueOnce: (v: unknown) => void };
+    refsAll.mockResolvedValueOnce({
+      refs: [
+        { name: "refs/inboxes/a", sha: "1".repeat(40) },
+        // Legacy namespace, must not match.
+        { name: "refs/agent-x/inbox", sha: "2".repeat(40) },
+      ],
+      more: true,
+    });
+    await expect(loadNamespaceCount("o/r", "inbox")).resolves.toEqual({ count: 1, more: true });
+    expect(api.refsAll).toHaveBeenCalledWith("o/r", { prefix: "refs/inboxes", n: 1000 });
+    refsAll.mockResolvedValueOnce({ refs: [{ name: "refs/issues/w-01", sha: "3".repeat(40) }], more: false });
+    await expect(loadNamespaceCount("o/r", "issues")).resolves.toEqual({ count: 1, more: false });
   });
 
   it("loads the ref page first and parses refs/inboxes/<principal>", async () => {

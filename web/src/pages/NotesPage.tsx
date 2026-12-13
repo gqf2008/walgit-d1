@@ -70,6 +70,7 @@ export function NotesPage() {
           <SideCard title={t("wf.notes.visibility")}>
             <KvRow label={t("wf.notes.defaultClone")}>{t("wf.notes.needsRefspec")}</KvRow>
             <KvRow label={t("wf.notes.webui")}>{t("wf.notes.thisPage")}</KvRow>
+            <KvRow label={t("wf.notes.githubMirror")}>{t("wf.notes.no")}</KvRow>
           </SideCard>
         </aside>
       </div>

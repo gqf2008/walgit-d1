@@ -30,11 +30,12 @@ function cached<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return p;
 }
 
-/** Branch list for the commits sidebar (the per-issue question uses refByName). */
-export async function loadBranchList(repo: string, n = 50): Promise<RefInfo[]> {
+/** Branch page for the commits sidebar (the per-issue question uses refByName). */
+export async function loadBranchPage(repo: string, n = 50): Promise<{ refs: RefInfo[]; more: boolean }> {
   const page = await api.refList(repo, "branches", { n });
-  return page.refs;
+  return { refs: page.refs, more: page.more };
 }
+
 
 /** `refs/heads/<branch>` tip, or null when the branch does not exist. A 401 /
  * 5xx still surfaces (only a genuine 404 means "absent"). */
@@ -191,6 +192,17 @@ export function mergeInboxMessages(rows: InboxRow[], limit = FEED_PAGE): { messa
  * refs/agent-<name>/inbox shape and lookalikes such as refs/inboxes-other/*. */
 export function inboxRefs(refs: RefInfo[]): RefInfo[] {
   return refs.filter((r) => r.name.startsWith("refs/inboxes/"));
+}
+
+/** Exact namespace count for the tab badge and page heroes (one refs page). */
+export interface NamespaceCount {
+  count: number;
+  more: boolean;
+}
+
+export async function loadNamespaceCount(repo: string, kind: "issues" | "inbox"): Promise<NamespaceCount> {
+  const page = await api.refsAll(repo, { prefix: kind === "issues" ? "refs/issues" : "refs/inboxes", n: 1000 });
+  return { count: (kind === "issues" ? page.refs : inboxRefs(page.refs)).length, more: page.more };
 }
 
 /** One cheap request for the namespace: enough to paint names and the inbox
