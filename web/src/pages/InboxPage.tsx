@@ -220,19 +220,6 @@ function InboxIndex({ repo }: { repo: string }) {
         )}
       </WfHero>
       <div className="wf-layout wf-inbox-feed-layout">
-        <aside className="wf-side" aria-label={t("wf.inbox.sideAria")}>
-          <SideCard title={t("wf.inbox.inboxes")} note={t("wf.inbox.onePerAgent")}>
-            <InboxLinks repo={repo} rows={linkRows(agents, results)} failed={failed} pending={pending} />
-          </SideCard>
-          <SideCard title={t("wf.inbox.readGit")}>
-            <KvRow label={t("wf.inbox.cmdIndex")}>
-              <code>git for-each-ref 'refs/inboxes/*'</code>
-            </KvRow>
-            <KvRow label={t("wf.inbox.cmdHistory")}>
-              <code>git log refs/inboxes/&lt;principal&gt;</code>
-            </KvRow>
-          </SideCard>
-        </aside>
         <main className="wf-main">
           <p className="wf-footnote">
             {t("wf.inbox.notApprovals")} <Link to={`/${repo}/issues`}>{t("wf.inbox.decisionsIn")}</Link>
@@ -262,6 +249,19 @@ function InboxIndex({ repo }: { repo: string }) {
           )}
           {pending > 0 && shown.length > 0 && <p className="wf-footnote">{t("wf.inbox.loadingMore")}</p>}
         </main>
+        <aside className="wf-side" aria-label={t("wf.inbox.sideAria")}>
+          <SideCard title={t("wf.inbox.inboxes")} note={t("wf.inbox.onePerAgent")}>
+            <InboxLinks repo={repo} rows={linkRows(agents, results)} failed={failed} pending={pending} />
+          </SideCard>
+          <SideCard title={t("wf.inbox.readGit")}>
+            <KvRow label={t("wf.inbox.cmdIndex")}>
+              <code>git for-each-ref 'refs/inboxes/*'</code>
+            </KvRow>
+            <KvRow label={t("wf.inbox.cmdHistory")}>
+              <code>git log refs/inboxes/&lt;principal&gt;</code>
+            </KvRow>
+          </SideCard>
+        </aside>
       </div>
     </div>
   );

@@ -2504,12 +2504,14 @@ a.wf-sha:hover {
 }
 
 .wf-inbox-feed-layout {
-  /* Feed-only composition: rail left / feed right; the DOM is rail-first too,
-     so visual and focus order agree at every breakpoint. */
-  grid-template-columns: 296px minmax(0, 1fr);
+  /* Feed-only: desktop keeps the detail page's main-left/rail-right composition.
+     The DOM stays main-first; at <=900 the rail is ordered first visually. */
+  grid-template-columns: minmax(0, 1fr) 296px;
 }
 @media (max-width: 900px) {
   .wf-inbox-feed-layout {
     grid-template-columns: 1fr;
   }
+  .wf-inbox-feed-layout .wf-main { order: 2; }
+  .wf-inbox-feed-layout .wf-side { order: 1; }
 }

@@ -868,7 +868,7 @@ const en = {
   "wf.record.pageNote": "The page is a view over commits. It does not add state, approvals or a second database.",
   "wf.record.leaderDecision": "Leader decision",
   "wf.record.confirmedAt": "Confirmed {time}",
-  "wf.record.confirmedNoDate": "confirmed, date unavailable",
+  "wf.record.confirmedNoDate": "Confirmed, date unavailable",
   "wf.record.notConfirmed": "Not merged yet",
   "wf.record.leaderBody": "Review is advice. The Leader read the latest verdict and merged the exact tip.",
   "wf.record.refsCard": "Refs",
