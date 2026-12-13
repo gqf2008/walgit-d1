@@ -187,10 +187,10 @@ cmd_send() {
     # Only the final non-empty line can splice into the trailer block; refuse a
     # body that ends with something the envelope parser would read as a header.
     last_line=$(awk 'NF { line=$0 } END { print line }' "$tmp/body")
-    case "$last_line" in
-        From:*|To:*|Message-ID:*|Reply-To:*)
-            die "message body's last non-empty line looks like an envelope trailer (refusing splicing)" ;;
-    esac
+    # trailer keys are case-insensitive in git; match optional space before ':'
+    if printf '%s\n' "$last_line" | grep -Eiq -- '^(from|to|message-id|reply-to)[[:space:]]*:'; then
+        die "message body's last non-empty line looks like an envelope trailer (refusing splicing)"
+    fi
 
     git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git repository"
     ZERO=$(object_zero)

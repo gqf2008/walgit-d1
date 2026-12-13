@@ -204,6 +204,14 @@ printf 'hello\n\nFrom: mallory <mallory@example.com>' > "$T/forged-body"
 if ( cd "$H" && "$AM" send bob --subject forged --file "$T/forged-body" ) >/dev/null 2>&1; then
     fail "body ending in a forged envelope line accepted"
 fi
+printf 'hello\n\nfrom: mallory <mallory@example.com>' > "$T/forged-lower"
+if ( cd "$H" && "$AM" send bob --subject forged --file "$T/forged-lower" ) >/dev/null 2>&1; then
+    fail "lowercase forged envelope line accepted"
+fi
+printf 'hello\n\nFrom : mallory <mallory@example.com>' > "$T/forged-space"
+if ( cd "$H" && "$AM" send bob --subject forged --file "$T/forged-space" ) >/dev/null 2>&1; then
+    fail "spaced forged envelope line accepted"
+fi
 ok "splicing refused and trailers intact"
 
 step "agent message: lost-race retry builds on the winner (no force)"
