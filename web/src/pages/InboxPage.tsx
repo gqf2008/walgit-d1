@@ -15,7 +15,7 @@ import { capText, type InboxMessage } from "../workflow";
 import { ClaimName, GitCommands, KindPill, KvRow, RefChip, SectionHead, Sep, SideCard, WfHero } from "../components/wf";
 import { Linkified } from "../components/CommitMessage";
 import { OptionalBoundary } from "../components/Loading";
-import { relTime } from "../format";
+import { messageTime, stripMessagePrefix } from "../format";
 import { useI18n } from "../i18n";
 
 const PREFIX = "refs/inboxes/";
@@ -107,18 +107,20 @@ function InboxLinks({
   }
   return (
     <>
-      {rows.map((r) => (
-        <div key={r.name} className="wf-kvrow">
-          <span>
-            <Link to={`/${repo}/inbox/${encodeURIComponent(r.agent)}`} aria-current={r.agent === current ? "page" : undefined}>
-              {r.agent}
-            </Link>
-          </span>
-          <span className="wf-kvval">
-            {failed.includes(r.agent) ? "—" : r.count === undefined ? "…" : r.more ? `${r.count}+` : r.count}
-          </span>
-        </div>
-      ))}
+      <div className="wf-inbox-links-scroll">
+        {rows.map((r) => (
+          <div key={r.name} className="wf-kvrow">
+            <span>
+              <Link to={`/${repo}/inbox/${encodeURIComponent(r.agent)}`} aria-current={r.agent === current ? "page" : undefined}>
+                {r.agent}
+              </Link>
+            </span>
+            <span className="wf-kvval">
+              {failed.includes(r.agent) ? "—" : r.count === undefined ? "…" : r.more ? `${r.count}+` : r.count}
+            </span>
+          </div>
+        ))}
+      </div>
       {failed.length > 0 && <div className="muted small">{t("wf.inbox.someFailed", { n: failed.length, total: rows.length })}</div>}
       {pending > 0 && <div className="muted small">{t("wf.inbox.loadingMore")}</div>}
     </>
@@ -181,7 +183,7 @@ function InboxIndex({ repo }: { repo: string }) {
           ? t("wf.inbox.feedEmpty")
           : t("wf.inbox.loadingMore");
   return (
-    <>
+    <div className="wf-inbox-page">
       <WfHero eyebrow={t("wf.inbox.eyebrowIndex")} title={t("wf.inbox.indexTitle")}>
         <KindPill>{t("refbar.kind.ref")}</KindPill>
         <RefChip value="refs/inboxes/*" />
@@ -232,12 +234,25 @@ function InboxIndex({ repo }: { repo: string }) {
         ]}
         note={t("wf.inbox.notApprovals")}
       />
-    </>
+    </div>
   );
 }
 
-function MessageCard({ repo, m, principal, bodyLimit }: { repo: string; m: InboxMessage; principal?: string; bodyLimit?: number }) {
-  const { t } = useI18n();
+function MessageCard({
+  repo,
+  m,
+  principal,
+  bodyLimit,
+  isNew,
+}: {
+  repo: string;
+  m: InboxMessage;
+  principal?: string;
+  bodyLimit?: number;
+  isNew?: boolean;
+}) {
+  const { t, lang } = useI18n();
+  const when = messageTime(m.commit.commit_date, lang);
   const envelope: [string, string, boolean][] = [
     [t("wf.inbox.from"), m.from ?? "", true],
     [t("wf.inbox.to"), m.to ?? "", false],
@@ -245,10 +260,13 @@ function MessageCard({ repo, m, principal, bodyLimit }: { repo: string; m: Inbox
     [t("wf.inbox.replyTo"), m.replyTo ?? "", false],
   ];
   return (
-    <article className="wf-msg">
+    <article className={isNew ? "wf-msg is-new" : "wf-msg"}>
       <div className="wf-msghead">
-        <strong>{capText(m.commit.subject, 300)}</strong>
-        <span className="wf-when">{relTime(m.commit.commit_date)}</span>
+        <strong>{capText(stripMessagePrefix(m.commit.subject), 300)}</strong>
+        {isNew && <span className="wf-badge">{t("wf.inbox.new")}</span>}
+        <span className="wf-when" title={when.title}>
+          {when.label}
+        </span>
       </div>
       <div className="wf-envelope">
         {envelope
@@ -292,7 +310,7 @@ function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
       setExtra((prev) => ({ messages: [...(prev?.messages ?? []), ...next.messages], more: next.more }));
     });
   return (
-    <>
+    <div className="wf-inbox-page">
       <WfHero eyebrow={t("wf.inbox.eyebrow")} title={t("wf.inbox.for", { agent })}>
         <KindPill>{t("refbar.kind.ref")}</KindPill>
         <RefChip value={refName} />
@@ -307,13 +325,14 @@ function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
             {t("wf.inbox.notApprovals")}{" "}
             <Link to={`/${repo}/issues`}>{t("wf.inbox.decisionsIn")}</Link>
           </p>
-          {messages.length === 0 ? (
-            <div className="wf-empty">
-              {t("wf.inbox.emptyText")} <code>git log {refName}</code>
-            </div>
-          ) : (
-            messages.map((m) => <MessageCard key={m.commit.sha} repo={repo} m={m} />)
-          )}
+          {messages.map((m, i) => (
+            <MessageCard key={m.commit.sha} repo={repo} m={m} isNew={i === 0} />
+          ))}
+          <div className="wf-empty wf-reading-hint">
+            {messages.length === 0 && <>{t("wf.inbox.emptyText")} </>}
+            {t("wf.inbox.readHint")} <code>git log {refName}</code>
+            {t("wf.inbox.sendHint")}
+          </div>
           {more && (
             <div className="center pad">
               <button className="btn" disabled={isPending} aria-busy={isPending} onClick={loadMore}>
@@ -342,6 +361,6 @@ function InboxDetail({ repo, agent }: { repo: string; agent: string }) {
           </SideCard>
         </aside>
       </div>
-    </>
+    </div>
   );
 }

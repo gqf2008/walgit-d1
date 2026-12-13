@@ -60,13 +60,13 @@ const fixture = vi.hoisted(() => {
       },
       "svc.w_01@example%foo": {
         more: false,
-        messages: [msg("6".repeat(40), "special message", "2026-12-11T12:45:00Z", "Special.", "alice", "svc.w_01@example%foo", "x-1")],
+        messages: [msg("6".repeat(40), "message: special message", "2026-12-11T12:45:00Z", "Special.", "alice", "svc.w_01@example%foo", "x-1")],
       },
     },
     page1: {
       messages: [
         {
-          commit: { sha: "a".repeat(40), subject: "Reviewed final tip M", author: "bob", author_email: "b@x", author_date: "2026-12-11T12:01:00Z", committer: "bob", commit_date: "2026-12-11T12:01:00Z", parents: [], body: "Looks good.", trailers: [] },
+          commit: { sha: "a".repeat(40), subject: "message: Reviewed final tip M", author: "bob", author_email: "b@x", author_date: "2026-12-11T12:01:00Z", committer: "bob", commit_date: "2026-12-11T12:01:00Z", parents: [], body: "Looks good.", trailers: [] },
           from: "bob <bob@example.invalid>",
           to: "alice <alice@example.invalid>",
           messageId: "m-1",
@@ -126,6 +126,7 @@ vi.mock("../issue-data", async (importOriginal) => {
 });
 vi.mock("../i18n", () => ({
   useI18n: () => ({
+    lang: "en",
     t: (k: string, p?: Record<string, string | number>) =>
       p && p.n !== undefined ? `${k}:${p.n}${p.total !== undefined ? `:${p.total}` : ""}` : k,
   }),
@@ -178,6 +179,9 @@ describe("InboxPage", () => {
     expect(document.querySelector('a[href="/o/r/inbox/svc-w01"]')).toBeTruthy();
     expect(document.querySelector('a[href="/o/r/inbox/svc.w_01%40example%25foo"]')).toBeTruthy();
     expect(document.querySelectorAll('a[href="/o/r/inbox/alice"]')).toHaveLength(3);
+    // The "new" badge is detail-only, as in the mock.
+    expect(screen.queryByText("wf.inbox.new")).toBeNull();
+    expect(document.querySelector(".wf-msg.is-new")).toBeNull();
   });
 
   it("keeps the loaded messages and names failed inboxes when one fails", async () => {
@@ -204,6 +208,12 @@ describe("InboxPage", () => {
     expect(screen.getByText(/wf\.inbox\.messageId: m-1/)).toBeTruthy();
     expect(screen.getByText("Looks good.")).toBeTruthy();
     expect(screen.getAllByText(/\(wf\.claim\)/).length).toBe(2);
+    // The newest message alone carries the mock's badge and left accent.
+    expect(screen.getByText("wf.inbox.new")).toBeTruthy();
+    expect(document.querySelectorAll(".wf-msg.is-new")).toHaveLength(1);
+    // Absolute time with a full-timestamp tooltip, and the reading hint below.
+    expect(document.querySelector(".wf-when")?.getAttribute("title")).toBeTruthy();
+    expect(document.querySelector(".wf-reading-hint")?.textContent).toContain("git log refs/inboxes/alice");
   });
 
   it("appends the older page starting after every shown message", async () => {
