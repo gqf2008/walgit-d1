@@ -69,6 +69,13 @@
   `warning_gate` pattern ubuntu's `just warnings` uses (issue #141).
   `just test-slow` (ignored benches); `tests/e2e.sh` against a running server (`WALGIT_E2E_BASE_URL`,
   `WALGIT_TOKEN`). Never `cargo test --workspace --no-fail-fast` in a session; wrap ad-hoc cargo in `timeout`.
+- The wg test lane runs the binary directly: `just wg-test` builds the artifact with
+  `zig build test-bin` and runs `zig-out/bin/wg-test` under the 600 s `timeout` probe.
+  Zig 0.17's `zig build test` runner deadlocks on this host — the step emits zero output
+  and never returns, and it wedged the ubuntu `warnings + test` CI runner twice (76 min and
+  15 min) — so the gate never invokes it. The same compiled binary passes (86 passed /
+  1 skipped). `cd wg && zig build test` stays available for manual debugging, but do not
+  put it back in a gate.
 - Known flaky (find the cause, not the assertion):
   `sim::base_rebuild_resumes_after_a_kill_between_any_two_phases` (shared `TEST_ABORT_AFTER`).
   Its "~1 in 7" was counted on **job conclusions**: the sim step's own rerun swallowed the
