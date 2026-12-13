@@ -16,7 +16,7 @@
 | 成员分支前缀 `<BRANCH_PREFIX>` | `feat/<thread>`（每卡一分支，成员 worktree 内创建） |
 | 构建命令 `<BUILD_CMD>` | `cargo build --workspace --all-targets`；SPA `just web-build`；wg 客户端 `cd wg && zig build`（zig 0.17.0） |
 | 检查命令 `<CHECK_CMD>` | `just warnings`（零 rustc 警告）、`just clippy`（`-D warnings`）；SPA `pnpm run build`（oxlint `--deny-warnings` + tsc） |
-| 测试命令 `<TEST_CMD>` | `just test`（lib/bins + 通配 crate + server 集成 + `wg-test`）；SPA `just web-test` |
+| 测试命令 `<TEST_CMD>` | `just test`（lib/bins + 通配 crate + server 集成 + `wg-test`；`wg-test` 用 `zig build test-bin` 构建后直接跑 `zig-out/bin/wg-test`——Zig 0.17 的 `zig build test` runner 在本机与 ubuntu CI runner 上会死锁）；SPA `just web-test` |
 | 集成测试 `<INTEGRATION_CMD>` | `just wg-e2e`（wg 传输端到端）、`just e2e`（smart HTTP 对真 git）、`just sim`（故障注入集群）；全跑 `just ci` |
 | 评审方式 `<REVIEW_CMD/流程>` | Leader 审查 + **另一位 principal** 的 verified `approve`（`merge_rule_eval`，CHARTER §2/§7） |
 | 定时推进间隔 `<TICK_INTERVAL>` | 无定时器（D55）：`wg collab watch --once` 挂监督者或外部 timer |

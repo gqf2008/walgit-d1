@@ -23,4 +23,13 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_tests.step);
+
+    // `test-bin` installs that same test artifact as a standalone executable in
+    // zig-out/bin/wg-test instead of running it through `zig build test`. Zig
+    // 0.17's test runner deadlocks on some hosts (the build step emits nothing
+    // and never returns); `just wg-test` builds this binary and runs it
+    // directly, while `zig build test` stays available for manual use.
+    const install_tests = b.addInstallArtifact(tests, .{ .dest_sub_path = "wg-test" });
+    const test_bin_step = b.step("test-bin", "Build the unit-test binary into zig-out/bin/wg-test");
+    test_bin_step.dependOn(&install_tests.step);
 }

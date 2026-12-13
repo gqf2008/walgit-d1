@@ -119,10 +119,18 @@ SERVER_TEST_EXEMPT := "harness e2e sim"
 # answers with the host's api-browser/collab/* aggregations). The zig toolchain
 # pins 0.17.0 (wg/build.zig.zon).
 wg-test:
-    # GIT_CONFIG_NOSYSTEM=1: `zig build test` runs `git` itself; on macOS a
-    # system-level gitconfig can make those run steps fail for environmental
-    # reasons (the same reason scripts/wg-e2e.sh exports it).
-    cd wg && GIT_CONFIG_NOSYSTEM=1 zig build test
+    # Build the test artifact as a standalone binary and run it directly: Zig
+    # 0.17's `zig build test` runner deadlocks on this host (zero output, the
+    # step never returns), so the gate avoids it. `zig build test-bin` only
+    # compiles; `cd wg && zig build test` stays available for manual use.
+    # Reached only through `just test` on ubuntu/wsl — the windows leg never
+    # calls this recipe, so the timeout probe never resolves to System32's
+    # timeout.exe there.
+    # GIT_CONFIG_NOSYSTEM=1: the wg tests shell out to `git`; on macOS a
+    # system-level gitconfig can make those fail for environmental reasons
+    # (the same reason scripts/wg-e2e.sh exports it).
+    cd wg && GIT_CONFIG_NOSYSTEM=1 zig build test-bin
+    cd wg && GIT_CONFIG_NOSYSTEM=1 {{t10}} ./zig-out/bin/wg-test
 
 wg-e2e:
     bash scripts/wg-e2e.sh
