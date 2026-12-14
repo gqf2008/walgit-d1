@@ -564,7 +564,7 @@ pub fn remove_legacy_skill(agents_skills: &Path, claude_skills: &Path, name: &st
                     }
                 })
                 .ok();
-            let ours = dest.map_or(false, |resolved| {
+            let ours = dest.is_some_and(|resolved| {
                 match (
                     std::fs::canonicalize(&resolved),
                     std::fs::canonicalize(&shared),
