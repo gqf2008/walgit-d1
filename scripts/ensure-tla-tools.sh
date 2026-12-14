@@ -24,8 +24,8 @@ VERSION="v1.8.0"
 # release asset 819078360 and matched the 4,512,282 downloaded bytes, and the
 # official v1.8.0 tag then resolved to the manifest revision, whose GitHub
 # commit signature was verified and which was 58 commits ahead of (zero behind)
-# the old pin. On 2026-12-13 the asset rolled again; the digest below comes
-# from release asset 871557598 (updated 2026-12-12T19:52:38Z) and matches the
+# the old pin. On 2026-12-13 the asset rolled again; that pin came from
+# release asset 871557598 (updated 2026-12-12T19:52:38Z) and matched the
 # 4,514,483 downloaded bytes. Its MANIFEST Build-TimeStamp is
 # 2026-12-12T19:48:19.720Z, Implementation-Version "2.0 2026-12-12",
 # Main-class tlc2.TLC and X-Git-Revision
