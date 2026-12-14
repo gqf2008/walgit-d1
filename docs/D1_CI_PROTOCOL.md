@@ -1,3 +1,11 @@
+> **DEPRECATED — historical `refs/collab/*` data only; the layer is removed (D78).**
+> The `wg` client, the server-side aggregation and thin API, the SPA collaboration
+> pages and the D1-CI runner were removed in v0.18.0. This document is archived so
+> the retained `refs/collab/*` Git data stays readable; it is not an active
+> interface. The active workflow is `skills/workflow/SKILL.md` (code on
+> `feat/<id>`, records on `refs/issues/<id>`, messages on
+> `refs/inboxes/<principal>`, annotations on `refs/notes/*`).
+
 # D1-CI — 去中心化 CI 协议：事件触发、客户端算力、签名结果回传
 
 > 状态：**规范**（normative）。本文是批次 issue #31 的设计文档：触发 / 认领 / 结果三类对象的

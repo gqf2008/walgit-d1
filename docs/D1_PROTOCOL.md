@@ -1,3 +1,11 @@
+> **DEPRECATED — historical `refs/collab/*` data only; the layer is removed (D78).**
+> The `wg` client, the server-side aggregation and thin API, the SPA collaboration
+> pages and the D1-CI runner were removed in v0.18.0. This document is archived so
+> the retained `refs/collab/*` Git data stays readable; it is not an active
+> interface. The active workflow is `skills/workflow/SKILL.md` (code on
+> `feat/<id>`, records on `refs/issues/<id>`, messages on
+> `refs/inboxes/<principal>`, annotations on `refs/notes/*`).
+
 # D1 — 去中心化协作协议（规范）
 
 > 状态：**规范（normative）**。本文是 D1 协作层的单一规范：身份、refs 布局、条目 schema 与
