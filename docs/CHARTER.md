@@ -203,6 +203,7 @@ A branch may merge only when:
 | `docs/WORKING_RULES.md` | Anyone running a gate. Test tiers, known-flaky list, clippy/warnings bar, no-backwards-compat banner. |
 | `skills/workflow/SKILL.md` | Anyone starting, appending to, reviewing or reading a work item: the git-native record/inbox/notes protocol and the helpers. |
 | `docs/D1_PROTOCOL.md`、`docs/D1_CI_PROTOCOL.md` | Archived (DEPRECATED) protocols for the retained `refs/collab/*` data. Not an active interface. |
+| `docs/FULL_REVIEW_2026-12-09.md` | Historical 2026-12-09 full audit (baseline `639f0a4`), frozen. Its W-xx work order predates the D1/wg removal (D74–D78); it is not a live tracker or production gate. Current work uses `skills/workflow/SKILL.md` and `refs/issues/<id>`. |
 | `docs/RELEASE.md` | Anyone pushing anywhere or cutting a release: remotes, credentials policy, CI signals, the GitHub mirror. |
 | `README.md` | The introduction: why (the Cursor lineage), what it does, how it works briefly, running it, invariants. |
 | `.github/copilot-instructions.md` | AI coding agents working in this repository (GitHub web/IDE): pointers, workflow, CI reading. |
