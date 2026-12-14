@@ -14,8 +14,7 @@ review. A review is **advice**; the Leader confirms and merges. Controls are
 claimed authorship, `policy.json` ref protection and the Leader reading the
 record.
 
-> `docs/WORKFLOW_GIT_NATIVE.md` is the specification; this skill is the
-> operator manual.
+> This skill is the normative specification and the operator manual.
 
 ## 1. The four surfaces
 
@@ -314,7 +313,7 @@ review as evidence even after it stops counting for the current target.
 ## 9. Ref protection
 
 Use a full `policy.json` envelope; a missing file or empty `rules` is
-allow-all. The minimum:
+allow-all. The minimum for this workflow:
 
 - `refs/heads/main`: create/update/delete/force-push restricted to leaders;
 - `refs/heads/feat/**`: no delete or force-push;
@@ -323,10 +322,51 @@ allow-all. The minimum:
 - `refs/inboxes/**`: no delete or force-push;
 - `refs/notes/**`: no delete or force-push.
 
-The exact JSON is in `docs/WORKFLOW_GIT_NATIVE.md` §8. Use the host's real
-principal spelling (`group:<name>`, `@tag`, or an exact principal), not
-`svc:`. A host defect in `policy.rs` can make some patterns fail open; fix and
-test it before relying on the policy.
+```json
+{
+  "version": 1,
+  "groups": [
+    { "name": "leaders", "members": ["alice@example.com"] },
+    { "name": "agents",  "members": ["bob@example.com", "carol@example.com"] }
+  ],
+  "rules": [
+    {
+      "name": "lock-main",
+      "match": { "refs": ["refs/heads/main"] },
+      "effect": { "protect": { "restricts": ["create", "update", "delete", "force-push"], "bypass": ["group:leaders"] } }
+    },
+    {
+      "name": "work-code-no-rewrite",
+      "match": { "refs": ["refs/heads/feat/**"] },
+      "effect": { "protect": { "restricts": ["delete", "force-push"], "bypass": ["group:leaders"] } }
+    },
+    {
+      "name": "issue-record-create-and-no-rewrite",
+      "match": { "refs": ["refs/issues/**"] },
+      "effect": { "protect": { "restricts": ["create", "delete", "force-push"], "bypass": ["group:leaders"] } }
+    },
+    {
+      "name": "agent-inbox-append-only",
+      "match": { "refs": ["refs/inboxes/**"] },
+      "effect": { "protect": { "restricts": ["delete", "force-push"], "bypass": ["group:leaders"] } }
+    },
+    {
+      "name": "notes-annotations",
+      "match": { "refs": ["refs/notes/**"] },
+      "effect": { "protect": { "restricts": ["delete", "force-push"], "bypass": ["group:leaders"] } }
+    }
+  ]
+}
+```
+
+Use the host's actual principal spelling in `members`; `svc:` is not a host
+spelling — the accepted forms are an exact principal, an `@tag`, or
+`group:<name>`. The example uses exact email principals. Only the Leader may
+create `refs/issues/**` (the seed); ordinary agents may append (fast-forward
+update) but may not create, delete or force-push. Agents may create/update
+`refs/heads/feat/**`, but not delete or force-push. The `**` patterns cover
+nested refs. A host defect in `policy.rs` can make some patterns fail open;
+fix and test it before relying on the policy.
 
 ## 10. What is not enforced
 

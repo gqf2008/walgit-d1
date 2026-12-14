@@ -5,8 +5,9 @@
 
 ## Where this repository lives
 
-- **Canonical: walgit** — `origin = http://127.0.0.1:8081/gqf2008/walgit.git`. Issues, PRs, reviews and the
-  board are signed entries in the D1 collaboration layer (`refs/collab/*`, `wg collab ...`), not GitHub.
+- **Canonical: walgit** — `origin = http://127.0.0.1:8081/gqf2008/walgit.git`. Work records are
+  plain Git on `refs/issues/<id>` (messages on `refs/inboxes/<principal>`); a review is advice and
+  the Leader's recorded acceptance is the merge gate — all on the walgit origin, not GitHub.
 - **GitHub is the release pipeline** — `github = gqf2008/walgit-d1`. **Releases go through GitHub Actions, and
   their refs get there by hand**: after `main` and the tag are on walgit, `git push github main` and
   `git push github vX.Y.Z` — nothing else carries them, and pushing the tag is what fires
@@ -56,12 +57,12 @@ The CI workflow posts a **summary comment** on every PR (posted by the `summary`
 - The **GitHub mirror's** `main` is protected by a ruleset — live shape, verified 2026-09-30:
   `pull_request` (0 required approvals), `deletion`, `non_fast_forward`, `required_linear_history`,
   and **no required status checks**; the repository-admin role carries `bypass_mode: always`, which is
-  what lets a release push `main` directly. The canonical `main` lives in walgit and is moved by a
-  signed collab `merge_result` plus a direct push to `origin`; GitHub's copy follows by hand
-  (`git push github main`, D57).
+  what lets a release push `main` directly. The canonical `main` lives in walgit and is moved by the
+  Leader's recorded acceptance on `refs/issues/<id>` plus a direct push to `origin`; GitHub's copy
+  follows by hand (`git push github main`, D57).
 - Design decisions and Q&A: historically GitHub **Discussions** (Announcements/General/
   Ideas/Polls/Q&A/Show and tell); discussions are disabled on the mirror now — put the "why"
-  in the wg collab thread (`comment` entries) instead.
+  on the work record (`refs/issues/<id>`) or an agent inbox (`refs/inboxes/<principal>`) instead.
 - Vulnerabilities: private reporting (SECURITY.md) + Dependabot security updates +
   CodeQL scanning on PRs (results in the Security tab).
 - Releases: tag `v*` triggers `release.yml` (builds the linux `.deb`, the Windows
@@ -72,8 +73,8 @@ The CI workflow posts a **summary comment** on every PR (posted by the `summary`
   binaries (issue #108). The standalone `wg` client is no longer shipped —
   it is not part of any package and no per-platform archives or macOS
   installers are published. Versioning is semantic; milestone `v0.1` is
-  the first release target. A release is also a work unit: create a `batch`
-  issue with the release checklist.
+  the first release target. A release is also a work unit: create a
+  `refs/issues/<id>` record with the release checklist.
 
 - **D67** **Agents are told one interface: MCP. The HTTP API stays, undocumented in SKILL.md
   (2026-11-01, cc-ai-mcp-only-interface).** The host keeps its JSON API (`/{o}/{r}/api/…`) — it is
@@ -81,12 +82,13 @@ The CI workflow posts a **summary comment** on every PR (posted by the `summary`
   endpoint removed by D72) — but the agent-facing documents
   (`web/SKILL.md`, `skills/walgit/SKILL.md`) no longer describe it as a way to *interact*: no
   endpoint paths, no query recipes, no "POST to …" instructions. An agent reads, writes, watches and
-  reports over the MCP surface (D72: repository reads over `git`, collaboration over `wg mcp`);
+  reports through plain Git: records on `refs/issues/<id>`, messages on
+  `refs/inboxes/<principal>` (D72 made repository reads `git`; D78 removed the MCP surface);
   `git` moves bytes; the `walgit` binary is for what a client cannot do from
   outside — minting an identity, signing an entry when no signer is available, the fold, host
-  operations. Both SKILL.md files therefore state the same thing at their head: *git and the MCP
-  collaboration surface are the interfaces, the CLI is for local/privileged acts* (D72 later made
-  repository reads plain git and removed the host endpoint). The normative protocol docs (`docs/D1_PROTOCOL.md`,
+  operations. Both SKILL.md files therefore state the same thing at their head: *git is the
+  interface, the CLI is for local/privileged acts* (D72 later made repository reads plain git and
+  removed the host endpoint; D78 moved collaboration to plain Git refs). The normative protocol docs (`docs/D1_PROTOCOL.md`,
   `docs/D1_CI_PROTOCOL.md`), `web/API.md` and the SPA's API page keep documenting the HTTP surface —
   "undocumented in the agent guide" is a documentation boundary, never a deprecation, and no endpoint
   may be removed on the strength of this decision: an MCP tool was a projection of an endpoint that

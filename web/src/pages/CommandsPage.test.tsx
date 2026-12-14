@@ -18,6 +18,25 @@ describe("CommandsPage", () => {
     ).toBeGreaterThan(20);
   });
 
+  it("keeps every helper example runnable", () => {
+    render(<CommandsPage />);
+    const cmds = Array.from(
+      document.querySelectorAll<HTMLElement>(".cmds-row code"),
+      (n) => n.textContent ?? "",
+    );
+    const appends = cmds.filter((c) => c.includes("work-record.sh append"));
+    expect(appends.length).toBeGreaterThan(0);
+    for (const cmd of appends) {
+      expect(/\s--(?:body|file)(?:=|\s)/.test(cmd), `missing --body/--file: ${cmd}`).toBe(true);
+    }
+    const sends = cmds.filter((c) => c.includes("agent-msg.sh send"));
+    expect(sends.length).toBeGreaterThan(0);
+    for (const cmd of sends) {
+      expect(/\s--subject(?:=|\s)/.test(cmd), `missing --subject: ${cmd}`).toBe(true);
+      expect(/\s--(?:body|file)(?:=|\s)/.test(cmd), `missing --body/--file: ${cmd}`).toBe(true);
+    }
+  });
+
   it("copies a command to the clipboard and confirms", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {

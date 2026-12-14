@@ -1001,9 +1001,9 @@
   per agent `refs/agent-<name>/inbox`, with optional notes under
   `refs/notes/*`. Reviews are advice; the Leader's confirmation before the
   merge is the gate. The WebUI is to become a view over that data: after
-  migration the Issues tab replaces the Collab tab. The design is
-  `docs/WORKFLOW_GIT_NATIVE.md`, on branch `docs/git-native-workflow-refs`
-  (tip `ea1d3ed`) until that branch merges; it remains a draft until then.
+  migration the Issues tab replaces the Collab tab. The design is now
+  `skills/workflow/SKILL.md`, which began as a draft on branch
+  `docs/git-native-workflow-refs` (tip `ea1d3ed`) and merged with that branch.
   - **Scope and timing.** On 2026-12-11 the direction was decided, nothing
     more: `wg` and the collab code ship in the in-flight release and are
     planned for removal in the next one. Nothing has been deleted and no D1

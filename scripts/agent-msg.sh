@@ -5,7 +5,7 @@
 #   agent-msg.sh read <agent> [--n N]
 #
 # Each agent owns one linear, append-only inbox at refs/inboxes/<agent>
-# (docs/WORKFLOW_GIT_NATIVE.md §3.5).  A message is an empty-tree commit whose
+# (skills/workflow/SKILL.md §6).  A message is an empty-tree commit whose
 # body is the message and whose trailers are the envelope (From, To,
 # Message-ID, optional Reply-To).  A published message is never rewritten:
 # send pushes without --force and retries a lost race with bounded backoff.

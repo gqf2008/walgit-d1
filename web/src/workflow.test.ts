@@ -35,12 +35,16 @@ function c(partial: Partial<Commit>): Commit {
 const t = (key: string, value: string) => ({ key, value });
 
 describe("parseSubject", () => {
-  it("names the typed event kinds", () => {
+  it("names the kinds work-record.sh writes", () => {
     expect(parseSubject("design(w-01): release manifest")).toEqual({ kind: "design", id: "w-01", rest: "release manifest" });
-    expect(parseSubject("implement(w-01): pin the manifest").kind).toBe("implement");
+    expect(parseSubject("card(w-01): pin the manifest").kind).toBe("card");
+    expect(parseSubject("verify(w-01): just test green").kind).toBe("verify");
+    expect(parseSubject("accept(w-01): merged").kind).toBe("accept");
+    expect(parseSubject("artifact(w-01): implement stage").kind).toBe("artifact");
     expect(parseSubject("review(w-01): approve design").kind).toBe("review");
     expect(parseSubject("ci(w-01): release gates").kind).toBe("ci");
-    expect(parseSubject("merge_result(w-01): fast-forward").kind).toBe("merge_result");
+    // The retired type is an ordinary commit now.
+    expect(parseSubject("merge_result(w-01): fast-forward").kind).toBe("plain");
   });
   it("leaves plain commits alone", () => {
     expect(parseSubject("fix(export): escape CSV")).toEqual({ kind: "plain", id: null, rest: "fix(export): escape CSV" });
@@ -77,10 +81,10 @@ describe("deriveIssue", () => {
   const tip = "c".repeat(40);
   const codeTip = tip;
 
-  it("is merged when a merge_result exists, whatever came later", () => {
+  it("is accepted when the Leader's accept event exists, whatever came later", () => {
     const commits = [
       c({ subject: "design(w-01): x", trailers: [t("Stage", "design")] }),
-      c({ subject: "merge_result(w-01): ff", trailers: [t("Commit", tip), t("Main", tip), t("Mode", "ff-only")] }),
+      c({ subject: "accept(w-01): merged", trailers: [t("Stage", "accept")] }),
     ];
     const d = deriveIssue("w-01", commits, false, { codeTip });
     expect(d.merged).toBe(true);
@@ -119,21 +123,22 @@ describe("deriveIssue", () => {
     expect(deriveIssue("w-09", [reviewOfTip("f".repeat(40)), design2, design], false).review?.current).toBeNull();
   });
 
-  it("treats the merged tip as current after the branch tip advanced", () => {
+  it("treats the accepted tip as current after the branch tip advanced", () => {
     const merged = "d".repeat(40);
-    const merge = c({ subject: "merge_result(w-01): ff", sha: "e".repeat(40), trailers: [t("Commit", merged)] });
+    // work-record.sh writes no Commit trailer on accept; the parser tolerates one.
+    const accept = c({ subject: "accept(w-01): merged", sha: "e".repeat(40), trailers: [t("Stage", "accept"), t("Commit", merged)] });
     const review = c({ subject: "review(w-01): approve", trailers: [t("Decision", "approve"), t("Review-Of", merged)] });
-    // codeTip is now a different (later) commit, yet the reviewed merged tip counts
-    expect(deriveIssue("w-01", [merge, review], false, { codeTip: "a".repeat(40) }).review?.current).toBe(true);
-    // and an older code tip that is neither the branch tip nor the merge tip is stale
+    // codeTip is now a different (later) commit, yet the reviewed accepted tip counts
+    expect(deriveIssue("w-01", [accept, review], false, { codeTip: "a".repeat(40) }).review?.current).toBe(true);
+    // and an older code tip that is neither the branch tip nor the accepted tip is stale
     const oldReview = c({ subject: "review(w-01): approve", trailers: [t("Decision", "approve"), t("Review-Of", "b".repeat(40))] });
-    expect(deriveIssue("w-01", [merge, oldReview], false, { codeTip: "a".repeat(40) }).review?.current).toBe(false);
+    expect(deriveIssue("w-01", [accept, oldReview], false, { codeTip: "a".repeat(40) }).review?.current).toBe(false);
   });
 
   it("marks CI onFinalTip only on the merged/branch tip", () => {
     const mk = (bound: string) => [
-      c({ subject: "merge_result(w-01): ff", trailers: [t("Commit", tip)] }),
-      c({ subject: "ci(w-01): gates", trailers: [t("Commit", bound), t("Conclusion", "success"), t("Runner", "runner-a")] }),
+      c({ subject: "accept(w-01): merged", trailers: [t("Stage", "accept"), t("Commit", tip)] }),
+      c({ subject: "ci(w-01): gates", trailers: [t("Stage", "verify"), t("Commit", bound), t("Conclusion", "success"), t("Runner", "runner-a")] }),
     ];
     const on = deriveIssue("w-01", mk(tip.slice(0, 7)), false, { codeTip });
     // a 7-char trailer value still names the tip
@@ -206,6 +211,9 @@ describe("commitChips", () => {
     expect(commitChips(c({ subject: "review(w-01): request changes", trailers: [t("Decision", "request-changes")] }))).toEqual([
       { label: "review", tone: "plain" },
       { label: "request-changes", tone: "warn" },
+    ]);
+    expect(commitChips(c({ subject: "accept(w-01): merged", trailers: [t("Stage", "accept")] }))).toEqual([
+      { label: "accept", tone: "ok" },
     ]);
   });
   it("chips merges by parents", () => {

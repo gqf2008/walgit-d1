@@ -366,7 +366,7 @@ async fn conformance(
         404
     );
 
-    // diff (D1 review primitive): name-status / stat / patch, local + remote
+    // diff: name-status / stat / patch, local + remote
     let diff = json(
         server,
         "/o/r/api-browser/diff?from=feature/x&to=main&format=name-status",
@@ -404,7 +404,7 @@ async fn conformance(
     );
     assert_eq!(get(server, "/o/r/api-browser/diff?from=nope&to=main").await?.0, 404);
 
-    // blame (D1 review primitive): porcelain parsed, local + remote agree
+    // blame: porcelain parsed, local + remote agree
     let bl = json(server, "/o/r/api-browser/blame/main/src/inner/x.txt").await?;
     assert_eq!(bl["path"], "src/inner/x.txt");
     assert_eq!(bl["sha"].as_str().unwrap().len(), 40);
@@ -442,7 +442,7 @@ async fn conformance(
         "rename followed to the original commit: {rlines:?}"
     );
 
-    // archive (D1 review primitive): binary download, gzip/zip magic
+    // archive: binary download, gzip/zip magic
     let resp = reqwest::Client::new()
         .get(format!("{}/o/r/api-browser/archive/main", server.base_url))
         .send()

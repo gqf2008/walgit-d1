@@ -251,6 +251,9 @@ messages go to `refs/inboxes/<principal>`; annotations to `refs/notes/*`.
 | Notes | `refs/notes/*` (mutable, per commit) | annotations on a specific commit: review notes, context | the work record; anything a merge depends on |
 | Code | `refs/heads/feat/<id>` | the code under review | collaboration state |
 
+The WebUI opens the same data at `/issues`, `/inbox`, and notes on
+`/commit/<sha>`.
+
 Inspect the surfaces with plain git (the helpers are read-only on the local
 ref, then the remote-tracking ref):
 

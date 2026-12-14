@@ -5,7 +5,7 @@
 #   work-record.sh log <id>
 #
 # The record is a linear, append-only history at refs/issues/<id> (see
-# docs/WORKFLOW_GIT_NATIVE.md §2/§3/§5).  Every commit preserves the parent
+# skills/workflow/SKILL.md §2/§3/§5).  Every commit preserves the parent
 # tree and adds one fixed-layout file:
 #
 #   card.md  design.md  verify.md  accept.md

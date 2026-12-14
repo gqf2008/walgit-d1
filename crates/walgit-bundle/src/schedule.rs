@@ -72,7 +72,7 @@ pub fn unix_now(now: SystemTime) -> u64 {
 const COALESCE_SCAN_MAX: u32 = 4096;
 
 /// What a periodic trigger owes at `now`, given the last slot it processed
-/// (D1-CI §4.3 — the same coalescing philosophy as refs-level polling: missed
+/// (the same coalescing philosophy as ref-level polling: missed
 /// slots fold into the newest due one, never a replay of history).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DueSlot {

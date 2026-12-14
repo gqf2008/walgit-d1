@@ -63,19 +63,16 @@ the CLI in the same change. The normative text is `web/SKILL.md` and
 ## Markdown rendering and the XSS boundary (issue #112)
 
 - **Pipeline**: `components/Markdown.tsx` → lazy `MarkdownRenderer` —
-  react-markdown (v10) + remark-gfm. Consumers: the Issues page
-  (card and review prose), the Inbox page (message prose), and READMEs on
-  Tree/Blob pages.
-- **Untrusted input**: record and message bodies are anyone's writable data, so the renderer
-  relies on react-markdown's fail-closed defaults — raw HTML is never parsed
-  (it renders as escaped text), and link/image URLs pass the protocol filter
-  (`javascript:` and friends are dropped). These defaults are locked by
-  `components/MarkdownRenderer.test.tsx` (vitest + testing-library): new
-  markdown work must keep the XSS cases green.
-- **Attachments** (`--attach`, issue #75 ④): the thread page lists
-  `body.attachments` (`{filename, sha256, content_b64}` ≤ 64 KiB/file) with a
-  download button — base64 is materialized to a Blob on demand, never a
-  `data:` URL.
+  react-markdown (v10) + remark-gfm. Consumers: READMEs on `TreePage` and the
+  preview of a pushed Markdown blob on `BlobPage`. The Issues and Inbox pages
+  render record and message prose as plain text (linkified, not parsed as
+  Markdown).
+- **Untrusted input**: pushed repository content (a README or a Markdown blob)
+  is the author's data, so the renderer relies on react-markdown's fail-closed
+  defaults — raw HTML is never parsed (it renders as escaped text), and
+  link/image URLs pass the protocol filter (`javascript:` and friends are
+  dropped). These defaults are locked by `components/MarkdownRenderer.test.tsx`
+  (vitest + testing-library): new markdown work must keep the XSS cases green.
 - **Tests**: `pnpm test` (vitest, jsdom; `src/**/*.test.{ts,tsx}`). The build
   gate (`pnpm run build` = oxlint + tsc + vite + SDK) does not run tests —
   CI runs both.

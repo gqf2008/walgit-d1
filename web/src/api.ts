@@ -162,7 +162,7 @@ export const api = {
     if (token) client.configure({ token, lane: "bearer" });
     else client.configure({ token: undefined, lane: "same-origin" });
   },
-  /** Unified/stat/name-status diff between two revisions (D1 PR review). */
+  /** Unified/stat/name-status diff between two revisions. */
   diff: (repo: string, from: string, to: string, format: "patch" | "stat" | "name-status" = "patch") =>
     authRedirect(client.repo(repo).diff({ from, to, format })),
   /** What is happening to this repo on the instance that answers (API.md §2c). Never cached. */

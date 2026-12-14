@@ -75,7 +75,7 @@ const en = {
   "cmds.s7.owners":
     "Discovery: no argument lists every owner; an argument lists that owner's repositories.",
   "cmds.footer":
-    "Normative text: skills/workflow/SKILL.md and docs/WORKFLOW_GIT_NATIVE.md. The record and inbox refs are protected by policy.json, not signatures.",
+    "Normative text: skills/workflow/SKILL.md. The record and inbox refs are protected by policy.json, not signatures.",
   "lang.switch": "Language",
 
   // Top nav
@@ -119,7 +119,7 @@ const en = {
 
   // Review decisions (data values)
 
-  // Guide page ("了解 D1 协作", issue #41)
+  // Overview and maintenance strings (issue #41)
   "ov.health": "Health",
   "ov.health.ok": "Manifest invariants hold; local copy on {host} is reconciled with the WAL.",
   "ov.health.audit": "Connectivity audit (git fsck, recorded in the store by whichever maintainer ran it): {deep}.",
@@ -289,7 +289,7 @@ const en = {
   "blank.names.rule.pre": " are ",
   "blank.names.rule.post": ", 1–100 characters.",
   "blank.downloads":
-    "Prebuilt binaries for every platform (including the wg client): GitHub Releases \u2192",
+    "Prebuilt binaries for every platform: GitHub Releases \u2192",
   "footer.kind.serverless": "a serverless host",
   "footer.kind.ssd": "The SSD host 🚀",
   "footer.kind.dev": "dev",
@@ -602,13 +602,13 @@ const en = {
 
   "home.role.leader.t": "Leader",
   "home.role.leader.body":
-    "You are the project leader. You work in the main checkout, on the main branch; the work record lives on refs/issues/<id>, not in a database.\n\n1. Seed: create one item per deliverable with scripts/work-record.sh append <id> card --body '<title + acceptance>' --push origin \u2014 one owner, machine-checkable acceptance commands.\n2. Dispatch: one worktree and one feat/<id> branch per worker; the brief links the record and states the acceptance commands.\n3. Review: run the acceptance commands at the pinned commit, then append a review with scripts/work-record.sh append <id> review --target <sha> --decision approve|request-changes --push origin. A review is advice you confirm.\n4. Merge: merge the final tip with git merge --ff-only, push main, append accept.md, then prune only the merged branch \u2014 never delete a worker worktree.\n\nRules: every problem lands on the record; escalate to a human only for authorization, priority, or destructive actions outside an item.",
+    "You are the project leader. You work in the main checkout, on the main branch; the work record lives on refs/issues/<id>, not in a database.\n\n1. Seed: create one item per deliverable with scripts/work-record.sh append <id> card --body '<title + acceptance>' --push origin \u2014 one owner, machine-checkable acceptance commands.\n2. Dispatch: one worktree and one feat/<id> branch per worker; the brief links the record and states the acceptance commands.\n3. Review: run the acceptance commands at the pinned commit, then append a review with scripts/work-record.sh append <id> review --body '<findings>' --target <sha> --decision approve|request-changes --push origin. A review is advice you confirm.\n4. Merge: merge the final tip with git merge --ff-only, push main, append accept.md, then prune only the merged branch \u2014 never delete a worker worktree.\n\nRules: every problem lands on the record; escalate to a human only for authorization, priority, or destructive actions outside an item.",
 
   "home.role.dev.t": "Worker",
   "home.role.dev.body":
     "You are a worker. You use your own worktree and your own branch, one item at a time.\n\n1. Read: scripts/work-record.sh log <id> \u2014 read the record before anything.\n2. Implement: git switch -c feat/<id> origin/main, implement, run the gates, push the branch.\n3. Deliver: append a verify artifact with scripts/work-record.sh append <id> verify --body '<evidence>' --push origin, send the review request with scripts/agent-msg.sh send <reviewer> --subject '<id>' --body '<what to review>' --push origin, then stop \u2014 do not poll.\n4. Never review or merge your own work.\n\nRules: any problem \u2014 an error, a red test, a missing dependency, an ambiguity \u2014 goes back on the record with the evidence. Never merge, never touch another item.",
 
-  // ---- git-native workflow pages (docs/WORKFLOW_GIT_NATIVE.md §9) ----
+  // ---- git-native workflow pages (skills/workflow/SKILL.md) ----
   "wf.claim": "claim",
   "wf.copy": "copy",
   "wf.readonly": "read-only view",
@@ -667,7 +667,7 @@ const en = {
   "wf.record.summaryDecision": "Decision",
   "wf.record.summaryReview": "Review advice",
   "wf.record.summaryCi": "CI",
-  "wf.record.mergeRecorded": "merge_result recorded",
+  "wf.record.mergeRecorded": "acceptance recorded",
   "wf.record.adviceSub": "latest review advice",
   "wf.record.awaitingSub": "no review yet",
   "wf.record.latestVerdict": "latest verdict",
@@ -896,7 +896,7 @@ const zhCN: Record<I18nKey, string> = {
   "cmds.s7.lead": "\u5bf9\u8fd0\u884c\u4e2d\u7684 host\uff0c\u65e0\u9700\u6876\u51ed\u636e\uff1a--url \u6216 $WALGIT_URL\uff0c--token \u6216 $WALGIT_TOKEN\u3002",
   "cmds.s7.owners": "\u53d1\u73b0\uff1a\u4e0d\u5e26\u53c2\u6570\u5217\u51fa\u6240\u6709 owner\uff1b\u5e26\u53c2\u6570\u5217\u51fa\u8be5 owner \u7684\u4ed3\u5e93\u3002",
   "cmds.footer":
-    "\u89c4\u8303\u6587\u672c\uff1askills/workflow/SKILL.md \u4e0e docs/WORKFLOW_GIT_NATIVE.md\u3002\u8bb0\u5f55\u4e0e\u6536\u4ef6\u7bb1 ref \u7531 policy.json \u4fdd\u62a4\uff0c\u800c\u4e0d\u662f\u7b7e\u540d\u3002",
+    "\u89c4\u8303\u6587\u672c\uff1askills/workflow/SKILL.md\u3002\u8bb0\u5f55\u4e0e\u6536\u4ef6\u7bb1 ref \u7531 policy.json \u4fdd\u62a4\uff0c\u800c\u4e0d\u662f\u7b7e\u540d\u3002",
   "lang.switch": "语言",
 
   // Top nav
@@ -939,7 +939,7 @@ const zhCN: Record<I18nKey, string> = {
 
   // Review decisions (data values)
 
-  // Guide page ("了解 D1 协作", issue #41)
+  // Overview and maintenance strings (issue #41)
   "ov.health": "健康",
   "ov.health.ok": "清单不变量成立；{host} 上的本地副本已与 WAL 对齐。",
   "ov.health.audit": "连通性审计（git fsck，由执行它的 maintainer 记录在对象存储中）：{deep}。",
@@ -1108,7 +1108,7 @@ const zhCN: Record<I18nKey, string> = {
   "blank.names.and": " 和 ",
   "blank.names.rule.pre": " 允许的字符为 ",
   "blank.names.rule.post": "，长度 1–100 字符。",
-  "blank.downloads": "\u5404\u5e73\u53f0\u9884\u7f16\u8bd1\u4ea7\u7269\uff08\u542b wg \u5ba2\u6237\u7aef\uff09\uff1aGitHub Releases \u2192",
+  "blank.downloads": "\u5404\u5e73\u53f0\u9884\u7f16\u8bd1\u4ea7\u7269\uff1aGitHub Releases \u2192",
   "footer.kind.serverless": "一台 serverless 主机",
   "footer.kind.ssd": "SSD 主机 🚀",
   "footer.kind.dev": "dev 实例",
@@ -1415,13 +1415,13 @@ const zhCN: Record<I18nKey, string> = {
 
   "home.role.leader.t": "Leader",
   "home.role.leader.body":
-    "\u4f60\u662f\u9879\u76ee Leader\uff0c\u5728\u4e3b checkout \u7684 main \u5206\u652f\u4e0a\u5de5\u4f5c\uff1b\u5de5\u4f5c\u8bb0\u5f55\u5728 refs/issues/<id> \u4e0a\uff0c\u4e0d\u5728\u6570\u636e\u5e93\u91cc\u3002\n\n1. \u7acb\u5361\uff1a\u6bcf\u4e2a\u4ea4\u4ed8\u7269\u4e00\u6761 issue\u2014\u2014scripts/work-record.sh append <id> card --body '<\u6807\u9898 + \u9a8c\u6536>' --push origin\u2014\u2014\u552f\u4e00 owner\u3001\u673a\u5668\u53ef\u6821\u9a8c\u7684\u9a8c\u6536\u547d\u4ee4\u3002\n2. \u6d3e\u53d1\uff1a\u6bcf\u4e2a worker \u4e00\u4e2a\u72ec\u7acb worktree \u4e0e\u4e00\u6761 feat/<id> \u5206\u652f\uff1bbrief \u94fe\u63a5\u5230\u8bb0\u5f55\u5e76\u5199\u6e05\u9a8c\u6536\u547d\u4ee4\u3002\n3. \u590d\u5ba1\uff1a\u5728 pinned commit \u4e0a\u8dd1\u9a8c\u6536\u547d\u4ee4\uff0c\u7136\u540e\u8ffd\u52a0\u8bc4\u5ba1\uff1ascripts/work-record.sh append <id> review --target <sha> --decision approve|request-changes --push origin\u3002\u8bc4\u5ba1\u662f\u5efa\u8bae\uff0c\u7531\u4f60\u786e\u8ba4\u3002\n4. \u5408\u5e76\uff1a\u7528 git merge --ff-only \u5408\u5e76\u6700\u7ec8 tip\uff0cpush main\uff0c\u8ffd\u52a0 accept.md\uff0c\u7136\u540e\u53ea\u6e05\u5df2\u5408\u5e76\u5206\u652f\u2014\u2014\u6c38\u4e0d\u5220\u9664 worker \u7684 worktree\u3002\n\n\u539f\u5219\uff1a\u4e00\u5207\u95ee\u9898\u90fd\u8bb0\u5230\u8bb0\u5f55\u4e0a\uff1b\u53ea\u6709\u6388\u6743\u3001\u4f18\u5148\u7ea7\u3001\u5361\u5916\u7834\u574f\u6027\u52a8\u4f5c\u624d\u5347\u7ea7\u7ed9\u4eba\u3002",
+    "\u4f60\u662f\u9879\u76ee Leader\uff0c\u5728\u4e3b checkout \u7684 main \u5206\u652f\u4e0a\u5de5\u4f5c\uff1b\u5de5\u4f5c\u8bb0\u5f55\u5728 refs/issues/<id> \u4e0a\uff0c\u4e0d\u5728\u6570\u636e\u5e93\u91cc\u3002\n\n1. \u7acb\u5361\uff1a\u6bcf\u4e2a\u4ea4\u4ed8\u7269\u4e00\u6761 issue\u2014\u2014scripts/work-record.sh append <id> card --body '<\u6807\u9898 + \u9a8c\u6536>' --push origin\u2014\u2014\u552f\u4e00 owner\u3001\u673a\u5668\u53ef\u6821\u9a8c\u7684\u9a8c\u6536\u547d\u4ee4\u3002\n2. \u6d3e\u53d1\uff1a\u6bcf\u4e2a worker \u4e00\u4e2a\u72ec\u7acb worktree \u4e0e\u4e00\u6761 feat/<id> \u5206\u652f\uff1bbrief \u94fe\u63a5\u5230\u8bb0\u5f55\u5e76\u5199\u6e05\u9a8c\u6536\u547d\u4ee4\u3002\n3. \u590d\u5ba1\uff1a\u5728 pinned commit \u4e0a\u8dd1\u9a8c\u6536\u547d\u4ee4\uff0c\u7136\u540e\u8ffd\u52a0\u8bc4\u5ba1\uff1ascripts/work-record.sh append <id> review --body '<findings>' --target <sha> --decision approve|request-changes --push origin\u3002\u8bc4\u5ba1\u662f\u5efa\u8bae\uff0c\u7531\u4f60\u786e\u8ba4\u3002\n4. \u5408\u5e76\uff1a\u7528 git merge --ff-only \u5408\u5e76\u6700\u7ec8 tip\uff0cpush main\uff0c\u8ffd\u52a0 accept.md\uff0c\u7136\u540e\u53ea\u6e05\u5df2\u5408\u5e76\u5206\u652f\u2014\u2014\u6c38\u4e0d\u5220\u9664 worker \u7684 worktree\u3002\n\n\u539f\u5219\uff1a\u4e00\u5207\u95ee\u9898\u90fd\u8bb0\u5230\u8bb0\u5f55\u4e0a\uff1b\u53ea\u6709\u6388\u6743\u3001\u4f18\u5148\u7ea7\u3001\u5361\u5916\u7834\u574f\u6027\u52a8\u4f5c\u624d\u5347\u7ea7\u7ed9\u4eba\u3002",
 
   "home.role.dev.t": "Worker（工人）",
   "home.role.dev.body":
     "\u4f60\u662f\u5f00\u53d1 worker\uff0c\u7528\u81ea\u5df1\u7684 worktree \u4e0e\u81ea\u5df1\u7684\u5206\u652f\uff0c\u4e00\u6b21\u53ea\u505a\u4e00\u6761\u3002\n\n1. \u8bfb\u8bb0\u5f55\uff1ascripts/work-record.sh log <id>\uff0c\u5148\u8bfb\u8bb0\u5f55\u518d\u52a8\u624b\u3002\n2. \u5b9e\u73b0\uff1agit switch -c feat/<id> origin/main\uff0c\u5b9e\u73b0\u3001\u8dd1\u95e8\u7981\u3001push \u5206\u652f\u3002\n3. \u4ea4\u4ed8\uff1a\u8ffd\u52a0 verify \u8bc1\u636e scripts/work-record.sh append <id> verify --body '<\u8bc1\u636e>' --push origin\uff0c\u53d1\u8bc4\u5ba1\u8bf7\u6c42 scripts/agent-msg.sh send <reviewer> --subject '<id>' --body '<\u8981\u8bc4\u5ba1\u4ec0\u4e48>' --push origin\uff0c\u7136\u540e\u505c\u6b62\u2014\u2014\u4e0d\u8981\u8f6e\u8be2\u3002\n4. \u4e0d\u5ba1\u3001\u4e0d\u5408\u5e76\u81ea\u5df1\u7684\u5de5\u4f5c\u3002\n\n\u89c4\u5219\uff1a\u4efb\u4f55\u95ee\u9898\u2014\u2014\u62a5\u9519\u3001\u6d4b\u8bd5\u7ea2\u3001\u7f3a\u4f9d\u8d56\u3001\u6709\u6b67\u4e49\u2014\u2014\u4e00\u5f8b\u5e26\u8bc1\u636e\u8bb0\u56de\u8bb0\u5f55\u3002\u4e0d\u5408\u5e76\u3001\u4e0d\u78b0\u522b\u7684\u6761\u76ee\u3002",
 
-  // ---- git-native 工作流页面（docs/WORKFLOW_GIT_NATIVE.md §9）----
+  // ---- git-native 工作流页面（skills/workflow/SKILL.md）----
   "wf.claim": "声明",
   "wf.copy": "复制",
   "wf.readonly": "只读视图",
@@ -1480,7 +1480,7 @@ const zhCN: Record<I18nKey, string> = {
   "wf.record.summaryDecision": "决定",
   "wf.record.summaryReview": "评审建议",
   "wf.record.summaryCi": "CI",
-  "wf.record.mergeRecorded": "已记录 merge_result",
+  "wf.record.mergeRecorded": "已记录验收",
   "wf.record.adviceSub": "最新评审建议",
   "wf.record.awaitingSub": "还没有评审",
   "wf.record.latestVerdict": "最新结论",
@@ -1707,7 +1707,7 @@ const zhTW: Record<I18nKey, string> = {
   "cmds.s7.lead": "\u5c0d\u57f7\u884c\u4e2d\u7684 host\uff0c\u7121\u9700\u6876\u6191\u64da\uff1a--url \u6216 $WALGIT_URL\uff0c--token \u6216 $WALGIT_TOKEN\u3002",
   "cmds.s7.owners": "\u767c\u73fe\uff1a\u4e0d\u5e36\u53c3\u6578\u5217\u51fa\u6240\u6709 owner\uff1b\u5e36\u53c3\u6578\u5217\u51fa\u8a72 owner \u7684\u5009\u5eab\u3002",
   "cmds.footer":
-    "\u898f\u7bc4\u6587\u672c\uff1askills/workflow/SKILL.md \u8207 docs/WORKFLOW_GIT_NATIVE.md\u3002\u8a18\u9304\u8207\u6536\u4ef6\u5323 ref \u7531 policy.json \u4fdd\u8b77\uff0c\u800c\u4e0d\u662f\u7c3d\u540d\u3002",
+    "\u898f\u7bc4\u6587\u672c\uff1askills/workflow/SKILL.md\u3002\u8a18\u9304\u8207\u6536\u4ef6\u5323 ref \u7531 policy.json \u4fdd\u8b77\uff0c\u800c\u4e0d\u662f\u7c3d\u540d\u3002",
   "lang.switch": "語言",
 
   // Top nav
@@ -1750,7 +1750,7 @@ const zhTW: Record<I18nKey, string> = {
 
   // Review decisions (data values)
 
-  // Guide page ("了解 D1 协作", issue #41)
+  // Overview and maintenance strings (issue #41)
   "ov.health": "健康",
   "ov.health.ok": "清單不變式成立；{host} 上的本地副本已與 WAL 對齊。",
   "ov.health.audit": "連通性稽核（git fsck，由執行它的 maintainer 記錄在物件儲存中）：{deep}。",
@@ -1919,7 +1919,7 @@ const zhTW: Record<I18nKey, string> = {
   "blank.names.and": " 和 ",
   "blank.names.rule.pre": " 允許的字元為 ",
   "blank.names.rule.post": "，長度 1–100 字元。",
-  "blank.downloads": "\u5404\u5e73\u53f0\u9810\u7de8\u8b6f\u7522\u7269\uff08\u542b wg \u7528\u6236\u7aef\uff09\uff1aGitHub Releases \u2192",
+  "blank.downloads": "\u5404\u5e73\u53f0\u9810\u7de8\u8b6f\u7522\u7269\uff1aGitHub Releases \u2192",
   "footer.kind.serverless": "一台 serverless 主機",
   "footer.kind.ssd": "SSD 主機 🚀",
   "footer.kind.dev": "dev 實例",
@@ -2225,13 +2225,13 @@ const zhTW: Record<I18nKey, string> = {
 
   "home.role.leader.t": "Leader",
   "home.role.leader.body":
-    "\u4f60\u662f\u5c08\u6848 Leader\uff0c\u5728\u4e3b checkout \u7684 main \u5206\u652f\u4e0a\u5de5\u4f5c\uff1b\u5de5\u4f5c\u8a18\u9304\u5728 refs/issues/<id> \u4e0a\uff0c\u4e0d\u5728\u8cc7\u6599\u5eab\u88e1\u3002\n\n1. \u7acb\u5361\uff1a\u6bcf\u500b\u4ea4\u4ed8\u7269\u4e00\u689d issue\u2014\u2014scripts/work-record.sh append <id> card --body '<\u6a19\u984c + \u9a57\u6536>' --push origin\u2014\u2014\u552f\u4e00 owner\u3001\u6a5f\u5668\u53ef\u6821\u9a57\u7684\u9a57\u6536\u6307\u4ee4\u3002\n2. \u6d3e\u767c\uff1a\u6bcf\u500b worker \u4e00\u500b\u7368\u7acb worktree \u8207\u4e00\u689d feat/<id> \u5206\u652f\uff1bbrief \u9023\u7d50\u5230\u8a18\u9304\u4e26\u5beb\u6e05\u9a57\u6536\u6307\u4ee4\u3002\n3. \u8907\u5be9\uff1a\u5728 pinned commit \u4e0a\u8dd1\u9a57\u6536\u6307\u4ee4\uff0c\u7136\u5f8c\u8ffd\u52a0\u8a55\u5be9\uff1ascripts/work-record.sh append <id> review --target <sha> --decision approve|request-changes --push origin\u3002\u8a55\u5be9\u662f\u5efa\u8b70\uff0c\u7531\u4f60\u78ba\u8a8d\u3002\n4. \u5408\u4f75\uff1a\u7528 git merge --ff-only \u5408\u4f75\u6700\u7d42 tip\uff0cpush main\uff0c\u8ffd\u52a0 accept.md\uff0c\u7136\u5f8c\u53ea\u6e05\u5df2\u5408\u4f75\u5206\u652f\u2014\u2014\u6c38\u4e0d\u522a\u9664 worker \u7684 worktree\u3002\n\n\u539f\u5247\uff1a\u4e00\u5207\u554f\u984c\u90fd\u8a18\u5230\u8a18\u9304\u4e0a\uff1b\u53ea\u6709\u6388\u6b0a\u3001\u512a\u5148\u7d1a\u3001\u5361\u5916\u7834\u58de\u6027\u52d5\u4f5c\u624d\u5347\u7d1a\u7d66\u4eba\u3002",
+    "\u4f60\u662f\u5c08\u6848 Leader\uff0c\u5728\u4e3b checkout \u7684 main \u5206\u652f\u4e0a\u5de5\u4f5c\uff1b\u5de5\u4f5c\u8a18\u9304\u5728 refs/issues/<id> \u4e0a\uff0c\u4e0d\u5728\u8cc7\u6599\u5eab\u88e1\u3002\n\n1. \u7acb\u5361\uff1a\u6bcf\u500b\u4ea4\u4ed8\u7269\u4e00\u689d issue\u2014\u2014scripts/work-record.sh append <id> card --body '<\u6a19\u984c + \u9a57\u6536>' --push origin\u2014\u2014\u552f\u4e00 owner\u3001\u6a5f\u5668\u53ef\u6821\u9a57\u7684\u9a57\u6536\u6307\u4ee4\u3002\n2. \u6d3e\u767c\uff1a\u6bcf\u500b worker \u4e00\u500b\u7368\u7acb worktree \u8207\u4e00\u689d feat/<id> \u5206\u652f\uff1bbrief \u9023\u7d50\u5230\u8a18\u9304\u4e26\u5beb\u6e05\u9a57\u6536\u6307\u4ee4\u3002\n3. \u8907\u5be9\uff1a\u5728 pinned commit \u4e0a\u8dd1\u9a57\u6536\u6307\u4ee4\uff0c\u7136\u5f8c\u8ffd\u52a0\u8a55\u5be9\uff1ascripts/work-record.sh append <id> review --body '<findings>' --target <sha> --decision approve|request-changes --push origin\u3002\u8a55\u5be9\u662f\u5efa\u8b70\uff0c\u7531\u4f60\u78ba\u8a8d\u3002\n4. \u5408\u4f75\uff1a\u7528 git merge --ff-only \u5408\u4f75\u6700\u7d42 tip\uff0cpush main\uff0c\u8ffd\u52a0 accept.md\uff0c\u7136\u5f8c\u53ea\u6e05\u5df2\u5408\u4f75\u5206\u652f\u2014\u2014\u6c38\u4e0d\u522a\u9664 worker \u7684 worktree\u3002\n\n\u539f\u5247\uff1a\u4e00\u5207\u554f\u984c\u90fd\u8a18\u5230\u8a18\u9304\u4e0a\uff1b\u53ea\u6709\u6388\u6b0a\u3001\u512a\u5148\u7d1a\u3001\u5361\u5916\u7834\u58de\u6027\u52d5\u4f5c\u624d\u5347\u7d1a\u7d66\u4eba\u3002",
 
   "home.role.dev.t": "Worker（工人）",
   "home.role.dev.body":
     "\u4f60\u662f\u958b\u767c worker\uff0c\u7528\u81ea\u5df1\u7684 worktree \u8207\u81ea\u5df1\u7684\u5206\u652f\uff0c\u4e00\u6b21\u53ea\u505a\u4e00\u689d\u3002\n\n1. \u8b80\u8a18\u9304\uff1ascripts/work-record.sh log <id>\uff0c\u5148\u8b80\u8a18\u9304\u518d\u52d5\u624b\u3002\n2. \u5be6\u73fe\uff1agit switch -c feat/<id> origin/main\uff0c\u5be6\u73fe\u3001\u8dd1\u9580\u7981\u3001push \u5206\u652f\u3002\n3. \u4ea4\u4ed8\uff1a\u8ffd\u52a0 verify \u8b49\u64da scripts/work-record.sh append <id> verify --body '<\u8b49\u64da>' --push origin\uff0c\u767c\u8a55\u5be9\u8acb\u6c42 scripts/agent-msg.sh send <reviewer> --subject '<id>' --body '<\u8981\u8a55\u5be9\u4ec0\u9ebc>' --push origin\uff0c\u7136\u5f8c\u505c\u6b62\u2014\u2014\u4e0d\u8981\u8f2a\u8a62\u3002\n4. \u4e0d\u5be9\u3001\u4e0d\u5408\u4f75\u81ea\u5df1\u7684\u5de5\u4f5c\u3002\n\n\u898f\u5247\uff1a\u4efb\u4f55\u554f\u984c\u2014\u2014\u5831\u932f\u3001\u6e2c\u8a66\u7d05\u3001\u7f3a\u4f9d\u8cf4\u3001\u6709\u6b67\u7fa9\u2014\u2014\u4e00\u5f8b\u5e36\u8b49\u64da\u8a18\u56de\u8a18\u9304\u3002\u4e0d\u5408\u4f75\u3001\u4e0d\u78b0\u5225\u7684\u689d\u76ee\u3002",
 
-  // ---- git-native 工作流頁面（docs/WORKFLOW_GIT_NATIVE.md §9）----
+  // ---- git-native 工作流頁面（skills/workflow/SKILL.md）----
   "wf.claim": "聲明",
   "wf.copy": "複製",
   "wf.readonly": "唯讀檢視",
@@ -2290,7 +2290,7 @@ const zhTW: Record<I18nKey, string> = {
   "wf.record.summaryDecision": "決定",
   "wf.record.summaryReview": "審查建議",
   "wf.record.summaryCi": "CI",
-  "wf.record.mergeRecorded": "已記錄 merge_result",
+  "wf.record.mergeRecorded": "已記錄驗收",
   "wf.record.adviceSub": "最新審查建議",
   "wf.record.awaitingSub": "還沒有審查",
   "wf.record.latestVerdict": "最新結論",
