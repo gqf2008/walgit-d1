@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools
+          sudo apt-get install -y musl-tools cmake perl
           rustup target add x86_64-unknown-linux-musl
       # Linux release binaries are musl-static so the .deb runs on Ubuntu 22.04
       # (glibc 2.35) and any x86_64 Linux, not only on the glibc of ubuntu-latest.
@@ -107,6 +107,7 @@ jobs:
       - name: Build the tray app (glibc 2.35, linux)
         if: runner.os == 'Linux'
         shell: bash
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           mkdir -p target/release-deb
@@ -121,11 +122,22 @@ jobs:
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
                 | sh -s -- -y --profile minimal --default-toolchain stable
               . "/root/.cargo/env"
-              cargo build --release --target-dir /tmp/tray-target \
+              cargo build --locked --release --target-dir /tmp/tray-target \
                 --manifest-path deploy/tray/tray-rs/Cargo.toml --bin walgit-tray
               install -m 0755 /tmp/tray-target/release/walgit-tray /src/target/release-deb/walgit-tray
               chown "$HOST_UID:$HOST_GID" /src/target/release-deb/walgit-tray
             '
+          # --locked and a private target dir keep the mounted checkout pristine;
+          # fail loudly if the container rewrote Cargo.lock or left root files.
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain >&2
+            echo "tray container build changed the mounted tree" >&2
+            exit 1
+          fi
+          if [ "$(stat -c %u deploy/tray/tray-rs/Cargo.lock)" != "$(id -u)" ]; then
+            echo "tray container build rewrote Cargo.lock ownership" >&2
+            exit 1
+          fi
       - name: Stage the linux deb payload
         if: runner.os == 'Linux'
         shell: bash
@@ -137,13 +149,14 @@ jobs:
           test -x "$stage/walgit-tray"
           ls -l "$stage"
       # Cheap gate before packaging: walgit/walgit-server must be musl-static
-      # (no NEEDED entries, no ELF interpreter), the tray must need at most
-      # glibc 2.35, and the two static binaries must run on this runner.
+      # (no NEEDED entries, no ELF interpreter, no GLIBC_* version needs), the
+      # tray must need at most glibc 2.35, and the versions must match the tag.
       - name: Verify the linux deb payload
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
+          command -v readelf >/dev/null || { echo "readelf is missing from the runner image" >&2; exit 1; }
           stage=target/release-deb
           for b in walgit walgit-server; do
             file "$stage/$b"
@@ -155,21 +168,45 @@ jobs:
                 exit 1
                 ;;
             esac
-            if readelf -d "$stage/$b" 2>&1 | grep -q '(NEEDED)'; then
-              echo "$b has dynamic library dependencies:" >&2
-              readelf -d "$stage/$b" >&2
-              exit 1
-            fi
-            if readelf -l "$stage/$b" | grep -q 'INTERP'; then
-              echo "$b has a PT_INTERP (not a static executable)" >&2
-              exit 1
-            fi
-            "./$stage/$b" --version
+            dynamic="$(readelf -d "$stage/$b" 2>&1 || true)"
+            case "$dynamic" in
+              *"(NEEDED)"*)
+                echo "$b has dynamic library dependencies:" >&2
+                printf '%s\n' "$dynamic" >&2
+                exit 1
+                ;;
+            esac
+            headers="$(readelf -l "$stage/$b" 2>&1 || true)"
+            case "$headers" in
+              *INTERP*)
+                echo "$b has a PT_INTERP (not a static executable)" >&2
+                exit 1
+                ;;
+            esac
+            versions="$(readelf --version-info "$stage/$b" 2>&1 || true)"
+            case "$versions" in
+              *GLIBC_*)
+                echo "$b has GLIBC_* version requirements, so it is not musl-static:" >&2
+                printf '%s\n' "$versions" >&2
+                exit 1
+                ;;
+            esac
+            version_out="$(./"$stage/$b" --version)"
+            printf '%s\n' "$version_out"
+            case "$version_out" in
+              *"$RELEASE_VERSION"*) ;;
+              *)
+                echo "$b --version does not contain $RELEASE_VERSION: $version_out" >&2
+                exit 1
+                ;;
+            esac
           done
           file "$stage/walgit-tray"
-          max_glibc="$(readelf --version-info "$stage/walgit-tray" 2>/dev/null \
-            | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' \
-            | sort -Vu | tail -n 1 || true)"
+          tray_dynamic="$(readelf -d "$stage/walgit-tray" 2>&1 || true)"
+          printf '%s\n' "$tray_dynamic"
+          tray_versions="$(readelf --version-info "$stage/walgit-tray" 2>&1 || true)"
+          max_glibc="$(printf '%s\n' "$tray_versions" | grep -o 'GLIBC_[0-9][0-9.]*' \
+            | sed 's/^GLIBC_//' | sort -Vu | tail -n 1 || true)"
           if [ -z "$max_glibc" ]; then
             echo "could not determine walgit-tray GLIBC requirement" >&2
             exit 1
@@ -193,6 +230,44 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: deploy/linux/build-deb.sh target/release-deb "$RELEASE_VERSION"
+      # The card's acceptance is literal: the packaged payload must run on
+      # glibc 2.35. Extract the deb in ubuntu:22.04, confirm its declared
+      # runtime deps are present, and execute both --version paths plus the
+      # tray's bootstrap-only path (it returns before the winit loop).
+      - name: Run the packaged payload on Ubuntu 22.04
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          debs=(walgit_*.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "expected exactly one .deb, found ${#debs[@]}: ${debs[*]}" >&2
+            exit 1
+          fi
+          deb="${debs[0]}"
+          echo "declared Depends: $(dpkg-deb -f "$deb" Depends)"
+          docker run --rm -v "$PWD:/w" -w /w ubuntu:22.04 bash -c '
+            set -euo pipefail
+            deb="$1"
+            deps="$(dpkg-deb -f "$deb" Depends)"
+            echo "Depends: $deps"
+            for dep in $(printf "%s" "$deps" | sed -e "s/([^)]*)//g" -e "s/,/ /g"); do
+              status="$(dpkg-query -W -f="\${Status}" "$dep" 2>/dev/null || true)"
+              case "$status" in
+                *"install ok installed"*) ;;
+                *) echo "missing declared dependency in ubuntu:22.04: $dep" >&2; exit 1 ;;
+              esac
+            done
+            dpkg-deb --extract "$deb" /tmp/root
+            for b in walgit walgit-server walgit-tray; do
+              test -x "/tmp/root/usr/bin/$b"
+            done
+            /tmp/root/usr/bin/walgit --version
+            /tmp/root/usr/bin/walgit-server --version
+            WALGIT_BOOTSTRAP_ONLY=1 timeout 30 /tmp/root/usr/bin/walgit-tray
+          ' _ "$deb"
       - name: Build the Windows installer (Inno Setup)
         if: runner.os == 'Windows'
         shell: bash

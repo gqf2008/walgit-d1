@@ -60,13 +60,15 @@ Terminal=false
 Categories=Utility;Development;
 DESKTOP
 
+# The tray is glibc-linked (Rust's unwinder needs libgcc_s); the musl-static
+# walgit and walgit-server do not use either library at runtime.
 cat > "$PKG/DEBIAN/control" <<CONTROL
 Package: walgit
 Version: $VERSION
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: libc6
+Depends: libc6, libgcc-s1
 Maintainer: qingfeng gao <gao.qingfeng@gmail.com>
 Homepage: https://github.com/gqf2008/walgit-d1
 Description: Git at any scale, on object storage
