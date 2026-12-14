@@ -52,8 +52,9 @@
 - Test tiers: `just test` (fast, < 1 min: lib/bins, the wildcard crates, the server integration set),
   `just e2e`, `just sim`, `just warnings`, `just clippy` (the
   `[workspace.lints]` set, `-D warnings`), `just ci` = all of them; `just spec` / `just spec-fragments` / `just spec-full`
-  run the bounded TLA+/TLC contract checks in `docs/spec/` (not part of `just ci`; CI runs the
-  four-model fragment subset in its own bounded job); the **simulation
+  run the bounded TLA+/TLC contract checks in `docs/spec/` — a manual lane only after the Owner's
+  2026-12-14 decision (D79), not part of `just ci` and no longer a CI gate (the four-model fragment
+  subset stays available through `just spec-ci`); the **simulation
   suite** `cargo test -p walgit-server --test sim` (fault links per instance over one truth store: crash,
   partition, stale, lost response, orphan scenarios + randomized seeds `WALGIT_SIM_SEEDS`/`WALGIT_SIM_SEED`);
   CI runs sim on both ubuntu (build-test) and the windows leg, e2e on ubuntu and the windows leg,

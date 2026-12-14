@@ -24,8 +24,8 @@ outrank any generic convention.
 - **Commits are Conventional Commits** (`fix(git): …`, one logical change each,
   message says why).
 - **`just ci`** = warnings + clippy + test + e2e + sim — the Rust tiers a merge
-  needs; CI additionally runs the bounded `spec-contract` TLA+/TLC lane (`just spec-ci`),
-  which `just ci` does not cover. Run the relevant tiers locally before pushing (Windows
+  needs; the bounded TLA+/TLC lane (`just spec-ci`, `docs/spec/`) is manual only and is
+  not a CI gate (D79). Run the relevant tiers locally before pushing (Windows
   notes: `docs/WINDOWS.md`).
 
 ## Reading CI
