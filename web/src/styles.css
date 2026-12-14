@@ -633,44 +633,7 @@ h2 {
 .overview > .box, .overview > .row { margin-bottom: 16px; }
 .row.gap { display: flex; gap: 16px; align-items: stretch; }
 .row.gap > .grow { flex: 1 1 0; min-width: 0; margin-bottom: 0; }
-.board-card-context {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 12px;
-  margin-top: 4px;
-  color: var(--muted);
-  font-size: 0.85em;
-}
-.board-card-work { margin-top: 6px; }
-.board-toolbar { justify-content: space-between; margin-bottom: 12px; }
-.board-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
-  gap: 16px;
-  align-items: start;
-}
-.board-column { min-width: 0; }
-.agent-flow-wrap { max-height: 560px; overflow: auto; padding: 0 16px 16px; }
-.agent-flow-svg { display: block; width: 100%; min-width: 720px; height: auto; }
-.agent-flow-edge {
-  fill: none;
-  stroke: var(--border);
-  stroke-width: 2;
-  stroke-dasharray: 7 7;
-  animation: agent-flow-dash 1.2s linear infinite;
-}
-.agent-flow-edge.status-in-progress { stroke: #2f81f7; }
-.agent-flow-edge.status-needs-review { stroke: #d29922; }
-.agent-flow-edge.status-blocked, .agent-flow-edge.status-needs-human { stroke: #f85149; }
-.agent-flow-static .agent-flow-edge { animation: none; }
-.agent-flow-node rect { fill: var(--bg2); stroke: var(--border); stroke-width: 1; }
-.agent-flow-issue rect { fill: var(--bg); }
-.agent-flow-node text { fill: var(--fg); font-size: 12px; }
-.agent-flow-node .agent-flow-muted { fill: var(--muted); font-size: 10px; }
-.agent-flow-empty { padding: 16px; color: var(--muted); }
-.agent-flow-truncated { padding: 0 0 8px; color: var(--muted); font-size: 12px; }
-@keyframes agent-flow-dash { to { stroke-dashoffset: -28; } }
-@media (prefers-reduced-motion: reduce) { .agent-flow-edge { animation: none; } }
+
 .kv { width: 100%; border-collapse: collapse; font-size: 13px; }
 .kv th { text-align: left; font-weight: 500; color: var(--muted); padding: 6px 16px; width: 40%; vertical-align: top; white-space: nowrap; }
 .kv td { padding: 6px 16px; word-break: break-all; }
