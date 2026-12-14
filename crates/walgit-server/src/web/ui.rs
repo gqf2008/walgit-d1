@@ -83,13 +83,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/{owner}/{repo}/notes", get(index_route))
         .route("/{owner}/{repo}/commit/{*rest}", get(index_route))
         .route("/{owner}/{repo}/wal", get(index_route))
-        .route("/{owner}/{repo}/settings", get(index_route))
-        // SPA collab pages (client-side routes in web/src/main.tsx): direct
-        // open / refresh must serve index.html like every other page.
-        .route("/{owner}/{repo}/collab", get(index_route))
-        .route("/{owner}/{repo}/collab/board", get(index_route))
-        .route("/{owner}/{repo}/collab/guide", get(index_route))
-        .route("/{owner}/{repo}/collab/thread/{*rest}", get(index_route));
+        .route("/{owner}/{repo}/settings", get(index_route));
     let mut r = r;
     for base in crate::web::api::REPO_API_BASES {
         r = r
@@ -333,7 +327,7 @@ pub async fn sdk_asset(req: Request<Body>) -> Response {
     }
 }
 
-/// `GET|HEAD /SKILL.md` — the AI-agent collaboration guide (D42), the
+/// `GET|HEAD /SKILL.md` — the host/agent guide (D42), the
 /// repository source `web/SKILL.md` served verbatim. Data-free, open like
 /// the SDK: an agent must be able to read it before any session exists.
 /// (axum's `get` route answers HEAD itself, body stripped.)

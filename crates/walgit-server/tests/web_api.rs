@@ -706,17 +706,6 @@ async fn api_md_conformance() -> TestResult {
     assert_eq!(st, 200);
     assert!(ct.unwrap_or_default().starts_with("text/html"));
     assert!(html.contains("<html"));
-    // SPA collab pages serve index.html on a direct hit / refresh (#34).
-    for path in [
-        "/o/r/collab",
-        "/o/r/collab/board",
-        "/o/r/collab/guide",
-        "/o/r/collab/thread/w1",
-    ] {
-        let (st, html, _) = get(&server, path).await?;
-        assert_eq!(st, 200, "{path}");
-        assert!(html.contains("<html"), "{path}");
-    }
     Ok(())
 }
 
@@ -1232,7 +1221,7 @@ async fn the_repository_api_lane_is_not_served() -> TestResult {
         "/t/lane/api",
         "/t/lane/api/",
         "/t/lane/api/refs",
-        "/t/lane/api/collab/board",
+        "/t/lane/api/retired/board",
         "/t/lane.git/api/refs",
     ] {
         let (status, _, _) = get(&server, gone).await?;

@@ -258,8 +258,8 @@ end;
 
 // 清扫之后的第二道保险:**运行中的映像删不掉,但可以改名**。
 // 2026-10-01 实机:StopWalgit 的按目录清扫执行时是干净的,可安装要跑几十秒——期间 agent
-// 车道的看护层/别的工具会重新从 {app} 拉起 walgit.exe(现场 30 秒内就冒出了新的 collab
-// 聚合进程),Inno 复制到 walgit.exe 时又撞 DeleteFile 失败(错误 5 / 拒绝访问),交互装
+// 车道的看护层/别的工具会重新从 {app} 拉起 walgit.exe(现场 30 秒内就冒出了新的 walgit
+// 进程),Inno 复制到 walgit.exe 时又撞 DeleteFile 失败(错误 5 / 拒绝访问),交互装
 // 卡在重试对话框、静默升级遇到同一个对话框行为未定义。先把四个 exe 改名挪开,目标路径就是
 // 空的:安装窗口内新起的进程只会拿到改名后的旧映像,不影响本次替换。
 procedure MoveAsideExistingBinaries;
