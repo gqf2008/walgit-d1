@@ -63,20 +63,122 @@ jobs:
         run: just web-build
         shell: bash
       - name: Build release binary
+        if: runner.os != 'Linux'
         # Release binaries report the tag (v0.2.0), not the commit sha
         # (build.rs prefers WALGIT_BUILD_SHA; dev builds keep sha, issue #121).
         env:
           WALGIT_BUILD_SHA: ${{ env.RELEASE_VERSION }}
         # `walgit-service-host` is the Windows scheduled task's action (a
-        # GUI-subsystem launcher, so the task never gets a console). It is built
-        # everywhere because it is a bin of the same package — on unix it is an
-        # inert stub and nothing ships it.
+        # GUI-subsystem launcher, so the task never gets a console). Linux
+        # ships the musl-static bins built in the steps below instead.
         run: cargo build --release --bin walgit --bin walgit-server --bin walgit-service-host
+      - name: Install the musl toolchain (linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+      # Linux release binaries are musl-static so the .deb runs on Ubuntu 22.04
+      # (glibc 2.35) and any x86_64 Linux, not only on the glibc of ubuntu-latest.
+      - name: Build musl-static release binaries (linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          WALGIT_BUILD_SHA: ${{ env.RELEASE_VERSION }}
+          # C dependencies (ring, aws-lc-sys, mimalloc) compile with musl-gcc;
+          # the final link stays on Rust's default `cc` driver, which links the
+          # target's self-contained musl crt/libc. Do NOT set the musl target's
+          # linker to musl-gcc: its specs mishandle rustc's -static-pie and add
+          # a dynamic linker (rust-lang/rust#95926).
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          AR_x86_64_unknown_linux_musl: ar
+        run: cargo build --release --target x86_64-unknown-linux-musl --bin walgit --bin walgit-server
       # --target-dir pins the tray exe into the root target/ regardless of how
       # cargo resolves the nested workspace's own [workspace]/.cargo config —
       # the same dir the upload globs and installer.iss expect.
       - name: Build the tray app
+        if: runner.os != 'Linux'
         run: cargo build --release --target-dir target --manifest-path deploy/tray/tray-rs/Cargo.toml
+      # The Linux tray stays glibc-linked on purpose: winit/x11-dl and wayland-sys
+      # dlopen the desktop's X11/Wayland libraries at runtime, and a musl-static
+      # binary resolves dlopen to musl's stub ("Dynamic loading not supported").
+      # Build it on Ubuntu 22.04 (glibc 2.35) so the shipped tray runs there.
+      - name: Build the tray app (glibc 2.35, linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/release-deb
+          docker run --rm \
+            -v "$PWD:/src" -w /src \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+            ubuntu:22.04 bash -c '
+              set -euo pipefail
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                build-essential ca-certificates curl pkg-config
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+                | sh -s -- -y --profile minimal --default-toolchain stable
+              . "/root/.cargo/env"
+              cargo build --release --target-dir /tmp/tray-target \
+                --manifest-path deploy/tray/tray-rs/Cargo.toml --bin walgit-tray
+              install -m 0755 /tmp/tray-target/release/walgit-tray /src/target/release-deb/walgit-tray
+              chown "$HOST_UID:$HOST_GID" /src/target/release-deb/walgit-tray
+            '
+      - name: Stage the linux deb payload
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage=target/release-deb
+          cp target/x86_64-unknown-linux-musl/release/walgit "$stage/"
+          cp target/x86_64-unknown-linux-musl/release/walgit-server "$stage/"
+          test -x "$stage/walgit-tray"
+          ls -l "$stage"
+      # Cheap gate before packaging: walgit/walgit-server must be musl-static
+      # (no NEEDED entries, no ELF interpreter), the tray must need at most
+      # glibc 2.35, and the two static binaries must run on this runner.
+      - name: Verify the linux deb payload
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage=target/release-deb
+          for b in walgit walgit-server; do
+            file "$stage/$b"
+            desc="$(file -b "$stage/$b")"
+            case "$desc" in
+              *"statically linked"*|*"static-pie linked"*) ;;
+              *)
+                echo "$b is not statically linked: $desc" >&2
+                exit 1
+                ;;
+            esac
+            if readelf -d "$stage/$b" 2>&1 | grep -q '(NEEDED)'; then
+              echo "$b has dynamic library dependencies:" >&2
+              readelf -d "$stage/$b" >&2
+              exit 1
+            fi
+            if readelf -l "$stage/$b" | grep -q 'INTERP'; then
+              echo "$b has a PT_INTERP (not a static executable)" >&2
+              exit 1
+            fi
+            "./$stage/$b" --version
+          done
+          file "$stage/walgit-tray"
+          max_glibc="$(readelf --version-info "$stage/walgit-tray" 2>/dev/null \
+            | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' \
+            | sort -Vu | tail -n 1 || true)"
+          if [ -z "$max_glibc" ]; then
+            echo "could not determine walgit-tray GLIBC requirement" >&2
+            exit 1
+          fi
+          if [ "$(printf '%s\n' 2.35 "$max_glibc" | sort -V | tail -n 1)" != "2.35" ]; then
+            echo "walgit-tray requires GLIBC_$max_glibc (> 2.35), not runnable on Ubuntu 22.04" >&2
+            exit 1
+          fi
+          echo "walgit-tray max GLIBC: $max_glibc"
       # Windows 的 shell 从可执行文件自己的 PE 资源取图标(安装器建的快捷方式
       # IconLocation 是 ",0")。这条断言让"图标没编进去"在构建阶段就红,而不是等
       # 用户再看到一次白图标(线程 win-tray-no-embedded-icon)。
@@ -90,7 +192,7 @@ jobs:
       - name: Assemble the linux .deb
         if: runner.os == 'Linux'
         shell: bash
-        run: deploy/linux/build-deb.sh target/release "$RELEASE_VERSION"
+        run: deploy/linux/build-deb.sh target/release-deb "$RELEASE_VERSION"
       - name: Build the Windows installer (Inno Setup)
         if: runner.os == 'Windows'
         shell: bash

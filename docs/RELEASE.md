@@ -75,6 +75,23 @@ The CI workflow posts a **summary comment** on every PR (posted by the `summary`
   installers are published. Versioning is semantic; milestone `v0.1` is
   the first release target. A release is also a work unit: create a
   `refs/issues/<id>` record with the release checklist.
+- Linux package runtime (`release.yml` Linux leg): the `.deb` binaries
+  `walgit` and `walgit-server` are built for `x86_64-unknown-linux-musl`
+  and linked statically (no `NEEDED` libc, no ELF interpreter), so they are
+  glibc-independent and run on Ubuntu 22.04 (glibc 2.35) as well as other
+  x86_64 Linux LTS releases, independent of the runner's glibc.
+  `walgit-tray` stays glibc-linked on purpose: winit (`x11-dl`, `wayland-sys`)
+  dlopens the desktop's X11/Wayland libraries at runtime, and a musl-static
+  binary resolves `dlopen` to musl's stub ("Dynamic loading not supported").
+  It is built inside an `ubuntu:22.04` container so the shipped tray requires
+  at most glibc 2.35 and runs on Ubuntu 22.04+ (the `.deb` still declares
+  `Depends: libc6` for the tray; the two musl binaries do not use libc6).
+  The release job verifies the staged payload before assembling the `.deb`:
+  `file`/`readelf` assert
+  `walgit` and `walgit-server` are static (no `NEEDED` entries, no `PT_INTERP`),
+  the tray's required `GLIBC_*` versions are checked to be <= 2.35, and both
+  static binaries pass a `--version` smoke run. The musl build is release-only
+  (tag / `workflow_dispatch`), not part of the PR fast tier.
 
 - **D67** **Agents are told one interface: MCP. The HTTP API stays, undocumented in SKILL.md
   (2026-11-01, cc-ai-mcp-only-interface).** The host keeps its JSON API (`/{o}/{r}/api/…`) — it is
