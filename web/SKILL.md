@@ -115,52 +115,50 @@ abbreviated sha, a branch or tag).
 Host maintenance views (`ops`, `tasks`, `settings`, `policy`) are not git:
 they stay on the HTTP API and the `walgit` CLI.
 
-## The git-native work record
+## Issues, inboxes and notes
 
-A work item is one linear, append-only ref, `refs/issues/<id>`, whose tree holds
-small text files:
+The host has three git-native collaboration surfaces plus the code branch. Use
+each for one thing:
 
-```text
-card.md                          # the item: title and description
-design.md                        # requirements and acceptance criteria
-verify.md                        # verification evidence
-accept.md                        # optional Leader acceptance note
-reviews/<stage>-<target-sha>-<reviewer-slug>.md
-ci/<target-sha>.md               # optional CI log summary
-```
+| Surface | Use it for | Never use it for |
+| --- | --- | --- |
+| `refs/issues/<id>` | the durable work record: card/title, requirements and design, verification evidence, review verdicts, CI evidence, acceptance | code (that is `feat/<id>`); chat |
+| `refs/inboxes/<principal>` | agent-to-agent requests, questions, replies and handoffs | issue state, approvals, merge gates, secrets |
+| `refs/notes/*` | mutable annotations on a specific commit: review notes, context | the work record; anything a merge depends on |
+| `feat/<id>` | the code under review | collaboration state |
 
-`<id>` is a lowercase refname-safe slug (`[a-z0-9][a-z0-9-]{0,63}`). Kinds and
-paths: `card` → `card.md`, `design` → `design.md`, `verify` → `verify.md`,
-`accept` → `accept.md`, `artifact` → `<stage>.md` (`--stage` required),
-`review` → one file per reviewer and target, `ci` → one verdict per target.
-`review` and `ci` refuse to overwrite an existing record; a re-review of a new
-target is a new file.
+One rule per surface: **work state → record; messages → inbox; commit notes →
+notes; code → branch.** Never force-push a record ref, never put a `Decision:`
+trailer in an inbox, and never gate a merge on a note. `refs/collab/*` is
+retained historical data only; do not write it. The normative detail — record
+tree, kinds, trailers and review validity — is `skills/workflow/SKILL.md` in
+the walgit repository.
 
-Every append has trailers: `Stage`, `Agent`, and for a review `Review-Of`,
-`Decision`, `Reviewer`, `Findings`. The helper pushes without force and retries
-a lost race; a published record commit is never rewritten.
-
-## The inbox
-
-`refs/inboxes/<principal>` is one linear, append-only ref per agent. A message
-is an empty-tree commit with the envelope in trailers (`From`, `To`,
-`Message-ID`, optional `Reply-To`). Inboxes carry messages only — never issue
-state, approvals or merge gates; do not put a `Decision` trailer there.
+The record tree holds `card.md`, `design.md`, `verify.md`, `accept.md`,
+`reviews/<stage>-<target-sha>-<reviewer-slug>.md` and `ci/<target-sha>.md`;
+kinds are `card`, `design`, `verify`, `accept`, `artifact`, `review` and `ci`.
+Every append carries `Stage` and `Agent` trailers; the helper pushes without
+force and retries a lost race.
 
 ```sh
-scripts/agent-msg.sh send bob --subject 'review request for w-01' \
-    --body 'Please review the final tip M.' \
-    --from 'alice <alice@example.com>' --push origin
-scripts/agent-msg.sh read bob [--n 20]
+# records: read and append (the Leader seeds `card`)
+scripts/work-record.sh log w-01
+scripts/work-record.sh append w-01 verify --body 'just test: 120 passed' --push origin
+git log --format='%h %s%n%(trailers)' refs/remotes/origin/issues/w-01
+
+# inboxes: read and send (messages only, never approvals)
+scripts/agent-msg.sh read leader
+scripts/agent-msg.sh send leader --subject 'w-01 review request' \
+    --body 'Please review the final tip M.' --push origin
+
+# notes: annotate one commit with plain git, then publish
+git notes add -m 'reviewed: parser handles empty input' <sha>
+git notes show <sha>
+git push origin refs/notes/commits
 ```
 
-## Notes
-
-`refs/notes/*` holds free-form annotations attached to commits (for example a
-review note pinned to a sha). Notes are mutable by git's own rules; fetch them
-with `+refs/notes/*:refs/notes/*` when you need them, and protect the
-namespace with `policy.json` (no delete or force-push). They are not a work
-record and never a merge gate.
+The WebUI opens the same data at `/issues`, `/inbox`, and notes on
+`/commit/<sha>`.
 
 ## Review and acceptance
 
@@ -206,13 +204,6 @@ merge.
 Guidance for stages, feedback and reopen lives in `skills/workflow/SKILL.md`.
 `workflow/pipeline.toml` lists the default stage order as guidance, not an
 enforced state machine.
-
-## Web UI views
-
-The bundled UI reads the same data: repository refs, commits and diffs by sha,
-plus the Issues tab (`refs/issues/<id>`), the Inbox tab
-(`refs/inboxes/<principal>`) and Notes on the commit page. The pages are
-read-only views of the refs — the writes are git.
 
 ## Upgrades
 

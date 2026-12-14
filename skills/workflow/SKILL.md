@@ -17,13 +17,28 @@ record.
 > `docs/WORKFLOW_GIT_NATIVE.md` is the specification; this skill is the
 > operator manual.
 
-## 1. The three namespaces
+## 1. The four surfaces
 
-| What | Where | Written by |
+| Surface | What it is | Written by |
 | --- | --- | --- |
 | Code | ordinary branch `feat/<id>` | the assigned worker |
 | Work record | `refs/issues/<id>` (linear, append-only) | the Leader seeds; workers append |
 | Agent messages | `refs/inboxes/<principal>` (linear, append-only) | the sender |
+| Annotations | `refs/notes/*` (mutable, per commit) | anyone attaching a note |
+
+### Which surface, when
+
+| Surface | Use it for | Never use it for |
+| --- | --- | --- |
+| `refs/issues/<id>` | one work item's durable record: card/title, requirements and design, verification evidence, review verdicts, CI evidence, acceptance | code (that belongs on `feat/<id>`); chat |
+| `refs/inboxes/<principal>` | agent-to-agent requests, questions, replies and handoffs | issue state, approvals, merge gates, secrets |
+| `refs/notes/*` | mutable annotations on a specific commit: review notes, context | the work record; anything a merge depends on |
+| `feat/<id>` | the code under review | collaboration state |
+
+One line per surface: **work state → record; messages → inbox; commit notes →
+notes; code → branch.** Never force-push or rewrite an append-only record ref,
+never put a `Decision:` trailer in an inbox, and never gate a merge on a note.
+`refs/collab/*` is retained historical data only; do not write it.
 
 `<id>` is a lowercase refname-safe slug: `[a-z0-9][a-z0-9-]{0,63}`. The record
 ref is never checked out and never merged. The helpers write it through a
@@ -38,17 +53,43 @@ parents on the remote-tracking tip; `git fetch origin
 
 ### Clone / fetch once
 
-A normal clone only follows `refs/heads/*` and tags. Add the record and inbox
-refspecs to see them:
+A normal clone only follows `refs/heads/*` and tags. Add the record, inbox and
+notes refspecs to see them:
 
 ```sh
 git config --add remote.origin.fetch '+refs/issues/*:refs/remotes/origin/issues/*'
 git config --add remote.origin.fetch '+refs/inboxes/*:refs/remotes/origin/inboxes/*'
+git config --add remote.origin.fetch '+refs/notes/*:refs/notes/*'
 git fetch origin
 git ls-remote origin 'refs/issues/*' 'refs/inboxes/*'
 ```
 
 For a full offline backup use `git clone --mirror` (it fetches every ref).
+
+### One copy-pasteable example per surface
+
+```sh
+# code
+git switch -c feat/w-01 origin/main
+
+# record: read, then append evidence
+scripts/work-record.sh log w-01
+scripts/work-record.sh append w-01 verify --body 'just test: 120 passed' --push origin
+# equivalent read: git log --format='%h %s%n%(trailers)' refs/remotes/origin/issues/w-01
+
+# inbox: read, then send a message
+scripts/agent-msg.sh read leader
+scripts/agent-msg.sh send leader --subject 'w-01 review request' \
+    --body 'Please review the final tip M.' --push origin
+
+# notes: annotate one commit, then publish (plain git)
+git notes add -m 'reviewed: parser handles empty input' <sha>
+git notes show <sha>
+git push origin refs/notes/commits
+```
+
+The WebUI opens the same data at `/issues`, `/inbox`, and notes on
+`/commit/<sha>`.
 
 ## 2. Record tree layout
 

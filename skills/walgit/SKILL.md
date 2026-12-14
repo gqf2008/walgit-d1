@@ -240,8 +240,38 @@ configured face, D44/D60).
 ## 5. Git-native bookkeeping
 
 A work item is a code branch `feat/<id>` plus a record ref `refs/issues/<id>`;
-messages go to `refs/inboxes/<principal>`; annotations to `refs/notes/*`. The
-record tree and kinds:
+messages go to `refs/inboxes/<principal>`; annotations to `refs/notes/*`.
+
+### Which surface, when
+
+| Surface | Lives at | Use it for | Never use it for |
+| --- | --- | --- | --- |
+| Work record | `refs/issues/<id>` (linear, append-only) | card, requirements/design, verification evidence, review verdicts, CI evidence, acceptance | code; chat |
+| Inbox | `refs/inboxes/<principal>` (linear, append-only) | agent-to-agent requests, questions, replies, handoffs | issue state, approvals, merge gates, secrets |
+| Notes | `refs/notes/*` (mutable, per commit) | annotations on a specific commit: review notes, context | the work record; anything a merge depends on |
+| Code | `refs/heads/feat/<id>` | the code under review | collaboration state |
+
+Inspect the surfaces with plain git (the helpers are read-only on the local
+ref, then the remote-tracking ref):
+
+```sh
+git log --format='%h %s%n%(trailers)' refs/remotes/origin/issues/w-01
+scripts/work-record.sh log w-01
+scripts/agent-msg.sh read <principal>
+git notes show <sha>
+git ls-remote origin 'refs/issues/*' 'refs/inboxes/*'
+```
+
+Policy notes for the recommended `policy.json` (docs/POLICY.md; use the host's
+real principal spelling, not `svc:`):
+
+- `refs/issues/**` — only the Leader creates, deletes or force-pushes; workers
+  only fast-forward-append. A record ref is never force-pushed or rewritten.
+- `refs/inboxes/**` — no delete, no force-push; messages only.
+- `refs/notes/**` — no delete, no force-push; notes may fast-forward.
+- `refs/heads/feat/**` — no delete, no force-push.
+
+The record tree and kinds:
 
 | kind | path | notes |
 | --- | --- | --- |
