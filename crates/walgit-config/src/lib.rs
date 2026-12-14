@@ -532,24 +532,17 @@ pub struct MaintenanceConfig {
     /// each assigned repository's followed refs. 0 = off on this host.
     #[serde(with = "humantime_serde")]
     pub follow_interval: Duration,
-    /// Fold the collab inbox into `refs/collab/meta/snapshot` once a repository
-    /// carries this many `refs/collab/inbox/*` refs (`docs/D1_PROTOCOL.md` §9).
-    /// This is the maintainer's own housekeeping: aggregation reads snapshot ∪
-    /// inbox and every collab lane budgets by **ref count**, so an inflated
-    /// inbox stops the board from aggregating at all — leaving that to an
-    /// operator who remembers `wg collab gc` is a silent trap. The fold is a
-    /// pure function of the inbox (same inbox ⇒ same snapshot bytes) and it only
-    /// prunes refs whose entries the new snapshot carries, so a reader of
-    /// snapshot ∪ inbox sees the same ledger before and after. 0 = off.
+    /// Deprecated (D74/D77): the D1 collab fold is gone with the D1 layer.
+    /// Accepted and ignored so an existing host's config still parses
+    /// (`deny_unknown_fields`); the field is kept only for compatibility.
     pub collab_fold_refs: usize,
-    /// The principal the fold signs its snapshot as. It must be **registered**
-    /// (`refs/collab/meta/principals/<principal>`, or the host registry), and
-    /// `collab_fold_key` must hold exactly its seed — otherwise nothing is
-    /// folded (an unverifiable snapshot would strand every reader).
+    /// Deprecated (D74/D77): the fold principal of the retired D1 collab
+    /// layer. Accepted and ignored; kept so existing configs still parse.
     #[serde(default)]
     pub collab_fold_principal: Option<String>,
-    /// Ed25519 seed of `collab_fold_principal`: 32 bytes as hex, the same file
-    /// `wg collab join` writes. Host-only (never per-repo settings, D24).
+    /// Deprecated (D74/D77): Ed25519 seed of the retired fold principal.
+    /// Accepted and ignored; kept so existing configs still parse. Host-only
+    /// (never per-repo settings, D24).
     #[serde(default)]
     pub collab_fold_key: Option<PathBuf>,
 }
@@ -942,10 +935,10 @@ pub const SETTINGS_MAX_BYTES: usize = 16 * 1024;
 
 /// `[maintenance]` keys that name *this host's* identity and filesystem, not a
 /// repository's policy: they are neither settable per repository (D24) nor
-/// readable through `GET …/api/settings/effective`. Naming a private-key path
-/// or a principal through a repository's settings would let a repository admin
-/// re-point the maintainer's fold identity, and would hand every reader a path
-/// on this host.
+/// readable through `GET …/api/settings/effective`. The two remaining entries
+/// are the deprecated D1 fold identity (D74/D77): although the fold no longer
+/// runs, `collab_fold_key` still names a private-key path on this host, so it
+/// stays out of per-repository settings and out of the public view.
 pub const HOST_ONLY_MAINTENANCE: &[&str] = &["collab_fold_principal", "collab_fold_key"];
 
 impl Config {
@@ -993,9 +986,9 @@ impl Config {
     }
 
     /// The effective config a reader may see: only [`SETTINGS_SECTIONS`], and
-    /// never a key that is host-only — `upstream.token_env`, and the fold
-    /// identity (`maintenance.collab_fold_principal` / `…_key`, whose value is a
-    /// path on this host and a name no reader may choose).
+    /// never a key that is host-only — `upstream.token_env`, and the deprecated
+    /// D1 fold identity (`maintenance.collab_fold_principal` / `…_key`, whose
+    /// value is a path on this host and a name no reader may choose).
     pub fn public_settings_toml(&self) -> Result<String> {
         let mut doc: toml::Table = toml::Table::try_from(self).context("serializing config")?;
         doc.retain(|k, _| SETTINGS_SECTIONS.contains(&k));
@@ -1639,9 +1632,10 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         anyhow::ensure!(!self.store.bucket.is_empty(), "store.bucket must be set");
-        // D66: the fold signs its snapshot, so the pair is all-or-nothing and
-        // the key must be the seed the registry names. Half a pair would plan a
-        // unit that can only fail.
+        // Deprecated (D74/D77): the D1 fold is gone, so these fields are
+        // ignored. The all-or-nothing check is kept only so a config that was
+        // valid before the removal still starts unchanged (and a half-pair
+        // config that never worked is still rejected, not silently accepted).
         match (
             &self.maintenance.collab_fold_principal,
             &self.maintenance.collab_fold_key,

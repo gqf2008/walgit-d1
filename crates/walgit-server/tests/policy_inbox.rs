@@ -1,9 +1,8 @@
-//! Per-actor collab-inbox isolation (issue #75 ⑤b, token mode): a principal
-//! may push only its own `refs/collab/inbox/<actor>/*` — a second identity is
-//! refused by the policy rule (the gate reads the **transport identity** the
-//! token resolves to, not the entry signature), and clearing the policy rolls
-//! the behavior back. Mirrors the manual matrix in issue #75 comment
-//! 5548440019 as a repeatable test.
+//! Per-actor inbox isolation (issue #75 ⑤b, token mode): a principal may push
+//! only its own `refs/inboxes/<actor>/*` — a second identity is refused by the
+//! policy rule (the gate reads the **transport identity** the token resolves
+//! to), and clearing the policy rolls the behavior back. Mirrors the manual
+//! matrix in issue #75 comment 5548440019 as a repeatable test.
 
 mod harness;
 
@@ -43,14 +42,14 @@ fn inbox_policy() -> String {
   "rules": [
     {
       "name": "lock-alice-inbox",
-      "match": { "refs": ["refs/collab/inbox/alice/*"] },
+      "match": { "refs": ["refs/inboxes/alice/*"] },
       "effect": {
         "protect": { "restricts": ["create", "update", "delete"], "bypass": ["alice"] }
       }
     },
     {
       "name": "lock-bob-inbox",
-      "match": { "refs": ["refs/collab/inbox/bob/*"] },
+      "match": { "refs": ["refs/inboxes/bob/*"] },
       "effect": { "protect": { "restricts": ["create", "update", "delete"], "bypass": ["bob"] }
       }
     }
@@ -90,11 +89,11 @@ fn scrub_credentials(s: &str, token: &str) -> String {
         .join("\n")
 }
 
-/// Push `HEAD` as `refs/collab/inbox/<actor>/<name>` from `src` with the
-/// transport identity of `token`. Returns success (the server accepted) and
+/// Push `HEAD` as `refs/inboxes/<actor>/<name>` from `src` with the transport
+/// identity of `token`. Returns success (the server accepted) and
 /// **credential-scrubbed** stderr ([`scrub_credentials`]).
 fn push_inbox(src: &TestRepo, server: &Server, actor: &str, name: &str, token: &str) -> (bool, String) {
-    let ref_name = format!("refs/collab/inbox/{actor}/{name}");
+    let ref_name = format!("refs/inboxes/{actor}/{name}");
     // An orphan commit per push: the inbox is append-only refs, unrelated
     // history between them is the normal shape.
     let base = format!("work-{actor}-{name}");
@@ -158,7 +157,7 @@ fn inbox_policy_principal_relative() -> String {
   "rules": [
     {
       "name": "inbox-owner-only",
-      "match": { "refs": ["refs/collab/inbox/{principal}/**"] },
+      "match": { "refs": ["refs/inboxes/{principal}/**"] },
       "effect": {
         "protect": { "restricts": ["create", "update", "delete"], "bypass": ["{principal}"] }
       }
@@ -169,7 +168,7 @@ fn inbox_policy_principal_relative() -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn collab_inbox_pushes_are_gated_per_actor_in_token_mode() -> TestResult {
+async fn inbox_pushes_are_gated_per_actor_in_token_mode() -> TestResult {
     let server = start_server_with_two_principals().await?;
     // put_repo is bearer-less; token mode needs the credential on create, so
     // the repo is created through the API with alice's token.
@@ -216,7 +215,7 @@ async fn collab_inbox_pushes_are_gated_per_actor_in_token_mode() -> TestResult {
     assert!(ok, "bob pushing his own inbox failed: {err}");
 
     // Clearing the policy rolls the behavior back: bob can now push alice's
-    // inbox (the read-side signature check remains the second layer).
+    // inbox.
     let cleared = reqwest::Client::new()
         .delete(format!(
             "{}/t/secured/policy",
@@ -238,7 +237,7 @@ async fn collab_inbox_pushes_are_gated_per_actor_in_token_mode() -> TestResult {
 /// per-actor literal rules above — one rule that scales with the team instead
 /// of an admin edit per participant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn collab_inbox_shards_with_one_principal_relative_rule() -> TestResult {
+async fn inbox_shards_with_one_principal_relative_rule() -> TestResult {
     let server = start_server_with_two_principals().await?;
     let status = reqwest::Client::new()
         .put(format!("{}/t/secured", server.base_url))
@@ -293,7 +292,7 @@ fn failure_text_never_carries_the_credential() {
 => Send header: POST /t/secured.git/info/refs?service=git-receive-pack HTTP/1.1
 => Send header: Authorization: Basic Z2l0OmFsaWNlLXMzY3JldA==
 => Send header: User-Agent: git/2.50.1
-! [remote rejected] HEAD -> refs/collab/inbox/alice/e2 (rejected by rule 'lock-alice-inbox')
+! [remote rejected] HEAD -> refs/inboxes/alice/e2 (rejected by rule 'lock-alice-inbox')
 error: failed to push some refs to 'http://127.0.0.1:4321/t/secured.git'
 ";
     let scrubbed = scrub_credentials(git_stderr, token);

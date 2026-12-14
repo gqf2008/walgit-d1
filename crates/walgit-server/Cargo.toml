@@ -58,7 +58,6 @@ moka.workspace = true
 jsonwebtoken.workspace = true
 reqwest.workspace = true
 base64.workspace = true
-ed25519-dalek.workspace = true
 
 bytesize.workspace = true
 rustls.workspace = true

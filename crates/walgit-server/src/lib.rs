@@ -5,7 +5,6 @@ pub mod admin;
 pub mod auth;
 pub mod bundles;
 pub mod cache;
-pub mod collab_fold;
 pub mod error;
 pub mod follow;
 pub mod forward;
