@@ -55,19 +55,13 @@ r.delete()                                   → admin permission
 r.refs()                                     → { head: {name, sha} | null }
 r.branches({ prefix, q, after, n })          → { refs: [{name, sha}], more }      (one page; tags likewise)
 r.tags({ … })
-r.refStream("branches"|"tags"|"all"|"collab", q, onRef) → streams matches as found; resolves { more }
-r.refsAll({ prefix, q, after, n })           → every ref as full names (one page; D1)
-r.refsCollab({ … })                          → the refs/collab/* namespace (full names; D1)
-r.refByName("refs/collab/inbox/alice/1")     → { name, sha }                        (exact lookup; D1)
-r.mergeBase(from, to)                        → { from, to, merge_base | null }      (D1 review primitive)
-r.diff({ from, to, format })                 → { from, to, format, patch|stats|changes } (D1)
-r.blame(rev, path)                           → { sha, path, blame: [{line, commit, author, …}] } (D1)
-r.archive(rev, "tar.gz"|"zip")               → ArrayBuffer                          (D1)
-r.collab.entry({…}) / .principal({…}) / .revokePrincipal(p)
-                                             → { ref, content, commands }  (signed entry + git push via receive-pack; SDK cannot run git — CLI/agent executes `commands`)
-r.collab.post(entry) / .registerPrincipal(p, key) / .buildEntry({…})
-                                             → thin-API writes: { ref, oid, seq }  (a signed entry/principal straight to the inbox over HTTP — the browser path, docs/D1_PROTOCOL.md §12)
-r.collab.report() / .thread(id) / .board()   → the D1 aggregation reads (exactly what `wg collab report|thread|board` compute; board = the work-unit projection of `.walgit/board.toml`)
+r.refStream("branches"|"tags"|"all", q, onRef) → streams matches as found; resolves { more }
+r.refsAll({ prefix, q, after, n })           → every ref as full names (one page)
+r.refByName("refs/issues/w-01")              → { name, sha }                        (exact lookup)
+r.mergeBase(from, to)                        → { from, to, merge_base | null }
+r.diff({ from, to, format })                 → { from, to, format, patch|stats|changes }
+r.blame(rev, path)                           → { sha, path, blame: [{line, commit, author, …}] }
+r.archive(rev, "tar.gz"|"zip")               → ArrayBuffer
 r.resolve("feature/x/src/main.go")           → { ref, sha, path, kind }           (server splits ref/path, API.md §3)
 r.tree(rev, path?)                           → { ref, sha, path, entries, commit?, readme? }
 r.blob(rev, path)                            → { …, contents | binary | too_large }
@@ -95,8 +89,16 @@ Every call takes a trailing `{ signal, onProgress, headers }`. Errors are
 `ReposError { status, message, url }` (`.notFound`, `.unauthorized`). Arrays
 are never `null`.
 
-The collab lane uses ES2023 (`Array#toSorted`) and WebCrypto Ed25519
-(`crypto.subtle.sign`): needs Chrome 110+/Safari 16+/Firefox 115+/Node 20+.
+### Removed in v0.18 (D78)
+
+The D1 layer and the `wg` client were removed. The SDK methods that backed them
+are gone with the routes they called: `refStream("collab")`, `refsCollab`,
+`repo.collab.*` (`entry`, `post`, `registerPrincipal`, `buildEntry`, `report`,
+`thread`, `board`, `principal`, `revokePrincipal`) and `repo.ci.artifact`. The
+generic ref, diff, blame and archive methods above remain, and the WebUI reads
+the git-native namespaces the same way — `commits({ ref: "refs/issues/<id>" })`,
+`commits({ ref: "refs/inboxes/<principal>" })` and `refByName` for notes.
+Collaboration itself is plain git; see `skills/workflow/SKILL.md`.
 
 
 ### Addressing: resolve once, then by sha

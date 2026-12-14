@@ -1,7 +1,7 @@
 # AGENTS.md — 通用协作框架 + 本仓项目章程入口
 
 > **先读 [`docs/CHARTER.md`](docs/CHARTER.md)** —— 那是本仓库的项目协作章程
-> （角色、派工、验收门禁、tracker 约定、D1–D70 决定链的引用）。本文件是通用
+> （角色、派工、验收门禁、tracker 约定、D1–D78 决定链的引用）。本文件是通用
 > 协作框架；两者冲突时以 `docs/CHARTER.md` 与全局规则（`~/.claude/CLAUDE.md`、
 > `~/.agents/rules/`）为准，安全、授权、删除类规则以全局最高。
 
@@ -9,19 +9,19 @@
 
 | 参数 | 值 |
 | --- | --- |
-| 项目名 `<PROJECT>` | walgit — 对象桶为唯一事实源的 Git 宿主（Rust workspace + React SPA + 独立 Zig 客户端 `wg/`） |
+| 项目名 `<PROJECT>` | walgit — 对象桶为唯一事实源的 Git 宿主（Rust workspace + React SPA） |
 | 仓库根 `<REPO_ROOT>` | 本检出根目录 |
 | 主分支 `<MAIN_BRANCH>` | `main` |
 | 成员 worktree 根 `<WORKTREE_ROOT>` | `.worktrees/<unit>`（worktree 是身份，永不删除——见 CHARTER D62） |
 | 成员分支前缀 `<BRANCH_PREFIX>` | `feat/<thread>`（每卡一分支，成员 worktree 内创建） |
-| 构建命令 `<BUILD_CMD>` | `cargo build --workspace --all-targets`；SPA `just web-build`；wg 客户端 `cd wg && zig build`（zig 0.17.0） |
+| 构建命令 `<BUILD_CMD>` | `cargo build --workspace --all-targets`；SPA `just web-build` |
 | 检查命令 `<CHECK_CMD>` | `just warnings`（零 rustc 警告）、`just clippy`（`-D warnings`）；SPA `pnpm run build`（oxlint `--deny-warnings` + tsc） |
-| 测试命令 `<TEST_CMD>` | `just test`（lib/bins + 通配 crate + server 集成 + `wg-test`；`wg-test` 用 `zig build test-bin` 构建后直接跑 `zig-out/bin/wg-test`——Zig 0.17 的 `zig build test` runner 在本机与 ubuntu CI runner 上会死锁）；SPA `just web-test` |
-| 集成测试 `<INTEGRATION_CMD>` | `just wg-e2e`（wg 传输端到端）、`just e2e`（smart HTTP 对真 git）、`just sim`（故障注入集群）；全跑 `just ci` |
-| 评审方式 `<REVIEW_CMD/流程>` | Leader 审查 + **另一位 principal** 的 verified `approve`（`merge_rule_eval`，CHARTER §2/§7） |
-| 定时推进间隔 `<TICK_INTERVAL>` | 无定时器（D55）：`wg collab watch --once` 挂监督者或外部 timer |
+| 测试命令 `<TEST_CMD>` | `just test`（lib/bins + 通配 crate + server 集成）；SPA `just web-test` |
+| 集成测试 `<INTEGRATION_CMD>` | `just e2e`（smart HTTP 对真 git）、`just sim`（故障注入集群）；全跑 `just ci` |
+| 评审方式 `<REVIEW_CMD/流程>` | Leader 审查 + **另一位 principal** 的 `review` approve（记录在 `refs/issues/<id>`；评审是建议，Leader 确认后合并，CHARTER §2/§7） |
+| 定时推进间隔 `<TICK_INTERVAL>` | 无定时器（D55）：fetch 后 diff `refs/issues/*` 与 `refs/inboxes/*`（挂监督者或外部 timer） |
 | 决策辅助模型 `<DECISION_MODEL>` | `Jev`（`jev-decision` 技能；仅用于 §6 列出的重大非确定性判断，确定性门禁永远是命令） |
-| 跨团队 tracker `<TRACKER>` | 本仓 D1 协作层：`refs/collab/*` 卡片（经 `wg mcp`（stdio）或 `wg collab`）；镜像的 GitHub Issues 已停用（D46）——§7 的 tracker 流程以 D1 卡片执行 |
+| 跨团队 tracker `<TRACKER>` | git-native 记录：代码 `feat/<id>`、记录 `refs/issues/<id>`、消息 `refs/inboxes/<principal>`、注记 `refs/notes/*`（`scripts/work-record.sh` / `scripts/agent-msg.sh`，`skills/workflow/SKILL.md`）；镜像的 GitHub Issues 已停用（D46）——§7 的 tracker 流程以这些 ref 执行 |
 
 ## 1. 角色
 
@@ -79,12 +79,14 @@ Owner 明确要求时，Leader 可以直接处理非代码文件（如本文件�
 
 - 以**子代理**形式工作，每个成员拥有独立的 git worktree 与分支。
 - worktree 位于 `<WORKTREE_ROOT>/<unit>`，不得放在项目目录之外；分支命名
-  `<BRANCH_PREFIX><unit>`。worktree 是协作身份，**永不删除**（退休 principal
-  用 `wg collab principal-revoke`，CHARTER D62）。
-- 只在自身 worktree 内工作，不直接修改主工作区或其他成员的工作区；**先 claim
-  再动手**（`wg collab claim`，退出 2 = stand down 不得开工——CHARTER §8.4）。
+  `<BRANCH_PREFIX><unit>`。worktree 是协作身份，**永不删除**（CHARTER D62；
+  退役一个 principal 只是不再派卡，不删 worktree）。
+- 只在自身 worktree 内工作，不直接修改主工作区或其他成员的工作区；**先读记录
+  再动手**（`scripts/work-record.sh log <id>`；没有 claim 协议，串行化靠
+  Leader 派工——CHARTER §2）。
 - 完成后必须提交，并在最终报告给出：分支名、commit SHA、改动摘要、
-  运行的命令与结果、风险或未验证项；每个问题都以签名 comment/status 写回卡片。
+  运行的命令与结果、风险或未验证项；每个问题都以记录条目写回
+  `refs/issues/<id>`（`scripts/work-record.sh append`）。
 - 成员不得再派生下级子代理，避免任务失控；不 push main、不合并。
 
 ## 2. 交付流程
@@ -97,7 +99,7 @@ Owner 明确要求时，Leader 可以直接处理非代码文件（如本文件�
 4. Leader 审查 diff 与设计，按验收标准逐项验证；findings 带 `file:line` 与
    失败场景。
 5. 通过后由 Leader 以 `--no-ff` 合并（合并后删除已合并分支；worktree 保留），
-   推送并在卡片落 `merge_result` + `status: closed`；未通过则附具体失败信息
+   推送并在记录落 `accept`（`scripts/work-record.sh append <id> accept`）；未通过则附具体失败信息
    退回返工。
 6. 以**可交付**为目标：文档、测试、示例配置与实现同等重要。
 
@@ -108,8 +110,7 @@ Owner 明确要求时，Leader 可以直接处理非代码文件（如本文件�
 ```bash
 just warnings        # 零 rustc 警告
 just clippy          # -D warnings
-just test            # 快速层（含 wg-test）
-just wg-e2e          # wg 传输端到端
+just test            # 快速层
 just e2e             # smart HTTP 对真实 git
 just sim             # 故障注入集群
 just web-test        # SPA 改动时；另跑 just web-build
@@ -121,20 +122,21 @@ just web-test        # SPA 改动时；另跑 just web-build
   按被删面名 `docs/ROUNDTRIPS.md` 补往返注记；
 - 审查发现的 Critical/Important 问题已修复，或有明确、可接受的处置结论；
 - 新增配置项同步更新 `walgit.example.toml`、`docs/CONTRACT.md` 与示例；
-  用户可见面（CLI/`wg mcp`/工作流）同批更新 `web/SKILL.md`、`skills/*/SKILL.md` 且
+  用户可见面（CLI/工作流）同批更新 `web/SKILL.md`、`skills/*/SKILL.md` 且
   `scripts/check-skill-covers-cli.sh` 保持绿；
 - 新增行为有测试；修复缺陷有回归测试；不删除、跳过或削弱测试来换绿；
 - 日志只写 stderr，标准输出不被调试信息污染；无凭据、无硬编码主机。
 
 ## 4. 推进节奏
 
-- 本仓**无定时器**（D55）：Leader 以读板推进——`wg collab watch --once` 挂在
-  监督者或外部 timer 下；若一轮无新进展，只汇报状态，不重复派发相同任务。
+- 本仓**无定时器**（D55）：Leader 以读记录推进——fetch 后 diff `refs/issues/*`
+  与 `refs/inboxes/*`，挂在监督者或外部 timer 下；若一轮无新进展，只汇报状态，
+  不重复派发相同任务。
 
 ## 5. 沟通与权限
 
-- 卡片是记录：决策、阻塞、红测试与例外都以签名条目写在 `refs/collab/*` 的
-  卡片上，过程闲聊不入卡。
+- 记录是事实：决策、阻塞、红测试与例外都写进 `refs/issues/<id>`（helper）或
+  `refs/inboxes/<principal>`（消息），过程闲聊不入记录。
 - 影响交付方向的判断属于 Leader 的决策权，自行拍板并留痕；只有目标不明确时才向 Owner 提问，并附候选解释与建议。
 - **不要求在对话中粘贴密钥**。凭据统一放在约定的密钥存放位置（macOS Keychain、
   环境变量、私有凭据仓库），由人类配置后再通知验收。
@@ -162,7 +164,7 @@ just web-test        # SPA 改动时；另跑 just web-build
 - **输入要求**：`state` 必须包含决策所需全部事实（候选方案、约束、已知风险、
   验收结果），并做脱敏——不得发送 App Secret、访问令牌、用户隐私或未公开凭据。
 - **效力定位**：Jev 输出只是**独立第三方参考**，不是决定。Leader 保留最终决定权，
-  并必须在决策记录（`docs/DECISIONS.md` 或卡片签名条目）写明：问题、Jev 的
+  并必须在决策记录（`docs/DECISIONS.md` 或 `refs/issues/<id>`）写明：问题、Jev 的
   答案/概率/confidence、最终决定及理由。Jev 不能覆盖人类指令、全局安全规则或
   确定性门禁。
 - **失败处理**：Jev 不可用、超时、`answers` 缺键或落到未知选项时，按**保守分支**
@@ -171,33 +173,29 @@ just web-test        # SPA 改动时；另跑 just web-build
 - **成本与幂等**：按输入 token 计费；同一决策不要反复调用，结果按输入摘要缓存。
   不打印 key，key 的解析顺序遵循 `jev-decision` 技能文档。
 
-## 7. 跨团队协同：以卡片为准
+## 7. 跨团队协同：以 git 记录为准
 
 - **适用场景**：涉及其他团队、仓库、外部贡献者，或需跨团队排期与验收的工作。
-- **唯一事实源**：每个跨团队请求开一张 D1 卡片（`refs/collab/*` 的 `issue`
-  条目；镜像的 GitHub Issues 已停用，D46），至少写清：背景、期望结果、验收
-  标准、负责人/团队、截止时间、相关链接（分支、commit、卡片线程）。
-  新工作按 D76 走 git-native（记录 `refs/issues/<id>`、消息
-  `refs/inboxes/<principal>`，见 `skills/workflow/SKILL.md`）；D1 卡片流程保留到
-  下一个 release。
+- **唯一事实源**：每个跨团队请求在 `refs/issues/<id>` 建一条记录（`card`：
+  背景、期望结果、验收标准、负责人/团队、截止时间、相关分支/commit/消息）。
+  镜像的 GitHub Issues 已停用（D46）。
 - **流程**：
-  1. Leader 创建或指派卡片，指定 owner；状态变化以 `status` 条目留痕。
-  2. 成员在独立 worktree 开发；提交信息引用卡片线程 id。
-  3. 方案/接口变更、延期与风险在卡片留痕；目标层面的问题才写 `needs-human`，过程决策 Leader 直接定。
-  4. 验收标准满足、卡片 `status: closed`（带 `merge_result`）后，分支才算交付。
-- **工具**：`wg mcp`（stdio：`collab_board` / `collab_thread` /
-  `collab_report` / `ci_status` / `collab_publish` / `collab_register` 与
-  `walgit://collab/*` 资源）或 `wg collab`，两者是同一事实源的两种车道。
-  仓库读取走 git（`ls-remote` / `fetch` / `clone --filter` / `cat-file --batch` /
-  `log` / `diff` / `blame`）；宿主不提供 MCP 端点（D72）。
-- **安全**：卡片与条目中不得粘贴密钥、令牌、用户隐私；日志与配置必须脱敏。
-
+  1. Leader 建记录并指定 owner；状态变化以新的 `artifact` / 备注留痕。
+  2. 成员在独立 worktree 开发；提交信息引用记录 id。
+  3. 方案/接口变更、延期与风险写回记录；目标层面的问题才标 `needs-human`，
+     过程决策 Leader 直接定。
+  4. 验收标准满足、`accept.md` 落账后，分支才算交付。
+- **工具**：`scripts/work-record.sh append|log`（记录）、`scripts/agent-msg.sh
+  send|read`（消息）、普通 git（`ls-remote` / `fetch` / `clone --filter` /
+  `cat-file --batch` / `log` / `diff` / `blame`）。完整约定见
+  `skills/workflow/SKILL.md`；宿主不提供 MCP 端点（D72）。
+- **安全**：记录与消息中不得粘贴密钥、令牌、用户隐私；日志与配置必须脱敏。
 ## 8. 软件工程纪律
 
 - 小提交、单逻辑变更、Conventional Commits、每个 commit 可构建。
 - `main` 受保护：变更走成员分支 + 合并，绝不直推。
 - 质量门禁（§3）在合并前跑；红门即阻塞，绝不绕行。
-- 评审由不同 principal 做；findings 带 `file:line` 与失败场景。
+- 评审由不同 principal 做（`review` 记录钉住目标 sha）；findings 带 `file:line` 与失败场景。
 - 契约（协议、API、配置键、工具 schema）与文档、示例同批变更；破坏性的须由 Owner 在目标里预先授权。
 - 新依赖要有理由；不加新认证路径；热路径不 `LIST`；不做无声长任务。
 - 桶即仓库——其余一切是缓存或日志的读者（`docs/ARCHITECTURE.md` §3）。
@@ -207,7 +205,7 @@ just web-test        # SPA 改动时；另跑 just web-build
 ```markdown
 你是本项目团队成员（principal `svc-<role>`）。仓库：`<REPO_ROOT>`。
 工作区/分支（已建好）：`.worktrees/<unit>`，分支 `feat/<thread>`。
-先认领卡片：`wg collab claim --id <thread> --push origin`（退出 2 = stand down，不得开工）。
+先读记录：`scripts/work-record.sh log <id>`（没有 claim 协议，串行化靠派工）。
 只在该 worktree 内改动；不要 push main、不要合并、不要派生下级代理。
 
 ## 任务
@@ -220,22 +218,22 @@ just web-test        # SPA 改动时；另跑 just web-build
 - 不改其他成员的文件；任务边界互不重叠
 
 ## 验收
-`just warnings`、`just clippy`、`just test`、`just wg-e2e`、`just e2e`、`just sim`
+`just warnings`、`just clippy`、`just test`、`just e2e`、`just sim`
 全绿（SPA 改动另跑 `just web-build` / `just web-test`）；新增行为有测试，
 修复缺陷有回归测试。
 
 ## 交付
-小步提交，每个提交可构建；发 patch 与 needs-review 卡片条目；不合并。
-报告：分支、commit SHA、改动摘要、红→绿证据、命令与结果、剩余风险、entry oid。
+小步提交，每个提交可构建；把 artifact/verify 写进 `refs/issues/<id>` 并请 Leader 评审；不合并。
+报告：分支、commit SHA、改动摘要、红→绿证据、命令与结果、剩余风险、记录 commit oid。
 ```
 
 ## 10. Definition of Done
 
-见 [`docs/CHARTER.md`](docs/CHARTER.md) §9（逐项核对表）。合并后 Leader 在卡片
-落 `merge_result` + `status: closed`，或把阻塞写上卡。
+见 [`docs/CHARTER.md`](docs/CHARTER.md) §9（逐项核对表）。合并后 Leader 在记录
+落 `accept`，或把阻塞写进记录。
 
 ## 11. 文档地图
 
 见 [`docs/CHARTER.md`](docs/CHARTER.md) §10（一个事实一个家）。快速入口：
 `GOAL.md`（为什么）→ `docs/ARCHITECTURE.md`（是什么）→ `docs/CHARTER.md`
-（怎么协作）→ `docs/DECISIONS.md`（为什么是这样，D1–D70，append-only）。
+（怎么协作）→ `docs/DECISIONS.md`（为什么是这样，D1–D78，append-only）。

@@ -1,16 +1,14 @@
 //! The tray-managed Claude Code skills.
 //!
-//! On startup (unless opted out) the tray installs two global skills into the
+//! On startup (unless opted out) the tray installs one global skill into the
 //! user's Claude config directory so agents know how to drive a walgit host:
 //!
 //! * `walgit-instances` — host instances: registry, `walgit instance`, service
-//!   control, S3/R2 configuration, troubleshooting;
-//! * `wg` — the collaboration client, embedded verbatim from the repo's
-//!   `skills/wg/SKILL.md` at build time (no second copy to drift, no runtime
-//!   dependency on the checkout).
+//!   control, S3/R2 configuration, troubleshooting.
 //!
-//! It owns exactly `<skills>/<name>/SKILL.md` for those two names and nothing
-//! else. Update rules:
+//! It owns exactly `<skills>/<name>/SKILL.md` for that name and nothing else.
+//! Upgrades clean up the retired `wg` skill (D1 client, removed in v0.18,
+//! D78) only when the installed copy is still pristine. Update rules:
 //!
 //! * missing → write it;
 //! * identical body → leave it alone;
@@ -25,17 +23,17 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-pub const SKILLS: [&str; 2] = ["walgit-instances", "wg"];
+pub const SKILLS: [&str; 1] = ["walgit-instances"];
+
+/// Skills an older tray installed and this release no longer ships. A pristine
+/// copy is removed on upgrade; a user-edited or foreign copy is kept.
+pub const LEGACY_SKILLS: [&str; 1] = ["wg"];
 
 const MARKER_PREFIX: &str = "<!-- walgit-tray-skill: sha256=";
 
-/// The collaboration skill ships with the repository and is bundled at build
-/// time; the app never reads a checkout at runtime.
-const WG_BODY: &str = include_str!("../../../../skills/wg/SKILL.md");
-
 const INSTANCES_BODY: &str = include_str!("../../../../skills/walgit-instances/SKILL.md");
-pub fn specs() -> [(&'static str, &'static str); 2] {
-    [("walgit-instances", INSTANCES_BODY), ("wg", WG_BODY)]
+pub fn specs() -> [(&'static str, &'static str); 1] {
+    [("walgit-instances", INSTANCES_BODY)]
 }
 
 /// Where Claude Code keeps per-user skills, following its own conventions:
@@ -503,11 +501,134 @@ fn ensure_link_with(
     }
 }
 
+/// True when `dir` contains exactly one regular, pristine `SKILL.md` (the
+/// shape our installer writes) and nothing else.
+fn dir_is_only_pristine_skill(dir: &Path) -> bool {
+    let mut entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return false,
+    };
+    let mut count = 0usize;
+    let mut named_skill = false;
+    for entry in entries.by_ref().flatten() {
+        count += 1;
+        if entry.file_name() == "SKILL.md" {
+            named_skill = true;
+        } else {
+            return false;
+        }
+    }
+    count == 1 && named_skill && file_is_pristine(&dir.join("SKILL.md"), "")
+}
+
+/// Remove a skill this tray used to install but no longer ships (`wg`, D78).
+///
+/// Only a pristine copy is touched: the shared directory must contain nothing
+/// but a `SKILL.md` whose marker hashes to its body, and the Claude-side entry
+/// must be a symlink into that shared directory or the same pristine copy. A
+/// user-edited or foreign entry is kept (and logged). Returns log lines for the
+/// tray log; the caller decides where to print them.
+pub fn remove_legacy_skill(agents_skills: &Path, claude_skills: &Path, name: &str) -> Vec<String> {
+    let mut log = Vec::new();
+    let shared = agents_skills.join(name);
+    let claude = claude_skills.join(name);
+
+    match std::fs::symlink_metadata(&shared) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return log,
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            log.push(format!("legacy skill {name}: shared entry is not our directory; kept"));
+            return log;
+        }
+        Err(e) => {
+            log.push(format!("legacy skill {name}: cannot inspect {shared:?}: {e}"));
+            return log;
+        }
+        Ok(_) => {}
+    }
+    if !dir_is_only_pristine_skill(&shared) {
+        log.push(format!("legacy skill {name}: shared copy is edited; kept"));
+        return log;
+    }
+
+    // Remove the Claude-side entry while the shared target still exists, so a
+    // relative symlink can be resolved and compared.
+    match std::fs::symlink_metadata(&claude) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let dest = std::fs::read_link(&claude)
+                .map(|dest| {
+                    if dest.is_absolute() {
+                        dest
+                    } else {
+                        claude_skills.join(dest)
+                    }
+                })
+                .ok();
+            let ours = dest.map_or(false, |resolved| {
+                match (
+                    std::fs::canonicalize(&resolved),
+                    std::fs::canonicalize(&shared),
+                ) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => resolved == shared,
+                }
+            });
+            if ours {
+                let removed = remove_link(&claude);
+                if removed {
+                    log.push(format!("legacy skill {name}: removed Claude link"));
+                } else {
+                    log.push(format!("legacy skill {name}: could not remove Claude link"));
+                }
+            } else {
+                log.push(format!("legacy skill {name}: link points elsewhere; kept"));
+            }
+        }
+        Ok(meta) if meta.is_dir() => {
+            if dir_is_only_pristine_skill(&claude) {
+                if std::fs::remove_dir_all(&claude).is_ok() {
+                    log.push(format!("legacy skill {name}: removed Claude copy"));
+                } else {
+                    log.push(format!("legacy skill {name}: could not remove Claude copy"));
+                }
+            } else {
+                log.push(format!("legacy skill {name}: Claude entry is edited; kept"));
+            }
+        }
+        Ok(_) => log.push(format!("legacy skill {name}: Claude entry is not ours; kept")),
+        Err(e) => log.push(format!("legacy skill {name}: cannot inspect {claude:?}: {e}")),
+    }
+
+    match std::fs::remove_dir_all(&shared) {
+        Ok(()) => log.push(format!("legacy skill {name}: removed shared copy")),
+        Err(e) => log.push(format!("legacy skill {name}: could not remove shared copy: {e}")),
+    }
+    log
+}
+
+/// Remove a symlink to a directory (`remove_file` is not portable for that on
+/// Windows).
+fn remove_link(link: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        std::fs::remove_dir(link).is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::remove_file(link).is_ok()
+    }
+}
+
 /// Install everything the tray ships: the shared copy under `agents_skills`
 /// (the source of truth) and a discovery symlink under `claude_skills`.
 /// A legacy **pristine** real directory in the Claude tree is migrated into
 /// the shared layer; anything else there is kept and reported.
 pub fn install_all(agents_skills: &Path, claude_skills: &Path, app: &str) -> Vec<SkillResult> {
+    for name in LEGACY_SKILLS {
+        for line in remove_legacy_skill(agents_skills, claude_skills, name) {
+            log_line_skill(&line);
+        }
+    }
     specs()
         .into_iter()
         .map(|(name, body)| {
@@ -609,7 +730,7 @@ mod tests {
     fn installs_into_the_shared_layer_and_links_into_claude() {
         let (agents, claude) = pair();
         let results = install_all(&agents, &claude, "test-app");
-        assert_eq!(results.len(), 2);
+        assert_eq!(results.len(), 1);
         for name in SKILLS {
             let r = find(&results, name);
             assert_eq!(r.file.as_ref().unwrap(), &Outcome::Installed, "{name}");
@@ -624,19 +745,19 @@ mod tests {
         assert!(std::fs::read_to_string(shared_path(&agents, "walgit-instances"))
             .unwrap()
             .contains("walgit instance add"));
-        assert!(std::fs::read_to_string(shared_path(&agents, "wg"))
+        assert!(std::fs::read_to_string(shared_path(&agents, "walgit-instances"))
             .unwrap()
-            .contains("wg collab"));
+            .contains("walgit instance add"));
 
         // The Claude entry is a relative symlink to the shared directory.
-        let link = claude.join("wg");
+        let link = claude.join("walgit-instances");
         let meta = std::fs::symlink_metadata(&link).unwrap();
         assert!(meta.file_type().is_symlink(), "claude entry is not a symlink");
         let target = std::fs::read_link(&link).unwrap();
         assert!(target.is_relative(), "{target:?}");
         assert_eq!(
             std::fs::canonicalize(&link).unwrap(),
-            std::fs::canonicalize(agents.join("wg")).unwrap()
+            std::fs::canonicalize(agents.join("walgit-instances")).unwrap()
         );
 
         // Second run: nothing to do.
@@ -649,38 +770,38 @@ mod tests {
     #[test]
     fn migrates_a_pristine_real_directory_into_the_shared_layer() {
         let (agents, claude) = pair();
-        std::fs::create_dir_all(claude.join("wg")).unwrap();
+        std::fs::create_dir_all(claude.join("walgit-instances")).unwrap();
         // What the first tray version wrote: a pristine file in the real dir.
         std::fs::write(
-            claude.join("wg").join("SKILL.md"),
-            render(WG_BODY, "previous-app"),
+            claude.join("walgit-instances").join("SKILL.md"),
+            render(INSTANCES_BODY, "previous-app"),
         )
         .unwrap();
 
-        let r = find(&install_all(&agents, &claude, "test-app"), "wg");
+        let r = find(&install_all(&agents, &claude, "test-app"), "walgit-instances");
         assert_eq!(r.file.as_ref().unwrap(), &Outcome::Migrated);
-        assert!(shared_path(&agents, "wg").exists());
-        let meta = std::fs::symlink_metadata(claude.join("wg")).unwrap();
+        assert!(shared_path(&agents, "walgit-instances").exists());
+        let meta = std::fs::symlink_metadata(claude.join("walgit-instances")).unwrap();
         assert!(meta.file_type().is_symlink());
         assert_eq!(
-            std::fs::canonicalize(claude.join("wg")).unwrap(),
-            std::fs::canonicalize(agents.join("wg")).unwrap()
+            std::fs::canonicalize(claude.join("walgit-instances")).unwrap(),
+            std::fs::canonicalize(agents.join("walgit-instances")).unwrap()
         );
     }
 
     #[test]
     fn a_real_directory_that_is_not_ours_is_kept() {
         let (agents, claude) = pair();
-        std::fs::create_dir_all(claude.join("wg")).unwrap();
-        std::fs::write(claude.join("wg").join("SKILL.md"), "hand written").unwrap();
-        let r = find(&install_all(&agents, &claude, "test-app"), "wg");
+        std::fs::create_dir_all(claude.join("walgit-instances")).unwrap();
+        std::fs::write(claude.join("walgit-instances").join("SKILL.md"), "hand written").unwrap();
+        let r = find(&install_all(&agents, &claude, "test-app"), "walgit-instances");
         assert!(r.link.as_ref().unwrap().is_conflict(), "{:?}", r.link);
         assert_eq!(
-            std::fs::read_to_string(claude.join("wg").join("SKILL.md")).unwrap(),
+            std::fs::read_to_string(claude.join("walgit-instances").join("SKILL.md")).unwrap(),
             "hand written"
         );
         // The shared layer is still installed for other clients.
-        assert!(shared_path(&agents, "wg").exists());
+        assert!(shared_path(&agents, "walgit-instances").exists());
     }
 
     #[test]
@@ -690,13 +811,13 @@ mod tests {
         #[cfg(unix)]
         let elsewhere = tmp();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&elsewhere, claude.join("wg")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, claude.join("walgit-instances")).unwrap();
         #[cfg(not(unix))]
         {
-            std::fs::create_dir_all(claude.join("wg")).unwrap();
-            std::fs::write(claude.join("wg").join("SKILL.md"), "hand written").unwrap();
+            std::fs::create_dir_all(claude.join("walgit-instances")).unwrap();
+            std::fs::write(claude.join("walgit-instances").join("SKILL.md"), "hand written").unwrap();
         }
-        let r = find(&install_all(&agents, &claude, "test-app"), "wg");
+        let r = find(&install_all(&agents, &claude, "test-app"), "walgit-instances");
         assert!(r.link.as_ref().unwrap().is_conflict(), "{:?}", r.link);
     }
 
@@ -716,11 +837,8 @@ mod tests {
         }
     }
 
-    fn body_of(name: &str) -> &'static str {
-        match name {
-            "wg" => WG_BODY,
-            _ => INSTANCES_BODY,
-        }
+    fn body_of(_name: &str) -> &'static str {
+        INSTANCES_BODY
     }
 
     #[test]
@@ -751,12 +869,12 @@ mod tests {
     fn trailing_blank_lines_are_not_a_user_edit() {
         let (agents, _claude) = pair();
         install_all(&agents, &_claude, "test-app");
-        let p = shared_path(&agents, "wg");
+        let p = shared_path(&agents, "walgit-instances");
         let mut text = std::fs::read_to_string(&p).unwrap();
         text.push_str("\n\n");
         std::fs::write(&p, &text).unwrap();
         assert_eq!(
-            install_one(&agents, "wg", WG_BODY, "test-app").unwrap(),
+            install_one(&agents, "walgit-instances", INSTANCES_BODY, "test-app").unwrap(),
             Outcome::UpToDate
         );
     }
@@ -777,9 +895,9 @@ mod tests {
     #[test]
     fn a_non_utf8_file_is_reported_not_overwritten() {
         let (agents, _claude) = pair();
-        std::fs::create_dir_all(agents.join("wg")).unwrap();
-        std::fs::write(shared_path(&agents, "wg"), [0xff, 0xfe, 0x00]).unwrap();
-        assert!(install_one(&agents, "wg", WG_BODY, "test-app").is_err());
+        std::fs::create_dir_all(agents.join("walgit-instances")).unwrap();
+        std::fs::write(shared_path(&agents, "walgit-instances"), [0xff, 0xfe, 0x00]).unwrap();
+        assert!(install_one(&agents, "walgit-instances", INSTANCES_BODY, "test-app").is_err());
     }
 
     #[cfg(unix)]
@@ -800,11 +918,11 @@ mod tests {
     #[test]
     fn a_symlinked_shared_file_is_never_followed() {
         let (agents, _claude) = pair();
-        std::fs::create_dir_all(agents.join("wg")).unwrap();
+        std::fs::create_dir_all(agents.join("walgit-instances")).unwrap();
         let target = tmp().join("elsewhere.md");
         std::fs::write(&target, "keep").unwrap();
-        std::os::unix::fs::symlink(&target, shared_path(&agents, "wg")).unwrap();
-        assert!(install_one(&agents, "wg", WG_BODY, "test-app")
+        std::os::unix::fs::symlink(&target, shared_path(&agents, "walgit-instances")).unwrap();
+        assert!(install_one(&agents, "walgit-instances", INSTANCES_BODY, "test-app")
             .unwrap()
             .is_conflict());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
@@ -831,7 +949,7 @@ mod tests {
         let (agents, claude) = pair();
         let text = summary(&install_all(&agents, &claude, "test-app"));
         assert!(text.contains("walgit-instances"));
-        assert!(text.contains("wg"));
+        assert!(text.contains("walgit-instances"));
         assert!(text.contains("已链接"));
     }
 
@@ -839,17 +957,17 @@ mod tests {
     #[test]
     fn migration_never_reads_a_fifo_in_the_claude_tree() {
         let (agents, claude) = pair();
-        std::fs::create_dir_all(claude.join("wg")).unwrap();
-        let fifo = claude.join("wg").join("SKILL.md");
+        std::fs::create_dir_all(claude.join("walgit-instances")).unwrap();
+        let fifo = claude.join("walgit-instances").join("SKILL.md");
         let status = std::process::Command::new("mkfifo")
             .arg(&fifo)
             .status()
             .unwrap();
         assert!(status.success());
-        let r = find(&install_all(&agents, &claude, "test-app"), "wg");
+        let r = find(&install_all(&agents, &claude, "test-app"), "walgit-instances");
         // The FIFO is left alone; the shared layer is still installed.
         assert!(r.link.as_ref().unwrap().is_conflict(), "{:?}", r.link);
-        assert!(shared_path(&agents, "wg").exists());
+        assert!(shared_path(&agents, "walgit-instances").exists());
         let _ = std::fs::remove_file(&fifo);
     }
 
@@ -857,20 +975,20 @@ mod tests {
     fn a_pristine_copy_directory_is_updated_not_reported() {
         let (agents, claude) = pair();
         // A copy-only directory, as the Windows fallback leaves behind.
-        std::fs::create_dir_all(claude.join("wg")).unwrap();
+        std::fs::create_dir_all(claude.join("walgit-instances")).unwrap();
         std::fs::write(
-            claude.join("wg").join("SKILL.md"),
-            render(WG_BODY, "previous-app"),
+            claude.join("walgit-instances").join("SKILL.md"),
+            render(INSTANCES_BODY, "previous-app"),
         )
         .unwrap();
         // Shared layer already exists, so no migration path applies.
-        std::fs::create_dir_all(agents.join("wg")).unwrap();
-        std::fs::write(shared_path(&agents, "wg"), render(WG_BODY, "old")).unwrap();
-        let r = find(&install_all(&agents, &claude, "test-app"), "wg");
+        std::fs::create_dir_all(agents.join("walgit-instances")).unwrap();
+        std::fs::write(shared_path(&agents, "walgit-instances"), render(INSTANCES_BODY, "old")).unwrap();
+        let r = find(&install_all(&agents, &claude, "test-app"), "walgit-instances");
         assert!(!r.link.as_ref().unwrap().is_conflict(), "{:?}", r.link);
         // On unix the symlink replaces the copy; a copy-only platform would
         // refresh it (Copied) — either way it is not a user conflict.
-        let link_text = std::fs::read_to_string(claude.join("wg").join("SKILL.md")).ok();
+        let link_text = std::fs::read_to_string(claude.join("walgit-instances").join("SKILL.md")).ok();
         if let Some(text) = link_text {
             assert!(text.contains("app=test-app"), "{text}");
         }
@@ -882,16 +1000,16 @@ mod tests {
         std::fs::create_dir_all(&claude).unwrap();
         // The shared layer is installed first (as in install_all), so the
         // copy may later be replaced.
-        install_one(&agents, "wg", WG_BODY, "test-app").unwrap();
+        install_one(&agents, "walgit-instances", INSTANCES_BODY, "test-app").unwrap();
         let failing = |_t: &Path, _l: &Path| -> std::io::Result<()> {
             Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "no symlink"))
         };
-        let out = ensure_link_with(&claude, &agents, "wg", WG_BODY, "test-app", &failing).unwrap();
+        let out = ensure_link_with(&claude, &agents, "walgit-instances", INSTANCES_BODY, "test-app", &failing).unwrap();
         assert_eq!(out, LinkOutcome::Copied);
-        let copy = claude.join("wg").join("SKILL.md");
+        let copy = claude.join("walgit-instances").join("SKILL.md");
         assert!(std::fs::read_to_string(&copy).unwrap().contains("app=test-app"));
         // A second pass with the same failing seam refreshes, never conflicts.
-        let out = ensure_link_with(&claude, &agents, "wg", WG_BODY, "next-app", &failing).unwrap();
+        let out = ensure_link_with(&claude, &agents, "walgit-instances", INSTANCES_BODY, "next-app", &failing).unwrap();
         assert_eq!(out, LinkOutcome::Copied);
         assert!(std::fs::read_to_string(&copy).unwrap().contains("app=next-app"));
     }
@@ -951,5 +1069,75 @@ mod tests {
         let shared = agents_skills_dir_from(None, Some(OsStr::new("/home/me"))).unwrap();
         assert_eq!(shared, PathBuf::from("/home/me").join(".agents").join("skills"));
         assert!(agents_skills_dir_from(None, None).is_none());
+    }
+
+    /// The tray used to ship a `wg` skill. A pristine installed copy must be
+    /// removed on upgrade, from both the shared and the Claude layer.
+    #[test]
+    fn removes_a_pristine_legacy_wg_skill() {
+        let (agents, claude) = pair();
+        let legacy = "# wg skill\nold body\n";
+        std::fs::create_dir_all(agents.join("wg")).unwrap();
+        std::fs::write(shared_path(&agents, "wg"), render(legacy, "previous-app")).unwrap();
+        std::fs::create_dir_all(&claude).unwrap();
+        #[cfg(unix)]
+        {
+            let target = format!("../../agents/skills/{}", "wg");
+            std::os::unix::fs::symlink(target, claude.join("wg")).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir_all(claude.join("wg")).unwrap();
+            std::fs::write(claude.join("wg").join("SKILL.md"), render(legacy, "previous-app"))
+                .unwrap();
+        }
+
+        let log = remove_legacy_skill(&agents, &claude, "wg");
+        assert!(!agents.join("wg").exists(), "{log:?}");
+        assert!(std::fs::symlink_metadata(claude.join("wg")).is_err(), "{log:?}");
+    }
+
+    /// A user edit or a foreign file in either layer is never deleted.
+    #[test]
+    fn keeps_a_user_edited_legacy_wg_skill() {
+        let (agents, claude) = pair();
+        std::fs::create_dir_all(agents.join("wg")).unwrap();
+        std::fs::write(shared_path(&agents, "wg"), "my own wg notes\n").unwrap();
+        let log = remove_legacy_skill(&agents, &claude, "wg");
+        assert!(agents.join("wg").exists(), "{log:?}");
+        assert_eq!(
+            std::fs::read_to_string(shared_path(&agents, "wg")).unwrap(),
+            "my own wg notes\n"
+        );
+    }
+
+    /// A pristine shared copy with a user-edited Claude directory keeps both.
+    #[test]
+    fn keeps_a_foreign_claude_entry_when_removing_the_shared_legacy_copy() {
+        let (agents, claude) = pair();
+        let legacy = "# wg skill\n";
+        std::fs::create_dir_all(agents.join("wg")).unwrap();
+        std::fs::write(shared_path(&agents, "wg"), render(legacy, "previous-app")).unwrap();
+        std::fs::create_dir_all(claude.join("wg")).unwrap();
+        std::fs::write(claude.join("wg").join("SKILL.md"), "hand written").unwrap();
+
+        let log = remove_legacy_skill(&agents, &claude, "wg");
+        assert!(!agents.join("wg").exists(), "{log:?}");
+        assert_eq!(
+            std::fs::read_to_string(claude.join("wg").join("SKILL.md")).unwrap(),
+            "hand written"
+        );
+    }
+
+    /// `install_all` performs the cleanup as part of the normal upgrade pass.
+    #[test]
+    fn an_upgrade_removes_the_legacy_wg_skill() {
+        let (agents, claude) = pair();
+        std::fs::create_dir_all(agents.join("wg")).unwrap();
+        std::fs::write(shared_path(&agents, "wg"), render("# wg\n", "previous-app")).unwrap();
+        let results = install_all(&agents, &claude, "test-app");
+        assert_eq!(results.len(), 1);
+        assert!(!agents.join("wg").exists());
+        assert!(shared_path(&agents, "walgit-instances").exists());
     }
 }

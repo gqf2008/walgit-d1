@@ -22,7 +22,7 @@ same surface a contributor gets.
   <sha>^tree`. Never build a `^{tree}` / `^{commit}` suffix for a subprocess —
   use `git rev-list -1 <rev>` (peels a tag, prints nothing for a non-commit),
   `git log -1 --format=%T <rev>` (the root tree), `git cat-file -t|-e`, or
-  `ls-tree <commit-ish>` directly. Fixed 2026-09-17, see the collab thread
+  `ls-tree <commit-ish>` directly. Fixed 2026-09-17, see the historical issue
   `cc-ai-win-git-argv`.
 - **Resource compiler** (only when building the tray): `deploy/tray/tray-rs/build.rs`
   compiles `deploy/windows/walgit.rc` into the Windows binaries so the shell has an
@@ -127,11 +127,11 @@ default); a symlink-capable volume is only needed for the mount-link case.
 ## 5. What CI covers (fork, issue #2; lanes re-drawn by issues #137/#141)
 
 - **ubuntu** build-test: `just warnings` (zero rustc warnings, all targets),
-  `just test`, the CLI suites and `just sim` (clippy and e2e are separate jobs;
+  `just test` and `just sim` (clippy and e2e are separate jobs;
   `just ci` bundles them all for the laptop). Its "Integration suite lists are
   complete" step runs `scripts/suite-guard.sh`: every file in
   `crates/*/tests/` must sit in an execution lane of the justfile
-  (`SERVER_TESTS`, `CLI_TESTS`, `WILDCARD_TEST_PKGS`) or a read-back exemption —
+  (`SERVER_TESTS`, `WILDCARD_TEST_PKGS`) or a read-back exemption —
   a suite nobody runs goes red instead of staying silent (issues #137/#141).
 - **windows** leg: compiles every target **and gates its rustc warnings**
   (same `warning_gate` pattern as ubuntu, read from the justfile — issue #141),
@@ -140,13 +140,9 @@ default); a symlink-capable volume is only needed for the mount-link case.
   (`SERVER_TESTS` — also both legs), sim and e2e. The leg calls `just` only for
   probe-free lines and plain cargo elsewhere — the job exists so platform seams
   drift loudly.
-- **ubuntu-only by seam, not by speed**: the walgit-cli suites (`ci_e2e`,
-  `collab_e2e`) hardcode `--config /dev/null` (the windows form is `NUL`,
-  D39), run POSIX-shell task fixtures (`sleep`, `test "$V" = …`) that the
-  windows runner would execute through `cmd /C`, and `collab watch --exec`
-  spawns `sh -c` in the product itself — every seam is named with file:line at
-  the justfile's `CLI_TESTS`. Making them windows-runnable is a product
-  change (`NUL`/`sh` twins), not a test change.
+- **No ubuntu-only test seam:** there are no walgit-cli integration suites
+  since D69, and the D1/wg lanes that briefly replaced them were removed with
+  the layer in v0.18 (D78).
 - Known flaky on both platforms (rerun, not skip): `sim::base_rebuild…`
   (shared `TEST_ABORT_AFTER`; first-pass rate per docs/WORKING_RULES.md's entry — #138
   measured it on windows), `fetch_from_front_…` ~1 in 3 under the

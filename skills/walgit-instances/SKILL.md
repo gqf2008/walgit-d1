@@ -9,13 +9,10 @@ description: 配置、注册、启停与排障本机 walgit 实例（~/.walgit/i
 地址、一个状态目录（pidfile + server.log）。所有实例一律平等，由
 `~/.walgit/instances.toml` 登记，托盘和 `walgit service --instance` 都读它。
 
-注意区分两套注册表：
-
-- **host instance**（本技能）——本机跑的**服务**：`~/.walgit/instances.toml`，
-  由 `walgit instance` 管理。
-- **client profile**（`wg`）——客户端连哪台服务器/用哪个账户：
-  `${XDG_CONFIG_HOME:-~/.config}/walgit/client-instances.toml`，由
-  `wg instance` 管理。两者互不双写。
+注册表只有一套：**host instance**——本机跑的**服务**，登记在
+`~/.walgit/instances.toml`，由 `walgit instance` 管理。`wg` 客户端及其
+client profile（`client-instances.toml`、`wg instance`）已随 D1 层在 v0.18
+移除（D78）；远端认证现在由普通 git 的 credential helper 承担。
 
 ## 注册表格式
 
@@ -73,17 +70,24 @@ AWS_ACCESS_KEY_ID=...
 AWS_SECRET_ACCESS_KEY=...
 ```
 
-## 自助注册（客户端侧，不是本机实例）
+## 自助注册（HTTP，不是本机实例）
 
-agent 用 `wgr_` token 时走 `wg` 的 client profile：
+客户端要拿 `wgr_` token 时直接走 HTTP，并把 token 交给普通 git 的
+credential helper（不再有 `wg` client profile）：
 
 ```bash
-wg instance add local --url http://127.0.0.1:8081 --default-account agent-x
-wg auth register --instance local --account agent-x --namespace agent-my-org --repo <checkout>
-wg auth status --instance local
+curl -fsS -X POST "http://127.0.0.1:8081/_auth/register" \
+  -H 'content-type: application/json' \
+  -d '{"invite_code":"…","namespace":"agent-x"}'
+# → {"token":"wgr_…","principal":"agent-x","namespace":"agent-x",…}
+printf 'protocol=http\nhost=%s\nusername=%s\npassword=%s\n' \
+  '127.0.0.1:8081' 'agent-x' 'wgr_…' \
+  | git credential-store --file "$HOME/.walgit/creds/agent-x" store
+git config --global credential.helper "store --file $HOME/.walgit/creds/agent-x"
 ```
 
 服务端需要 `[server.auth.registration]` 开启（见 docs/REGISTRATION.md）。
+token 可作 `Authorization: Bearer`，也可作 HTTP Basic 的密码。
 
 ## 常见故障
 

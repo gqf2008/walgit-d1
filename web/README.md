@@ -50,24 +50,23 @@ credential with no UI to fix it.
 
 ## CLI cheat sheet page (`/commands`, D61)
 
-`pages/CommandsPage.tsx` renders the everyday CLI set (first contact, board reads,
-claim/entries, repository reads, `collab watch` / `wg mcp`, CI, diagnostics) in workflow
-order. It is **static and data-free** — a projection of `walgit --help`, not of any
+`pages/CommandsPage.tsx` renders the everyday CLI set (first contact, work-record and
+inbox reads, repository reads, diagnostics) in workflow order. It is **static and data-free** — a projection of `walgit --help`, not of any
 repository — so it needs no SDK lane and no API. Each row is a `<code>` block plus a
 copy button (clipboard first, text selection as the fallback). The route is a
 single-segment page route (`main.tsx` → `commands`, server `ui.rs` → `index_route`);
 like `/repos` and `/api` it shadows the owner page for an owner named `commands`.
 Prose lives in `i18n.tsx` (all three dictionaries, `cmds.*`); update the page with
-the CLI in the same change. The normative text is `web/SKILL.md` §0a–§0e and
-`skills/walgit/SKILL.md` §5.
+the CLI in the same change. The normative text is `web/SKILL.md` and
+`skills/workflow/SKILL.md`.
 
 ## Markdown rendering and the XSS boundary (issue #112)
 
 - **Pipeline**: `components/Markdown.tsx` → lazy `MarkdownRenderer` —
-  react-markdown (v10) + remark-gfm. Consumers: the collab thread page
-  (entry prose for issue/comment/review/status/patch), the board page's card
-  prose, and READMEs on Tree/Blob pages.
-- **Untrusted input**: entry bodies are anyone's signed data, so the renderer
+  react-markdown (v10) + remark-gfm. Consumers: the Issues page
+  (card and review prose), the Inbox page (message prose), and READMEs on
+  Tree/Blob pages.
+- **Untrusted input**: record and message bodies are anyone's writable data, so the renderer
   relies on react-markdown's fail-closed defaults — raw HTML is never parsed
   (it renders as escaped text), and link/image URLs pass the protocol filter
   (`javascript:` and friends are dropped). These defaults are locked by

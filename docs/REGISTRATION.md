@@ -90,15 +90,18 @@ cleanup. The existence probe and the claim are separate objects, so two
 callers can both see a free name before either claims it; the `Create` still
 lets exactly one win (the loser answers `400`) — a first-come boundary, not a
 correctness hole. A second registration for a name that is claimed, already a
-repository owner, or a registered host principal answers `400`.
+repository owner, or carries a legacy `host/principals/<namespace>` reservation
+answers `400`.
 
-A namespace **stays taken** after revoke or expiry if the registration also
-registered a host principal: `wg auth register --repo` writes the checkout's
-ed25519 key as `host/principals/<namespace>`, and a principal is not deleted
-by revoke/cleanup. Until it is deleted the name answers `400`; an admin can
-delete any principal with `DELETE /api/v1/principals/<namespace>` (a
-self-service token can delete only its own, and after revoke it holds none),
-after which the namespace is claimable again.
+A namespace **stays taken** after revoke or expiry if a legacy
+`host/principals/<namespace>` object exists: the old `wg auth register --repo`
+flow wrote the checkout's ed25519 key there, and that object is not deleted by
+revoke/cleanup. The D1 key registry and its `DELETE /api/v1/principals/
+{namespace}` endpoint were removed in v0.18 (D78), but the bucket key is kept as
+a **legacy name reservation** so an old identity cannot silently hand its name
+to a new caller. There is no runtime endpoint to free it; the operator path is to
+delete the single bucket object `host/principals/<namespace>` directly, after
+which the namespace is claimable again.
 
 A **corrupt** reservation (`host/auth/namespaces/<ns>` not valid JSON) fails
 closed: the name answers `400` and nothing overwrites the object. There is no
@@ -132,7 +135,7 @@ Failure shapes:
 Admin means the existing `write`/`admin` split: a self-service token has
 `write = true, admin = false`, so it can push but **cannot** revoke, clean up, or
 touch the policy — the server answers `403` (`401` with no credential at all).
-The CLI's `wg auth revoke|list|cleanup` is only a convenient wrapper; the
+The `walgit registration revoke|list|cleanup` commands are only a convenient wrapper; the
 authorisation decision is the server's (`require_admin`).
 
 ```sh
@@ -268,44 +271,42 @@ Atomicity:
    suppression is counted in `walgit_registration_lookup_suppressed_total`.
 
 Not implemented (deliberate): ed25519 challenge–response as a registration
-gate. `wg auth register` *does* register the caller's ed25519 public key as its
-principal (the collab identity), but key possession is not required to obtain a
-token; an invite code and the namespace/TTL limits carry that weight. Residual
-risks are listed at the end.
+gate. Self-service registration no longer records a principal key (the D1 key
+registry was removed in v0.18, D78), and key possession was never required to
+obtain a token; an invite code and the namespace/TTL limits carry that weight.
+Residual risks are listed at the end.
 
-## Client workflow (`wg auth`)
+## Client workflow (HTTP + git credential)
 
 ```sh
-# One command on a clean machine: mint, store, wire git, (with --repo) bind the
-# checkout's ed25519 identity.
-wg auth register --url http://host:8081 --invite-code "$WALGIT_INVITE_CODE" \
-                 --repo ./checkout
+# One command on a clean machine: mint a token. Never put the token on a
+# command line; the request body carries only the invite code.
+curl -fsS -X POST 'http://host:8081/_auth/register' \
+  -H 'content-type: application/json' \
+  -d '{"invite_code":"'"$WALGIT_INVITE_CODE"'","namespace":"agent-me"}'
+# → {"token":"wgr_…","principal":"agent-me","namespace":"agent-me","expires_at":…}
 
-# Inspect the stored credential
-wg auth status --url http://host:8081
+# Store the token where git's own helper reads it (0600 file).
+printf 'protocol=http\nhost=%s\nusername=%s\npassword=%s\n' \
+  'host:8081' 'agent-me' 'wgr_…' \
+  | git credential-store --file "$HOME/.walgit/creds/agent-me" store
+git config --global credential.helper "store --file $HOME/.walgit/creds/agent-me"
 
-# Push with no credential on the command line (git uses the installed helper)
-git push http://host:8081/<namespace>/<repo>.git HEAD:main
+# Push with no credential on the command line (git uses the helper).
+git push http://host:8081/agent-me/<repo>.git HEAD:main
 
-# Admin-only maintenance
-wg auth list    --url http://host:8081 --token "$WALGIT_TOKEN"
-wg auth revoke  --url http://host:8081 --token "$WALGIT_TOKEN" --id <sha256>
-wg auth cleanup --url http://host:8081 --token "$WALGIT_TOKEN"
+# Admin-only maintenance (WALGIT_TOKEN in the environment, not in argv).
+walgit registration list    --url http://host:8081
+walgit registration revoke  --url http://host:8081 --id <sha256>
+walgit registration cleanup --url http://host:8081
 ```
 
-The token is stored at `${XDG_CONFIG_HOME:-$HOME/.config}/git/<host>-token`
-(mode `0600`) — the same file the server's `install.sh` credential helper reads
-— and `wg` installs/points the URL-scoped git helper
-`credential.<base-url>.helper` at it. That is the one location both `git` and
-`wg` consume (`wg` itself reads it through `git credential fill`). Re-running
-`wg auth register` is idempotent: if the stored token still authenticates and
-covers the requested namespace, it reports "already registered" and mints
-nothing; `--force` mints a fresh one.
-
-`wg auth register` optionally records the checkout's ed25519 principal key via
-`PUT /api/v1/principals/<principal>` (the same registry `wg principal` uses). An
-existing identity bound to a different principal is left untouched; use
-`--key <file>` to supply one explicitly.
+The registration token works as `Authorization: Bearer wgr_…` and as the HTTP
+Basic password. Re-registering is not idempotent at the HTTP level: a token is
+issued per successful call, and the namespace claim is held by the live token,
+so choose the `git credential-store` overwrite behavior deliberately. The
+server's `install.sh` credential helper and this file are the same mechanism;
+there is no client profile to configure.
 
 ## Upgrade, rollback and mixed versions
 
@@ -360,23 +361,21 @@ code. The policy object is read by the new code only; old binaries ignore it.
   repo dispatcher cover the current surface; a future repo route must use the
   same helper (the dispatcher check is the backstop for routes that go through
   `dispatch_route`, not for a new router mounted elsewhere).
-* **CLI credentials on the command line.** `--token` is visible in `ps` and
-  shell history; prefer `WALGIT_TOKEN` (the flag exists for compatibility).
-* **Invite codes passed as CLI flags are visible too.** `wg auth register
-  --invite-code <code>` puts the code in the process
-  argv, readable by other local users through `ps` for as long as the command
-  runs, and in shell history. Prefer the environment/credential-file form where
-  it exists, or treat the code as rotating material.
+* **Credentials on the command line.** `walgit … --token` is visible in `ps`
+  and shell history; prefer `WALGIT_TOKEN` (the flag exists for compatibility).
+* **Invite codes in the request body are still visible to local users** while
+  the `curl` process runs (`ps` shows the argv if you put the code there).
+  Pass it through an environment variable and keep shell history off, or treat
+  the code as rotating material.
 * **Audit rotation is admin-driven.** Objects older than 30 days are reclaimed
   only when an admin runs the cleanup; a host that never runs it keeps an
   unbounded `host/auth/audit/` prefix (and the audit listing grows with it).
-* **The host principal registry is readable host-wide.** `GET
-  /api/v1/principals` returns every registered principal's name and public key
-  to any caller the read policy allows — including anonymous callers when
-  `anonymous_read` is on — because the D1 verification path needs other
-  principals' keys, so a registered token can learn which namespaces exist on
-  the host.
-  Keys are public by design; treat namespace names as non-secret.
+* **Legacy reservations are not enumerable.** The old host principal registry
+  and `GET /api/v1/principals` were removed in v0.18 (D78); a
+  `host/principals/<namespace>` object now only reserves a name at registration
+  time and is not served by any read endpoint. An admin with bucket access can
+  still see those keys; treat namespace names as non-secret.
+  Keys are public by design.
 
 ## Bootstrap configuration
 

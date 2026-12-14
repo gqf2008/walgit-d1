@@ -1,3 +1,11 @@
+> **DEPRECATED — historical `refs/collab/*` data only; the layer is removed (D78).**
+> The `wg` client, the server-side aggregation and thin API, the SPA collaboration
+> pages and the D1-CI runner were removed in v0.18.0. This document is archived so
+> the retained `refs/collab/*` Git data stays readable; it is not an active
+> interface. The active workflow is `skills/workflow/SKILL.md` (code on
+> `feat/<id>`, records on `refs/issues/<id>`, messages on
+> `refs/inboxes/<principal>`, annotations on `refs/notes/*`).
+
 # D1 — 去中心化协作协议（规范）
 
 > 状态：**规范（normative）**。本文是 D1 协作层的单一规范：身份、refs 布局、条目 schema 与
@@ -27,7 +35,7 @@
 > | 薄 API 写路径 + 服务端聚合 | `crates/walgit-server/src/web/api.rs`（`collab_*`、`collab_load`） |
 > | host 注册表服务端 | `crates/walgit-server/src/web/v1.rs`（`/api/v1/principals`） |
 > | SDK（canonical / 签名 / post） | `web/sdk/repos.ts` |
-> | MCP 面（工具 + `walgit://` 资源 + 订阅） | `wg/`（`wg mcp`，stdio；D70/D72；说明见 `skills/wg/SKILL.md`） |
+> | MCP 面（工具 + `walgit://` 资源 + 订阅） | `wg/`（`wg mcp`，stdio；D70/D72；已随 D78 移除） |
 >
 > 一致性验收锚点（§16 列全）：`crates/walgit-wal/src/collab.rs` 的内嵌测试、
 > `crates/walgit-cli/tests/collab_e2e.rs`、`crates/walgit-server/tests/web_api.rs` 的

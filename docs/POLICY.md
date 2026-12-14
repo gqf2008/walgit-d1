@@ -170,15 +170,15 @@ until a quarantine path walk exists.
 ### `{principal}` in a ref pattern
 
 A ref pattern may carry one `{principal}` **segment**: it matches exactly one
-non-empty path segment and captures it, e.g. `refs/collab/inbox/{principal}/**`
-on `refs/collab/inbox/alice/123` captures `alice`. In a rule's
+non-empty path segment and captures it, e.g. `refs/inboxes/{principal}/**`
+on `refs/inboxes/alice/123` captures `alice`. In a rule's
 `protect.bypass`, the entry `"{principal}"` means *the principal captured by
 the ref pattern* — so one rule shards per-writer refs without an admin edit per
 participant:
 
 ```json
-{ "name": "collab-inbox-owner-only",
-  "match": { "refs": ["refs/collab/inbox/{principal}/**"] },
+{ "name": "inbox-owner-only",
+  "match": { "refs": ["refs/inboxes/{principal}/**"] },
   "effect": { "protect": { "restricts": ["create", "update", "delete"],
                            "bypass": ["{principal}"] } } }
 ```

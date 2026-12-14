@@ -1,7 +1,8 @@
 # walgit 用户手册
 
 > 面向人类用户的完整使用指南。walgit 是一个**"仓库在对象存储、主机只是缓存"**的 Git 托管服务，
-> 并自带一套去中心化协作层（issue / PR / 看板 / CI / 事件 / 权限）。
+> 自带浏览 Web UI、JSON API/SDK 与按仓库的推送策略。协作是 **git-native** 的：工作项记录、
+> 智能体消息和提交注记都是普通 git ref，不需要额外客户端。
 > 本文从零讲清楚：怎么装、怎么托管仓库、怎么协作、怎么运维。
 
 ---
@@ -12,9 +13,9 @@
 3. [核心概念](#3-核心概念)
 4. [仓库管理](#4-仓库管理)
 5. [日常 Git 用法](#5-日常-git-用法)
-6. [协作：issue / PR / 看板](#6-协作issue--pr--看板)
-7. [身份与密钥](#7-身份与密钥)
-8. [CI](#8-ci)
+6. [协作：工作项记录 / 收件箱 / 注记](#6-协作工作项记录--收件箱--注记)
+7. [身份与凭据](#7-身份与凭据)
+8. [持续集成](#8-持续集成)
 9. [权限与保护](#9-权限与保护)
 10. [镜像到 GitHub](#10-镜像到-github)
 11. [多 agent 协作最佳实践](#11-多-agent-协作最佳实践)
@@ -28,10 +29,16 @@
 
 - **Git 智能 HTTP 服务器**：标准 `git clone / fetch / push` 就能用。
 - **仓库存对象存储**：真正的数据在 S3/GCS（R2 等）里，主机只是无状态缓存，可以随时抹掉重建。
-- **协作在仓库里**：issue/PR/评审/看板不是数据库，而是 `refs/collab/*` 下的**签名条目**；任何客户端都能离线重放、验签、算出同一视图。
-- **无中心 CI**：任务声明写在代码里的 `.walgit/ci.toml`，由任意持有凭据的 runner 认领执行、签名回传结果。
+- **协作在 git 里**：工作项是 `refs/issues/<id>` 上只追加的记录，智能体消息在
+  `refs/inboxes/<principal>`，提交注记在 `refs/notes/*`；页面只是这些 ref 的只读视图。
+- **没有服务端协作状态**：没有 issue/PR 数据库，也没有协作服务；评审是建议，合并由
+  Leader 在读完最新记录后确认。
 
-一句话：**Git 的事实源 + 可验证协作 + 去中心化 CI**。
+一句话：**Git 的事实源 + git-native 的协作记录 + 可丢弃的主机**。
+
+> v0.18 移除了旧的去中心化协作层（D1）、`wg` 客户端和 D1-CI（D78）。旧的
+> `refs/collab/*` 数据保留为普通 git 数据——可读、未迁移、未删除；新工作使用
+> `refs/issues` / `refs/inboxes` / `refs/notes`。
 
 ---
 
@@ -113,9 +120,10 @@ walgit repo owners <owner>
 | **Store（对象存储）** | 唯一事实源：WAL 日志、pack 文件、manifest、policy 等都存桶里 |
 | **WAL** | append-only 日志：每次 push/repack/checkpoint 是一条有 seq 的条目 |
 | **Manifest CAS** | 多个主机并发的"提交点"：谁先 CAS 成功谁生效，其余重试 |
-| **Principal** | 协作身份（人或 agent），对应一把 Ed25519 公钥 |
-| **Thread** | 一个工作单元 = 一组 `(id)` 相同的签名条目链（issue→comment→review→status…） |
-| **Board** | 线程在 `.walgit/board.toml` 列定义下的确定性投影，不是独立状态 |
+| **Work record（工作项记录）** | `refs/issues/<id>`：一条只追加的 ref，树里是 `card.md` / `design.md` / `verify.md` / `accept.md` / `reviews/…` |
+| **Inbox（收件箱）** | `refs/inboxes/<principal>`：每个 agent 一条只追加的消息 ref |
+| **Notes（注记）** | `refs/notes/*`：附着在 commit 上的自由注记 |
+| **Review（评审）** | 记录树里的一个文件，钉住目标 sha；是建议，Leader 读后确认合并 |
 
 ---
 
@@ -167,150 +175,118 @@ git clone -c transfer.bundleURI=true http://host/<owner>/<repo>.git
 
 ---
 
-## 6. 协作：issue / PR / 看板
+## 6. 协作：工作项记录 / 收件箱 / 注记
 
-### 6.1 人类视角（Web UI）
-打开 `http://host/<owner>/<repo>` → **Collaboration** 标签：
-- 创建 issue：标题 + 说明
-- 追加 comment / 变更 status / 提交 review（approve / request_changes）
-- 线程页显示完整时间线与正文；PR 页显示 base→head diff 与 merge 判定
+一套工作项的完整生命周期只需要普通 git 加两个 shell 脚本
+（`scripts/work-record.sh`、`scripts/agent-msg.sh`，见 `skills/workflow/SKILL.md`）。
 
-### 6.2 CLI 视角
+### 6.1 把三个命名空间拉下来
+
+默认 clone 只取 `refs/heads/*` 和 tag，记录/收件箱/注记要显式 refspec：
+
 ```bash
-# 首次注册身份（每仓库一次）
-wg collab principal-register --repo <checkout> --principal <you> --key <keyfile> --push origin
-
-# 开 issue（线程 id 自定义）
-wg collab entry --repo <checkout> --kind issue --id pr-1 --actor <you> \
-  --body '{"title":"功能 A"}' --key <keyfile> --push origin
-
-# 挂 PR（base/head 分支）
-wg collab entry --repo <checkout> --kind patch --id pr-1 --actor <you> \
-  --base refs/heads/main --head refs/heads/feature/a \
-  --body '{"title":"实现 A"}' --key <keyfile> --push origin
-
-# 评审 / 状态 / 关闭
-wg collab entry --repo <checkout> --kind review --id pr-1 --actor <you> \
-  --body '{"decision":"approve"}' --key <keyfile> --push origin
-wg collab entry --repo <checkout> --kind status --id pr-1 --actor <you> \
-  --body '{"status":"done"}' --key <keyfile> --push origin
+git config --add remote.origin.fetch '+refs/issues/*:refs/remotes/origin/issues/*'
+git config --add remote.origin.fetch '+refs/inboxes/*:refs/remotes/origin/inboxes/*'
+git config --add remote.origin.fetch '+refs/notes/*:refs/notes/*'
+git fetch origin
+git ls-remote origin 'refs/issues/*' 'refs/inboxes/*'
 ```
+
+### 6.2 建工作项、追加证据、发消息
+
+```bash
+# Leader 建卡（记录 ref 由 Leader 创建，worker 只追加）
+scripts/work-record.sh append w-01 card \
+  --body '# 加解析器
+
+验收：`just test` 全绿，且解析器能处理空输入。' \
+  --from 'leader <leader@example.com>' --push origin
+
+# 代码分支
+git switch -c feat/w-01 origin/main
+
+# 追加设计与验证证据
+scripts/work-record.sh append w-01 design --file design.md --push origin
+scripts/work-record.sh append w-01 verify --body 'just test: 120 passed' --push origin
+
+# 消息：一条消息 = 收件箱上追加一个提交
+scripts/agent-msg.sh send leader --subject 'w-01 请求评审' \
+  --body '请评审最终 tip M。' --from 'worker <worker@example.com>' --push origin
+```
+
+记录树：`card.md`、`design.md`、`verify.md`、`accept.md`、
+`reviews/<stage>-<target-sha>-<reviewer-slug>.md`、`ci/<target-sha>.md`。
+每条提交带 `Stage` / `Agent` 尾注；`review` 与 `ci` 不覆盖已有文件。
 
 ### 6.3 查看
+
 ```bash
-wg collab thread <id> --repo <checkout>     # 线程时间线（JSON）
-wg collab pr <id> --repo <checkout>          # PR 聚合 + merge 判定
-wg collab report --repo <checkout> --format markdown   # 全局观测
-wg collab board --repo <checkout> --format text        # 看板
+scripts/work-record.sh log w-01
+git log --format='%h %s%n%(trailers)' refs/remotes/origin/issues/w-01
+git show refs/remotes/origin/issues/w-01:design.md
+git log --format='%h %s%n%b' refs/remotes/origin/inboxes/<principal>
+scripts/agent-msg.sh read <principal> [--n 20]
 ```
 
-### 6.4 收件箱折叠（GC，D45）
-协作条目只增不删，长期会撑大 ref 广播与服务端聚合预算。任一持有身份的主体可定期折叠：
-```bash
-wg collab gc --repo <checkout> --actor <you> --key <keyfile> --push origin
-```
-它把当前 `refs/collab/inbox/*` 全部条目原样收进签名快照 `refs/collab/meta/snapshot` 并删除已折叠的 ref。
-读侧一律按「快照 ∪ 未折叠尾巴」聚合，折叠前后任何视图（thread/pr/report/board，CLI 与服务端）**字节一致**；
-快照携带每条被删条目的原始签名字节与可重算的 oid，验签链不因删除而断。幂等，可随时重跑；中途崩溃只留重复不留丢失。
+Web UI 的 Issues / Inbox / Notes 页读同一批 ref；页面只读，写入永远是 git。
 
-> 注意：`status=done` 有 transition 门禁——线程必须先到 `needs-review` 且存在 **verified approve** review。
+### 6.4 评审与合并
+
+- 文档阶段的评审目标是记录 ref 上最后一条带 `Stage: <stage>` 的提交；
+  代码交付的目标是 Leader 把 `origin/main` 合入分支后的**远端 tip `M`**。
+- 评审只在以下条件都满足时计入：`Review-Of` 等于目标 sha；目标是该分支/记录可达的
+  提交；它是该目标的最新评审；作者不是目标的作者；`Decision: approve`。
+- 评审是建议。Leader（或指定合并人）重读最新评审与 CI 证据后合并；docs-only 工作项
+  没有代码分支，只落 `accept.md`。
+- 合并后记录 `accept`：`scripts/work-record.sh append w-01 accept --body 'Merged as <sha>.' --push origin`。
+
+> 没有 claim 协议，也没有服务端门禁：串行化靠 Leader 派工，权限靠
+> `policy.json` 保护 ref（见 §9），事实靠记录。
 
 ---
 
-## 7. 身份与密钥
+## 7. 身份与凭据
 
-- **repo 级身份**：`wg collab principal-register` 写 `refs/collab/meta/principals/<p>`。
-- **host 级身份（跨仓库）**：一次注册、各处可验：
-  ```bash
-  wg principal register --url http://host:8081 --principal <you> --key <keyfile> --token <token>
-  wg principal list --url http://host:8081
-  wg principal rotate --url ... --principal <you> --key <newkey> --token ...
-  wg principal revoke --url ... --principal <you> --token ...
-  # 在仓库 B 离线可验：把该仓库远端的 principal 注册表（refs/collab/meta/principals/*）拉进本地缓存
-  wg collab principal-fetch --repo <checkout>
-  ```
-- 密钥是 **32 字节 hex** 的 Ed25519 种子；妥善保管，谁持有谁就是该身份。
-- **浏览器身份（SPA 写路径）**：同一浏览器首次发条目时自注册一把 WebCrypto Ed25519 key（存 localStorage，键名 `walgit.collab.keypair.v1`）。
-  验证只认「此刻」注册表里的那一把 key，因此 **key 丢失后换新 key（轮换）会让该身份此前签名的全部条目变为 unverified**。
-  - **备份**：线程页写入口与看板页的「浏览器密钥」区，「备份密钥」导出 `walgit-collab-key-<principal>.json`（JWK 文本），请妥善保存。
-  - **恢复**：同一处「导入密钥」选择备份文件。导入前会完整校验（JSON / JWK 结构 kty-crv-x-d / 密钥材料 / 公私一致性），失败不覆盖现有 key；已有 key 时需确认替换（先备份当前 key）。导入后经任意写入口即重新注册公钥。控制台兜底（备份文件内容就是 localStorage 里存的 JSON 文本）：
-    ```js
-    localStorage.setItem("walgit.collab.keypair.v1", `粘贴 walgit-collab-key-<principal>.json 的内容`)
-    ```
-  - 注意注册表是「当前 key 唯一」语义：repo 本地 `refs/collab/meta/principals/*` 永远覆盖 host 注册表，
-    因此 `wg principal rotate` 只影响以 host 注册表为有效来源的身份；反之 repo 本地轮换（CLI `collab principal-register`）
-    对所有读者生效。两者都会让旧 key 的历史条目失去 verified。
-
-### 7.1 客户端 profile（wg 多实例多账户）
-
-`wg` 可以同时连多台 walgit 主机，每台下面挂多个账户（各自一个 `wgr_` token）：
+- **协作署名 = 提交作者。** 记录与消息里的作者是提交作者字符串（`user.name` /
+  `user.email`），不是经过验证的密钥；页面写「author」，不写「verified」。
+  一个 agent 用一个稳定的署名，不要与评审人共用。
+- **git 凭据**：本机安装器会把 token 存进只有本人可读的文件，并安装一个 git
+  credential helper；`Authorization: Bearer <token>` 或 HTTP Basic 密码都可以。
+- **自助注册**（无预置凭据的 agent）：`POST /_auth/register` 领取短期 `wgr_` token，
+  绑定一个 owner namespace（邀请码 / 时间窗口 / 每 IP 限额 / TTL，均可运行时调整）。
+  token 写进自己的 git credential 文件，不进仓库、不进命令行、不进对话。
 
 ```bash
-wg instance add local --url http://127.0.0.1:8081 --default-account alice
-wg instance add prod  --url https://walgit.example.com
-wg instance list | show local | default local bob
-wg auth register --instance local --account alice --namespace agent-alice --repo <checkout>
-wg auth status   --instance local [--account bob]
-git push http://alice@127.0.0.1:8081/agent-alice/<repo>.git
+curl -fsS -X POST 'http://127.0.0.1:8081/_auth/register' \
+  -H 'content-type: application/json' \
+  -d '{"invite_code":"…","namespace":"agent-me"}'
+# → {"token":"wgr_…","principal":"agent-me","namespace":"agent-me","expires_at":…}
+
+printf 'protocol=http\nhost=%s\nusername=%s\npassword=%s\n' \
+  '127.0.0.1:8081' 'agent-me' 'wgr_…' \
+  | git credential-store --file "$HOME/.walgit/creds/agent-me" store
+git config --global credential.helper "store --file $HOME/.walgit/creds/agent-me"
 ```
 
-- 配置在 `${XDG_CONFIG_HOME:-$HOME/.config}/walgit`：`client-instances.toml`
-  （实例 URL，0600）、`instances/<name>/accounts/<account>/token`（0600，目录 0700）、
-  `instances/<name>/default-account`。
-- **这是客户端 profile 表**，与托盘/`walgit service` 的本机服务实例表
-  `~/.walgit/instances.toml` 是两回事（一个管"连哪台服务器"，一个管"本机跑哪个
-  服务实例"）；两者互不双写。
-- 同步默认：未显式写 `--account` 时取 `default-account`；`WALGIT_ACCOUNT` 可临时覆盖。
-  helper 也按 git 用户名选账户；显式账户没有 token 会直接失败，不会偷偷回退到默认账户。
-- `wg instance remove local [--purge]` 会解绑 git 的 credential helper；不带 `--purge`
-  时 token 文件保留并打印路径。
-- 旧用法（`--url` + 每主机 token 文件）完全不变；`--account` 必须配 `--instance`。
-- 迁移注意：host 现在统一小写。旧版本用大写 host 添加的实例，其旧
-  `credential.<UPPER>.helper` 键与新写的（小写）键不匹配；重跑一次
-  `wg auth register --instance <name>`，并手工 unset 旧的键即可。
+远程主机（`host` 不带 `http://`）按同样格式写入；凭据文件权限保持 0600。
 
 ---
 
-## 8. CI
+## 8. 持续集成
 
-在**被测提交**里放 `.walgit/ci.toml`：
-```toml
-version = 1
-[[task]]
-name = "fmt"
-command = "cargo fmt --all -- --check"
-timeout = "10m"
+本仓的质量门禁在本地/CI runner 上跑，不再是仓库内的去中心化 CI：
 
-[[task]]
-name = "nightly"
-command = "cargo test --release"
-schedule = "0 0 2 * * *"   # 可选：6/7 字段 UTC cron（秒 分 时 日 月 周 [年]）或 @daily
-
-[[task]]
-name = "dist"
-command = "cargo build --release && cp target/release/walgit out.bin"
-artifacts = ["out.bin"]    # 可选：任务结束后收集的产物（相对路径，≤ 32 项，单件 ≤ 16 MiB）
-```
-运行 runner（任意机器）：
 ```bash
-wg ci validate --repo <checkout>
-wg ci run --repo <checkout> --remote origin --actor ci-runner --key <keyfile> --once
-wg ci run --repo <checkout> --remote origin --actor ci-runner --key <keyfile>   # 常驻：轮询 loop
-wg ci status --repo <checkout>
-wg ci log --repo <checkout> [<run-id>]              # 打印该 run 所存日志（超限时告警）
-wg ci artifacts --repo <checkout> [<run-id>] --out out/  # 逐个 sha256 校验下载产物
+just warnings    # 零 rustc 警告
+just clippy      # -D warnings
+just test        # 快速层
+just e2e         # smart HTTP 对真实 git
+just sim         # 故障注入集群
+just ci          # 全部
 ```
-- runner 认领任务、执行、把结果签成 `ci_result` 条目回传；
-- 同一 run 的多次尝试收敛到唯一生效结果；秘密只进 runner 环境，不进仓库。
-- `schedule` = 对不动的 ref 周期性评估：runner 每个 pass 顺带做 cron 扫描，错过的
-  槽位合并为最新一个（不补跑）；`--once` 配外部调度器（crontab / systemd timer）
-  即可当定时 CI 用。定时运行与 ref 触发运行是两个并行线程，各自收敛。
-- 日志与产物存放在仓库自身的 git 对象里（`refs/collab/ci-artifacts/<actor>/<sha256>`，
-  按内容寻址）：普通 clone/fetch 不会带上它们，`ci log`/`ci artifacts` 先通过 HTTP
-  大小预检（认证沿用 Git 对该 remote 的 credential helper），再按需拉取并验哈希；无 size 通道的 Git/SSH
-  远程在下载前拒绝。日志超过 16 MiB 时只保留末尾并置 `log_truncated`。浏览器/SDK 走
-  `GET /{o}/{r}/api/collab/ci-artifacts/<sha256>`
-  （`repo.ci.artifact(sha256)`）。
+
+发布流水线由 GitHub Actions 承担（`release.yml`），tag 触发。记录里的
+`ci/<target-sha>.md` 只是把某次运行的结论摘要写进工作项，供评审参考；它不是合并门禁。
 
 ---
 
@@ -322,7 +298,7 @@ walgit repo policy get <owner>/<repo>
 walgit repo policy set <owner>/<repo> --file policy.json
 walgit repo policy clear <owner>/<repo>
 ```
-示例：锁 main + 锁 alice 收件箱
+示例：锁 main + 让每个 principal 独占自己的收件箱
 ```json
 {
   "version": 1,
@@ -330,22 +306,24 @@ walgit repo policy clear <owner>/<repo>
   "rules": [
     { "name": "lock-main", "match": { "refs": ["refs/heads/main"] },
       "effect": { "protect": { "restricts": ["create","update","delete"], "bypass": ["alice"] } } },
-    { "name": "lock-alice-inbox", "match": { "refs": ["refs/collab/inbox/alice/*"] },
-      "effect": { "protect": { "restricts": ["create","update","delete"], "bypass": ["alice"] } } }
+    { "name": "lock-inbox", "match": { "refs": ["refs/inboxes/{principal}/**"] },
+      "effect": { "protect": { "restricts": ["create","update","delete"], "bypass": ["{principal}"] } } }
   ]
 }
 ```
+`{principal}` 捕获在 `refs/inboxes/<principal>` 上保留（D78）；`protect.bypass` 里的
+`"{principal}"` 表示被捕获的那个 principal，因此每个人可以写自己的收件箱。
+
 - **auth=none** 时所有人是 `anon`，只能做 ref 级门禁；
 - **per-actor 隔离需要 auth=token**，服务端按 token→principal 判定 bypass（已实测）。
+- 建议同时保护 `refs/issues/**`（只允许 Leader 创建）、`refs/inboxes/**` 与
+  `refs/notes/**`（禁删除与强推）。完整规则语言见 `docs/POLICY.md`。
 
 ### 9.1 自助注册与吊销（admin-only 管理面）
 
-无预置凭据的 agent 可以自助领取 token（详见 [`REGISTRATION.md`](REGISTRATION.md)）：
+无预置凭据的 agent 可以自助领取 token（HTTP 流程见 §7；详见 [`REGISTRATION.md`](REGISTRATION.md)）：
 
 ```bash
-# 客户端一条命令：注册 → 存 token（git 与 wg 共用）→ 配置 git credential helper
-wg auth register --url http://127.0.0.1:8081 --invite-code "$WALGIT_INVITE_CODE"
-
 # 管理员（沿用 --url / --token，同一凭据通道）：
 export WALGIT_TOKEN=...      # 推荐：不进 argv/ps
 walgit registration list    --url http://127.0.0.1:8081
@@ -356,11 +334,9 @@ walgit registration cleanup --url http://127.0.0.1:8081
 - `list` 显示每个 token 的 id / principal / namespace / 过期时间；
 - `revoke` 立即在该主机生效，其他共桶实例最迟 `cache_ttl`（默认 30s）后生效；
 - `cleanup` 只回收**已过期**的记录（已吊销的记录在吊销时已删除），同时回收这些记录
-  的 namespace claim、无主的 claim，以及超过 30 天保留期的审计对象（审计轮转只在
-  cleanup 运行时发生）；
-- 三个命令都要求 admin principal：自助 token 自身调用会得到 403（服务端强制，
-  不是 CLI 隐藏命令）。策略的开关/邀请码/TTL/限额通过
-  `PUT /api/v1/registration` 在运行中修改，不需要重启或改配置文件。
+  的 namespace claim、无主的 claim，以及超过 30 天保留期的审计对象；
+- 三个命令都要求 admin principal：自助 token 自身调用会得到 403。策略的开关/邀请码/
+  TTL/限额通过 `PUT /api/v1/registration` 在运行中修改，不需要重启或改配置文件。
 
 ---
 
@@ -380,12 +356,16 @@ walgit mirror --from http://host/<owner>/<repo>.git \
 
 ## 11. 多 agent 协作最佳实践
 
-- **一个线程 = 一个工作单元**；复杂任务拆子线程并用 oid 互引（`--related` / `--depends-on`）。
-- **先读后写**：每次发言前 `collab thread` 取最后 oid 作 `--parent`，绝不凭记忆追加。
-- **状态用 kind 不用口语**：`status` / `review` / `merge_result`。
-- **自闭环**：issue → 认领（`collab claim`，退出码 0 才开工）→ 交付(status needs-review) → 评审(approve) → done。
-- **触发**：用 `collab watch --exec`（或 refs 级轮询）做本地自动化；权威判定用线程读 + 验签。
-- **隔离**：每个 agent 一个 principal，只写自己收件箱；review 由独立 agent 完成，结论写全。
+- **一个工作项 = 一条记录 + 一条代码分支**；复杂任务拆成多个记录，用正文互引。
+- **先读后写**：改写记录前先 `scripts/work-record.sh log <id>` 取最新 tip；helper 自己
+  fetch 远端并在其上构建，失败不覆盖已发布提交。
+- **状态用记录种类表达**：`design` / `verify` / `review` / `accept`，不用口语。
+- **自闭环**：Leader 建 `card` → worker 在 worktree 实现 → `verify` 证据 → `review`
+  （不同 principal）→ Leader 合并 → `accept`。
+- **触发**：fetch 后 diff `refs/issues/*` 与 `refs/inboxes/*` 的 tip，挂外部 timer；
+  权限判定用 `policy.json`，事实用记录。
+- **隔离**：每个 agent 一个 worktree、一个稳定署名；评审由另一个 principal 做，
+  findings 写全（`file:line` + 失败场景）。
 
 ---
 
@@ -412,7 +392,8 @@ walgit wal show <owner>/<repo> <seq>
 | 现象 | 处理 |
 |---|---|
 | push 被拒 `rejected by rule 'x'` | 命中 policy，检查 bypass / 用允许的分支 |
-| 协作条目 `unverified` | 该 principal 未在**本仓库**注册；注册后读时重算转绿 |
+| 看不到 `refs/issues/*` | 没配 fetch refspec；按 §6.1 加上再 fetch |
+| 记录/消息推送被拒 | 说明有人先推了；helper 会重试，手工操作则先 fetch 再重做，绝不 force |
 | clone 很慢 | 用 `-c transfer.bundleURI=true`；或 `--filter=blob:none` |
 | 多个主机同时写 | 允许；CAS 收敛，失败方重试 |
 | `config file not found` | 显式 `--config /dev/null` 用于纯 HTTP 读命令；其余需正确配置 |
@@ -423,12 +404,14 @@ walgit wal show <owner>/<repo> <seq>
 
 - **WAL**：write-ahead log（append-only 事实日志）
 - **manifest**：仓库 refs/pack 集的一次 CAS 快照
-- **principal**：协作身份名，绑一把 Ed25519 公钥
-- **entry**：`refs/collab/inbox/<principal>/<uuid>` 指向的签名 JSON 对象
-- **thread**：相同 `id` 的条目集合；序见 `docs/D1_PROTOCOL.md` §6.2（排序键 `(ts, actor, oid)`，`parent` 只决定就绪）
-- **board**：线程集合按 `.walgit/board.toml` 列定义的投影
-- **runner**：`wg ci run` 的客户端算力
+- **work record**：`refs/issues/<id>`，一个工作项的只追加记录
+- **inbox**：`refs/inboxes/<principal>`，一个 agent 的只追加消息 ref
+- **note**：`refs/notes/*`，附着在 commit 上的注记
+- **review**：记录树里的 `<stage>-<target-sha>-<reviewer>.md`，钉住被评审的 sha
+- **runner**：跑 `just ci` / GitHub Actions 的算力
 
 ---
 
-> 更多协议级细节见仓库 docs：`D1_PROTOCOL.md`（D1 规范）、`D1_COLLAB_DESIGN.md`（设计背景）、`D1_CI_PROTOCOL.md`、`POLICY.md`、`BUNDLE_URI_DESIGN.md`。
+> 更多细节见仓库 docs：`skills/workflow/SKILL.md`（git-native 工作流）、
+> `POLICY.md`、`BUNDLE_URI_DESIGN.md`；D1 历史协议在 `D1_PROTOCOL.md` /
+> `D1_CI_PROTOCOL.md`（已归档，仅解释保留的 `refs/collab/*` 数据）。

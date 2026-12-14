@@ -11,17 +11,17 @@
 
 ## 流程
 
-主仓在 walgit（`origin = http://127.0.0.1:8081/gqf2008/walgit.git`），GitHub 只做镜像与发布；
-issue/PR/评审/看板都是 `refs/collab/*` 里的签名条目（见 `docs/RELEASE.md`
-与 `walgit` skill），不再走 GitHub 的 label/PR 流程。
+主仓在 walgit（`origin = http://127.0.0.1:8081/gqf2008/walgit.git`），GitHub 只做镜像与发布。
+工作项是 git-native 的：代码在 `feat/<id>`，记录在 `refs/issues/<id>`，消息在
+`refs/inboxes/<principal>`，注记在 `refs/notes/*`（见 `skills/workflow/SKILL.md`），
+不再走 GitHub 的 label/PR 流程。
 
-1. 从线程开始：用 `wg collab entry --kind issue` 建工作单元（同类同机制 ≥3 条合并为一个批次线程 + checklist）。
-2. 在 worktree/分支上开发（基于 `origin/main`），不在 main 直接改；开工与状态流转用 `status` 条目记账。
+1. 从记录开始：Leader 用 `scripts/work-record.sh append <id> card` 建工作项（同类同机制 ≥3 条合并为一个批次 + checklist）。
+2. 在 worktree/分支上开发（基于 `origin/main`），不在 main 直接改；证据用 `artifact`/`verify` 追加到记录。
 3. 自跑门禁：`just warnings && just clippy && just test`（当前 clippy/warnings 有预存债务，
    见跟踪 issue —— 增量必须为零）；smart HTTP 改动加 `just e2e`。
-4. 实现完挂 `patch` 条目（base/head），重大改动必须有独立审查者，审查结论写 `review` 条目。
-5. 本地合并进 main 并 `git push origin`，随后记 `merge_result {"merged": true}`（卡片进 `merged` 列），
-   需要归档再补 `status closed`（`status done` 是等价的门禁终态，看板同样有列），清理分支/worktree。
+4. 实现完 push 分支，并用 `review` 记录请另一位 principal 审查（钉住目标 sha）。
+5. 本地合并进 main 并 `git push origin`，随后记 `accept`；清理合并分支（worktree 保留，D62）。
 
 ## 提交
 

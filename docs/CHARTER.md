@@ -1,4 +1,4 @@
-# CHARTER.md — walgit 的项目协作章程（D1–D70）
+# CHARTER.md — walgit 的项目协作章程（D1–D78）
 
 > 2026-11-06（D69 同期）：本文件自仓库根 `AGENTS.md` 迁入 `docs/`；根目录的
 > `AGENTS.md` 现在是通用协作框架（见其开头的引用），项目特有约定以本文件为准。
@@ -27,65 +27,64 @@ Reading order: `GOAL.md` (what we want) → `docs/ARCHITECTURE.md` (what the sys
 | Build (`<BUILD_CMD>`) | `cargo build --workspace --all-targets`; SPA `just web-build` |
 | Check (`<CHECK_CMD>`) | `just warnings`, `just clippy`; SPA `pnpm run build` (oxlint `--deny-warnings` + tsc) |
 | Test (`<TEST_CMD>`) | `just test`; SPA `just web-test` |
-| Integration (`<INTEGRATION_CMD>`) | `just wg-e2e`, `just e2e`, `just sim`; everything at once is `just ci` |
-| Review (`<REVIEW_CMD/流程>`) | leader review + a verified `approve` from a principal other than the author (`merge_rule_eval`) |
-| Rhythm (`<TICK_INTERVAL>`) | no timers: `wg collab watch --once` under a supervisor or a timer (D55) |
+| Integration (`<INTEGRATION_CMD>`) | `just e2e`, `just sim`; everything at once is `just ci` |
+| Review (`<REVIEW_CMD/流程>`) | leader review + a `review` approve from a principal other than the author, recorded on `refs/issues/<id>`; review is advice and the leader confirms the merge |
+| Rhythm (`<TICK_INTERVAL>`) | no timers: fetch and diff `refs/issues/*` and `refs/inboxes/*` under a supervisor or a timer (D55) |
 | Decision model (`<DECISION_MODEL>`) | none — deterministic gates are commands, judgment calls are the leader's |
-| Tracker (`<TRACKER>`) | the D1 collaboration layer: `refs/collab/*`, read and written over `wg mcp` (stdio) or `wg collab …` (`docs/D1_PROTOCOL.md`, D70) |
+| Tracker (`<TRACKER>`) | git-native records: `refs/issues/<id>` (work items), `refs/inboxes/<principal>` (messages), `refs/notes/*` (annotations); `scripts/work-record.sh`, `scripts/agent-msg.sh`, `skills/workflow/SKILL.md` (D76/D78) |
 
 ## 1. Roles
 
 ### Leader (one per project)
 
-- Owns the decomposition: turns a goal into cards (`issue` entries) with **machine-checkable**
-  acceptance criteria, and keeps the board honest.
-- Dispatches each unowned card to a worker and supervises it (launch, timeout, budget, restart, log).
-- Reviews the worker's patch, merges, pushes, and records `merge_result` plus `status: closed`.
+- Owns the decomposition: turns a goal into work records (`card.md` on `refs/issues/<id>`) with
+  **machine-checkable** acceptance criteria, and keeps the records honest.
+- Dispatches each unowned record to a worker and supervises it (launch, timeout, budget, restart, log).
+- Reviews the worker's branch/artifact, merges, pushes, and records `accept.md`.
 - Escalates to the human for ambiguity, authorization or external input — never guesses.
 - **Does not write the patch it reviews.** A leader that wrote a commit is not its reviewer; that
   card's review goes to another worker's principal, or the work waits for a second principal (D59).
 
 ### Worker (one per card)
 
-- Works in **its own worktree and its own identity**: `.worktrees/<unit>`, branch `feat/<thread>`,
-  key at `<git-dir>/walgit/keys/<principal>.ed25519` (D58/D59/D62). One card, one owner, one worktree.
-- Claims before working: read the board, publish a `card_claim`, re-read the board; if someone else
-  holds a live claim, stand down (`docs/D1_PROTOCOL.md` §8.4).
-- Reports **every problem to its card** — an error, a red test, a missing dependency, an ambiguity —
-  as a signed `comment`, or `status: blocked` when it halts the work (D62). The card is the only
-  report channel: never the console alone, never a side chat.
+- Works in **its own worktree and its own branch**: `.worktrees/<unit>`, branch `feat/<thread>`
+  (D62). One item, one owner, one worktree.
+- Reads the record before working (`scripts/work-record.sh log <id>`) and appends artifacts and
+  verification evidence to `refs/issues/<id>`. There is no claim protocol: the leader's assignment
+  and the existing branch/record serialize the work.
+- Reports **every problem to the record** — an error, a red test, a missing dependency, an ambiguity —
+  as a record append (`verify.md`, or a note on the record). The record is the only report channel:
+  never the console alone, never a side chat.
 - **Does not spawn sub-agents**, does not push to `main`, does not merge.
 
-The set of surviving worktrees is the team's physical roster: retiring a principal is
-`wg collab principal-revoke`, never `git worktree remove` (D62).
+The set of surviving worktrees is the team's physical roster; a retired principal simply stops
+receiving work — never `git worktree remove` (D62).
 
 ## 2. Delivery flow
 
-1. **File the card** — an `issue` root entry: title, body, owner, and acceptance criteria that a
-   command (or a reviewer with the diff) can decide. Pure backlog with no owner is still written as a
-   card with `status: blocked` / `needs-human`; a thread with no `status` entry shows as unassigned.
-2. **Claim it** — `card_claim` with `{ttl?, worktree, branch, work}`; duplicate claims are legal,
-   duplicate *execution* is not — the board's `owner` after your publish is the verdict.
-3. **Work** in your own worktree/branch; keep `status` current (`in-progress`, `blocked`,
-   `needs-human`), and put the live worktree/branch/work context on it.
-4. **Hand to review** — `status: needs-review` with the branch and commit evidence on the card.
-5. **Review** — a principal other than the author judges the diff against the card's acceptance and
-   publishes a `review` with severity-tagged findings (`file:line` + failure scenario).
+1. **File the record** — the leader seeds `refs/issues/<id>` with `card.md`: title, body, owner, and
+   acceptance criteria that a command (or a reviewer with the diff) can decide. Pure backlog with no
+   owner is still written as a record.
+2. **Assign it** — one worker, one worktree, one branch `feat/<id>`. There is no claim; the leader
+   serializes the work and the record states the owner.
+3. **Work** in your own worktree/branch; append `design`/`artifact`/`verify` records as the work
+   advances, and keep every problem on the record.
+4. **Hand to review** — push the branch and ask a principal other than the author to review it;
+   the target is the exact tip after the leader's main-in merge.
+5. **Review** — a principal other than the author judges the diff against the record's acceptance and
+   appends a `review` with severity-tagged findings (`file:line` + failure scenario). A review counts
+   only for the exact target sha, only if it is the latest review for that target.
 6. **Merge** — no Critical/Important finding **and** all acceptance green ⇒ the leader merges
-   (local merge → push → one `merge_result` + `status: closed`). Minor does not block. Anything else
-   routes back to the worker as `in-progress`, or to a fixer; genuine ambiguity goes to `needs-human`.
+   (local merge → push → one `accept` record). Minor does not block. Anything else routes back to the
+   worker as a new artifact revision, or to a fixer; genuine ambiguity is recorded as `needs-human`.
 
-Moving a card is one signed `status` entry, never a board write; the projection re-derives columns
-from the entries.
-
+State lives in the record's files and history, not in a separate board projection.
 ## 3. Acceptance gates (before any merge)
 
 ```bash
 just warnings      # zero rustc warnings
 just clippy        # -D warnings
 just test          # fast tier: lib/bins, wildcard crates, server integration
-just wg-test       # the wg client's zig unit/golden tests
-just wg-e2e        # the wg transport e2e (register→push→aggregate→claim→fold)
 just e2e           # smart HTTP against real git
 just sim           # fault-injected cluster over one truth store
 just web-test      # SPA unit tests; plus `pnpm run build` for oxlint + tsc
@@ -99,7 +98,7 @@ Blocking, on top of the commands:
 
 - new behaviour has tests; a defect fix has a regression test;
 - no deleted, skipped or weakened test to make the pipeline green;
-- a user-visible surface (CLI command/flag, `wg mcp` tool/resource, workflow) updates `web/SKILL.md` and
+- a user-visible surface (CLI command/flag, workflow) updates `web/SKILL.md` and
   `skills/walgit/SKILL.md` in the same change, and `scripts/check-skill-covers-cli.sh` stays green;
 - cross-crate contracts, config keys and protocol docs move with the code (`docs/CONTRACT.md`,
   `walgit.example.toml`);
@@ -108,16 +107,17 @@ Blocking, on top of the commands:
 
 ## 4. Rhythm
 
-There is no scheduler. The leader advances the board by reading it — `wg collab watch` under a
-supervisor, or `--once` under a timer — and by dispatching what is unowned. Instance state is local
-and disposable; durable truth is `refs/collab/*`. A held, long-polling "wait until something
-changes" request is not an option: refs-level polling is the observation surface (D55). If a pass
-finds nothing new, report status; do not re-dispatch the same card.
+There is no scheduler. The leader advances the work by reading the records — fetch and diff
+`refs/issues/*` and `refs/inboxes/*` under a supervisor or a timer — and by dispatching what is
+unowned. Instance state is local and disposable; durable truth is those refs. A held,
+long-polling "wait until something changes" request is not an option: refs-level polling is the
+observation surface (D55). If a pass finds nothing new, report status; do not re-dispatch the same
+item.
 
 ## 5. Communication and permissions
 
-- The card is the record. Decisions, blockers, red tests and exceptions go there as signed entries;
-  process chatter stays out of it.
+- The record is the record. Decisions, blockers, red tests and exceptions go into
+  `refs/issues/<id>`; process chatter stays out of it.
 - Outward or irreversible acts need the human first: pushing to `github`, cutting a release tag,
   deleting a repository, forcing history (`docs/RELEASE.md` has the release path).
 - **No credentials in the conversation, the repository, a card, a commit or a command line.** The
@@ -127,15 +127,15 @@ finds nothing new, report status; do not re-dispatch the same card.
 
 ## 6. Tracker and cross-team work
 
-The tracker is the D1 collaboration layer (`refs/collab/*`), not GitHub: the mirror's Issues, Wiki,
-Projects and Discussions are disabled (D46). Read and write it over **`wg mcp`** (stdio:
-`collab_board`, `collab_thread`, `collab_report`, `ci_status`, `collab_publish`,
-`collab_register`, and the `walgit://collab/*` resources) or `wg collab …`, the scripting form of
-the same lanes (D69/D70). Repository reads are plain git — `ls-remote`, `fetch`, filtered
-clones, `cat-file --batch`, `log`, `diff`, `blame`; the host serves no MCP endpoint (D72).
+The tracker is git-native, not GitHub: code on `feat/<id>`, one append-only record per work item on
+`refs/issues/<id>`, agent messages on `refs/inboxes/<principal>`, annotations on `refs/notes/*`. The
+helpers are `scripts/work-record.sh` (`append`/`log`) and `scripts/agent-msg.sh` (`send`/`read`); the
+whole protocol is `skills/workflow/SKILL.md`. Repository reads are plain git — `ls-remote`, `fetch`,
+filtered clones, `cat-file --batch`, `log`, `diff`, `blame`; the host serves no MCP endpoint (D72).
+The mirror's Issues, Wiki, Projects and Discussions are disabled (D46).
 
-Cross-team or cross-repository work is a card too: background, expected result, acceptance,
-owner/team, deadline and links in the body; state changes as `status` entries with a note. Releases
+Cross-team or cross-repository work is a record too: background, expected result, acceptance,
+owner/team, deadline and links in the body; state changes as new record commits with a note. Releases
 are a separate, human-driven act — see `docs/RELEASE.md` (D57: refs reach GitHub by hand, and the
 mirror is never a resident loop).
 
@@ -146,7 +146,8 @@ The short version; `docs/WORKING_RULES.md` is the authority.
 - Small commits, one logical change each, Conventional Commits, each commit buildable.
 - `main` is protected: code lands through a member branch and a merge, never by a direct commit.
 - Quality gates (§3) run before the merge; a red gate blocks, it is never rerouted.
-- Review is by a different principal; findings name `file:line` and the failure scenario.
+- Review is by a different principal and names the exact target sha; findings name `file:line` and the
+  failure scenario.
 - Contracts (protocol, API, config keys, tool schemas) change together with their docs and examples;
   breaking ones need the human.
 - New dependencies need a reason; no new auth paths; no `LIST` on a hot path; no silent long work.
@@ -158,11 +159,12 @@ The short version; `docs/WORKING_RULES.md` is the authority.
 ```markdown
 你是本项目团队成员（worker）。仓库：<REPO_ROOT>。
 工作区/分支（已建好）：.worktrees/<unit>，分支 feat/<thread>。
-先读 GOAL.md、docs/ARCHITECTURE.md，以及 docs/DECISIONS.md 中与本任务相关的条目。
-只在该 worktree 内改动；不 push main、不合并、不派生下级代理；先 claim 再动手。
+先读 GOAL.md、docs/ARCHITECTURE.md，以及 docs/DECISIONS.md 中与本任务相关的条目，
+再读记录：`scripts/work-record.sh log <id>`（没有 claim 协议，串行化靠派工）。
+只在该 worktree 内改动；不 push main、不合并、不派生下级代理。
 
-## 卡片
-<thread id、标题、机器可判定的验收标准>
+## 记录
+<id、标题、机器可判定的验收标准>
 
 ## 边界
 <要做什么；明确不做什么；不重叠其他成员的文件>
@@ -172,8 +174,8 @@ just warnings / just clippy / just test（改到 SPA 加 just web-test；改到 
 新增行为有测试，修复缺陷有回归测试。
 
 ## 交付
-先把状态和问题写进卡片（签名 comment / status），再报告：
-分支、commit SHA、改动摘要、红→绿证据、运行的命令与结果、剩余风险。
+把 artifact/verify 追加到 `refs/issues/<id>`（`scripts/work-record.sh`），再报告：
+分支、commit SHA、改动摘要、红→绿证据、运行的命令与结果、剩余风险、记录 commit oid。
 ```
 
 ## 9. Definition of Done
@@ -188,7 +190,7 @@ A branch may merge only when:
 - [ ] review completed by another principal, Critical/Important findings resolved or explicitly
       dispositioned;
 - [ ] commits are small, conventional and each buildable;
-- [ ] the card carries `merge_result` + `status: closed`, or the blocker is on the card.
+- [ ] the record carries `accept.md`, or the blocker is on the record.
 
 ## 10. Document map (one home per fact — link, don't duplicate)
 
@@ -196,9 +198,11 @@ A branch may merge only when:
 |---|---|
 | `GOAL.md` | Everyone, first. What walgit is for, the acceptance table, what we do not optimise for. |
 | `docs/ARCHITECTURE.md` | Everyone. Constraints §1, the WAL §2, the principles a PR is judged against §3. |
-| `AGENTS.md`（根） | 通用协作框架（子代理 worktree/分支、验收流程的骨架）；本文件是其项目化实例 |
-| `docs/DECISIONS.md` | Anyone changing a shape or asking "why is it like this". Every decision in force (D1–D70), append-only. |
+| `AGENTS.md`（根） | 通用协作框架（子 agent worktree/分支、验收流程的骨架）；本文件是其项目化实例 |
+| `docs/DECISIONS.md` | Anyone changing a shape or asking "why is it like this". Every decision in force (D1–D78), append-only. |
 | `docs/WORKING_RULES.md` | Anyone running a gate. Test tiers, known-flaky list, clippy/warnings bar, no-backwards-compat banner. |
+| `skills/workflow/SKILL.md` | Anyone starting, appending to, reviewing or reading a work item: the git-native record/inbox/notes protocol and the helpers. |
+| `docs/D1_PROTOCOL.md`、`docs/D1_CI_PROTOCOL.md` | Archived (DEPRECATED) protocols for the retained `refs/collab/*` data. Not an active interface. |
 | `docs/RELEASE.md` | Anyone pushing anywhere or cutting a release: remotes, credentials policy, CI signals, the GitHub mirror. |
 | `README.md` | The introduction: why (the Cursor lineage), what it does, how it works briefly, running it, invariants. |
 | `.github/copilot-instructions.md` | AI coding agents working in this repository (GitHub web/IDE): pointers, workflow, CI reading. |
@@ -210,9 +214,6 @@ A branch may merge only when:
 | `docs/POLICY.md` | Anyone touching receive-pack authorization or writing a repo policy. Normative rule language. |
 | `docs/LFS.md` | Anyone touching LFS (`lfs.rs`, `lfs_upstream.rs`) or importing a repository whose LFS history lives elsewhere. |
 | `docs/INTEGRITY.md` | Anyone touching import, the maintainer's `fsck`/`repair` units, or seeing `connectivity: missing object` on a push. |
-| `docs/D1_CI_PROTOCOL.md` | Anyone touching the decentralized CI protocol: the `wg ci` runner, `ci_claim`/`ci_result` entries, or the CI aggregation. |
-| `docs/D1_PROTOCOL.md` | Anyone touching the D1 collaboration layer: identities, refs layout, entry schema/canonical signing, verification, aggregation, the board projection, the D45 fold, claims (§8.4), observation lanes. |
-| `docs/D1_COLLAB_DESIGN.md` | Design background and progress history of the D1 layer (current normative rules are in `docs/D1_PROTOCOL.md`). |
 | `docs/CONTRACT.md` | When you touch a crate boundary. The cross-crate contract; *extend, don't rename*; code wins where they differ. |
 | `docs/reference/cursor-git-at-any-scale.md` | The source design, verbatim. Read once before touching WAL/publish/sync/placement. |
 | `docs/patches/README.md` | Git client patches (bundle filter matching) and the gate for advertising filtered bundle families together. |

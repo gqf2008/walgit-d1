@@ -3,8 +3,8 @@
 
 ## 关联
 
-wg collab thread: `<thread-id>`（GitHub 已只做镜像+发布，Issues 关闭；PR 模板仅作历史保留，
-流程见 `docs/RELEASE.md`）
+work record: `refs/issues/<id>`（GitHub 已只做镜像+发布，Issues 关闭；PR 模板仅作历史保留，
+git-native 流程见 `skills/workflow/SKILL.md` 与 `docs/RELEASE.md`）
 
 ## 变更
 
