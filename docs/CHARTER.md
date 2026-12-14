@@ -1,4 +1,4 @@
-# CHARTER.md — walgit 的项目协作章程（D1–D78）
+# CHARTER.md — walgit 的项目协作章程（D1–D79）
 
 > 2026-11-06（D69 同期）：本文件自仓库根 `AGENTS.md` 迁入 `docs/`；根目录的
 > `AGENTS.md` 现在是通用协作框架（见其开头的引用），项目特有约定以本文件为准。
@@ -199,7 +199,7 @@ A branch may merge only when:
 | `GOAL.md` | Everyone, first. What walgit is for, the acceptance table, what we do not optimise for. |
 | `docs/ARCHITECTURE.md` | Everyone. Constraints §1, the WAL §2, the principles a PR is judged against §3. |
 | `AGENTS.md`（根） | 通用协作框架（子 agent worktree/分支、验收流程的骨架）；本文件是其项目化实例 |
-| `docs/DECISIONS.md` | Anyone changing a shape or asking "why is it like this". Every decision in force (D1–D78), append-only. |
+| `docs/DECISIONS.md` | Anyone changing a shape or asking "why is it like this". Every decision in force (D1–D79), append-only. |
 | `docs/WORKING_RULES.md` | Anyone running a gate. Test tiers, known-flaky list, clippy/warnings bar, no-backwards-compat banner. |
 | `skills/workflow/SKILL.md` | Anyone starting, appending to, reviewing or reading a work item: the git-native record/inbox/notes protocol and the helpers. |
 | `docs/D1_PROTOCOL.md`、`docs/D1_CI_PROTOCOL.md` | Archived (DEPRECATED) protocols for the retained `refs/collab/*` data. Not an active interface. |

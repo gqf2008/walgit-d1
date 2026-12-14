@@ -14,7 +14,7 @@ refinement proof and not as certification of any deployment**.
 
 Run `just spec` for the matrix plus the bounded reference and its old-value negative control. Use
 `just spec-fragments` to omit those two reference runs, or `just spec-full` to add larger reference arms.
-Requirements: Java 11 or newer (CI uses 21), Bash, ripgrep, curl and a SHA-256 utility (`sha256sum` or
+Requirements: Java 11 or newer, Bash, ripgrep, curl and a SHA-256 utility (`sha256sum` or
 `shasum`). GNU `timeout` is optional: `scripts/run-spec.sh` uses GNU `timeout`/`gtimeout` when present and
 otherwise runs its own bounded watchdog. A non-GNU `timeout` — Windows' `timeout.exe` under Git Bash is the
 one to know — is ignored rather than invoked. Defaults are two JVM jobs, two workers and 2 GiB heap per job
@@ -27,8 +27,9 @@ More jobs multiply the heap budget.
 `WALGIT_SPEC_MODELS` (space-separated TLA module names) narrows a run to rows of the one matrix in
 `tlc/cases.tsv`; an unknown name fails rather than silently running nothing. It also skips the two reference
 runs (they are not matrix rows), so a filtered run does not exercise the `HistPreconds` negative control.
-CI's bounded job runs `just spec-ci` (the first-batch model set is the justfile's `SPEC_CI_MODELS`), with a
-per-invocation cap, a whole-suite budget and a job cap recorded in `.github/workflows/ci.yml`.
+The TLA+ lane is manual only after the Owner's 2026-12-14 decision (D79) and is no longer a CI gate. The
+first-batch model set is the justfile's `SPEC_CI_MODELS`; run it with `just spec-ci`, which uses the same
+per-invocation cap and whole-suite budget as the other lanes (the `WALGIT_*` overrides above).
 
 The **first batch** is four models, each with at least one mutation or negated reachability witness:
 

@@ -1,4 +1,4 @@
-# walgit — decisions in force (D1–D70)
+# walgit — decisions in force (D1–D79)
 
 > Split out of `AGENTS.md` on 2026-11-05. **Append, never silently change:** a
 > decision that no longer holds is superseded by a later entry that says so in
@@ -1159,3 +1159,26 @@
     variant (`refs/all` remains); `walgit repo refs … collab`; and the `wg`
     release assets, installers and packages. The release notes carry the
     breaking-change list; `docs/RELEASE.md` is owned by the build unit.
+
+- **D79** **The TLA+ `spec (bounded TLC)` job is removed from CI; the spec
+  lane is manual only (Owner decision, 2026-12-14).** The bounded TLA+/TLC
+  contract checks stay available as developer/manual lanes, but CI no longer
+  gates on them.
+  - **Removed.** The `spec-contract` job in `.github/workflows/ci.yml` (name
+    `spec (bounded TLC)`, with its setup-java/install-action steps and the
+    `just spec-ci` step), its id in the `summary` job's `needs`, and the
+    summary's spec-specific timeout branch.
+  - **Retained.** The bounded models and `docs/spec/*`; `scripts/run-spec.sh`;
+    `scripts/ensure-tla-tools.sh` and the pinned `tla2tools.jar` recipe; the
+    `just spec` / `just spec-fragments` / `just spec-full` / `just spec-ci`
+    recipes and `SPEC_CI_MODELS`. `just spec-ci` remains the bounded
+    first-batch lane and is not wired into CI.
+  - **Rationale.** The upstream v1.8.0 TLA+ tools asset is a rolling
+    prerelease that forced two re-pins in two days (2026-12-13 and
+    2026-12-14), and the product does not depend on the jar. Removing the CI
+    job stops that instability from turning PRs red while keeping the checks
+    runnable on demand.
+  - **Relationship to D74/D78.** D74 deprecated and D78 removed the D1/`wg`
+    collaboration layer and its CI surface; this entry removes the remaining
+    TLA+ CI job, leaving the spec contract as a manual discipline alongside
+    the git-native workflow.
