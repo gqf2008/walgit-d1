@@ -7,12 +7,12 @@ vi.mock("../i18n", () => ({ useI18n: () => ({ t: (k: string) => k }) }));
 afterEach(cleanup);
 
 describe("CommandsPage", () => {
-  it("renders the workflow sections with copyable command blocks", () => {
+  it("renders the git-native workflow sections with copyable command blocks", () => {
     render(<CommandsPage />);
     expect(screen.getByText("cmds.title")).toBeTruthy();
-    // The board command appears both in first-contact and in the read section.
-    expect(screen.getAllByText("wg collab board")).toHaveLength(2);
-    expect(screen.getByText("wg collab thread <id>")).toBeTruthy();
+    expect(screen.getByText("scripts/work-record.sh log w-01")).toBeTruthy();
+    expect(screen.getByText("scripts/agent-msg.sh read bob --n 20")).toBeTruthy();
+    expect(screen.getAllByText("git fetch origin")).toHaveLength(3);
     expect(
       screen.getAllByRole("button", { name: /cmds\.copy:/ }).length,
     ).toBeGreaterThan(20);
@@ -26,12 +26,12 @@ describe("CommandsPage", () => {
     });
     render(<CommandsPage />);
     const row = screen
-      .getByText("git for-each-ref refs/collab/meta/principals")
+      .getByText("scripts/work-record.sh log w-01")
       .closest(".cmds-row");
     expect(row).toBeTruthy();
     fireEvent.click(row!.querySelector("button")!);
     await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith("git for-each-ref refs/collab/meta/principals"),
+      expect(writeText).toHaveBeenCalledWith("scripts/work-record.sh log w-01"),
     );
     expect(screen.getByText("cmds.copied")).toBeTruthy();
   });
