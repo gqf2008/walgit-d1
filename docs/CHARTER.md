@@ -69,8 +69,8 @@ receiving work — never `git worktree remove` (D62).
    serializes the work and the record states the owner.
 3. **Work** in your own worktree/branch; append `design`/`artifact`/`verify` records as the work
    advances, and keep every problem on the record.
-4. **Hand to review** — push the branch and append a `review` request (or state the target in the
-   record); the target is the exact tip after the leader's main-in merge.
+4. **Hand to review** — push the branch and ask a principal other than the author to review it;
+   the target is the exact tip after the leader's main-in merge.
 5. **Review** — a principal other than the author judges the diff against the record's acceptance and
    appends a `review` with severity-tagged findings (`file:line` + failure scenario). A review counts
    only for the exact target sha, only if it is the latest review for that target.
