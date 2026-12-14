@@ -1120,3 +1120,42 @@
     refname-safety; the spec on `docs/git-native-workflow-refs` still names
     the old review path; and the tray skill registry does not ship
     `skills/workflow`.
+
+- **D78** **The D1 layer and the `wg` client are removed; the git-native
+  workflow is the only collaboration path (executed in v0.18.0, 2026-12-14).**
+  D74 decided the removal, D75 declined the data migration, D76 fixed the
+  namespaces and D77 promoted the helpers and skill. This entry records the
+  removal as executed and its compatibility surface.
+  - **Removed.** `skills/wg/`; the standalone `wg` client and the `wg-test` /
+    `wg-e2e` lanes; the Zig lane's direct-run workaround; the server-side collab
+    aggregation and thin API (`/{owner}/{repo}/api-browser/collab/*`); the SPA
+    collab pages, board and guide; D1-CI; `docs/D1_COLLAB_DESIGN.md`,
+    `docs/BOARD.md` and `.walgit/board.toml`; the tray's `wg` skill.
+  - **Active workflow.** Code on `feat/<id>`, one append-only record on
+    `refs/issues/<id>`, messages on `refs/inboxes/<principal>`, annotations on
+    `refs/notes/*`. Tools: `scripts/work-record.sh`, `scripts/agent-msg.sh`;
+    operator manual `skills/workflow/SKILL.md`. Review is advice; the Leader
+    reads the latest review for the exact target sha and confirms the merge.
+  - **Data retained.** `refs/collab/*` stays as plain Git data: no migration
+    (D75), no deletion, no rewriting. The old data remains cloneable and
+    readable with ordinary git; nothing serves or writes it through an API.
+  - **Config compatibility.** The `maintenance.collab_fold_*` keys are kept for
+    one release as deprecated no-ops so an existing `walgit.toml` boots without
+    edits; removing them is a later, separately verified change.
+  - **Registration fence.** The `/api/v1/principals` endpoint and the Ed25519
+    key registry are removed. Self-service registration (`/_auth/register`) is
+    unchanged, and its owner fence keeps `host/principals/<namespace>` as a
+    **legacy name reservation**: a namespace claimed by an old key registration
+    answers `400` and is not handed to a new caller. Freeing one is an operator
+    action on that bucket object, not an API call.
+  - **Policy capture.** The `{principal}` capture in `policy.json` is retained
+    for `refs/inboxes/{principal}/**`, so each principal can own its inbox; the
+    example in `docs/POLICY.md` uses that pattern.
+  - **Archived docs.** `docs/D1_PROTOCOL.md` and `docs/D1_CI_PROTOCOL.md` are
+    kept with a DEPRECATED banner and removed from the active document map:
+    they document retained `refs/collab/*` data only.
+  - **Breaking changes.** SDK `repo.collab.*`, `repo.ci.artifact`,
+    `refsCollab` and `refStream("collab")`; the `refs/all` `collab` namespace
+    variant (`refs/all` remains); `walgit repo refs … collab`; and the `wg`
+    release assets, installers and packages. The release notes carry the
+    breaking-change list; `docs/RELEASE.md` is owned by the build unit.
