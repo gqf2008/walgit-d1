@@ -31,11 +31,20 @@ VERSION="v1.8.0"
 # Main-class tlc2.TLC and X-Git-Revision
 # 3ebc60cede06482dd9cd5e5718c759a0d95cea3d — the commit the official v1.8.0
 # tag resolves to (the API reports that commit unsigned; the release-asset
-# digest, the manifest and the downloaded bytes agree). A mismatch still fails
+# digest, the manifest and the downloaded bytes agree). On 2026-12-14 the asset
+# rolled again, the second re-pin in two days; the digest below comes from
+# release asset 875969515 (updated 2026-12-13T19:05:05Z) and matches the
+# 4,514,485 downloaded bytes. Its MANIFEST Build-TimeStamp is
+# 2026-12-13T19:00:36.848Z, Implementation-Version "2.0 2026-12-13", Main-class
+# tlc2.TLC and X-Git-Revision 5b5eae3bba8d8c1dffab74cf82f9b3c1c6f4b655 — the
+# commit the official v1.8.0 tag resolves to (the API reports that commit
+# unsigned; the release-asset digest, the manifest and the downloaded bytes
+# agree). A non-rolling pin (a stable release or a vendored jar) is a follow-up,
+# so the next upstream roll is expected, not a surprise. A mismatch still fails
 # closed: inspect MANIFEST.MF, upstream commit history and the release asset
 # digest before changing it. Never accept an unverified replacement
 # automatically.
-SHA256="60f4f0a3d591b159868005c3a00c76859b4cd709a8a7817a414b6e9380f0875f"
+SHA256="a44d1d017b5f3c3c3e55434793e4ab35e740d08f3da2327b4733a184f90ed8b6"
 URL="https://github.com/tlaplus/tlaplus/releases/download/$VERSION/tla2tools.jar"
 
 # `command -v java` alone accepts macOS's /usr/bin/java stub, which exists but
