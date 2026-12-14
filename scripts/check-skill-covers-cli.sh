@@ -45,9 +45,8 @@ commands="$({
     echo "check-skill-covers-cli: no top-level command extracted from \`$bin --help\`" >&2
     exit 2
 }
-# 10 items are extracted today (2 exemptions -> 8 checked; `collab`, `ci` and
-# `principal` are hidden from `--help` since D68, so they are not in the surface
-# this guard can see). The floor is one below the checked count, so an exemption
+# 10 items are extracted today (2 exemptions -> 8 checked). The floor is one
+# below the checked count, so an exemption
 # or two is still fine while a shrunken extraction fails. It is a floor on the
 # *extraction*, never on what the guide may document: a command that disappears
 # from the CLI comes out of this count in the same change.
