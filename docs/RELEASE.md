@@ -70,11 +70,35 @@ The CI workflow posts a **summary comment** on every PR (posted by the `summary`
   Commits, attaches to `gh release`; `workflow_dispatch` runs the same packaging
   path as a signing dry run and skips publication; re-pushing an existing tag
   re-attaches fresh artefacts). One installer per platform, no raw walgit
-  binaries (issue #108). The standalone `wg` client is no longer shipped —
-  it is not part of any package and no per-platform archives or macOS
-  installers are published. Versioning is semantic; milestone `v0.1` is
-  the first release target. A release is also a work unit: create a
-  `refs/issues/<id>` record with the release checklist.
+  binaries (issue #108): the `.deb`, the Windows setup executable and the
+  signed/notarized macOS DMG are the only release artefacts. The standalone
+  `wg` client is no longer shipped — it is not part of any package and no
+  per-platform tarball/zip archives are published. Versioning is semantic;
+  milestone `v0.1` is the first release target. A release is also a work
+  unit: create a `refs/issues/<id>` record with the release checklist.
+- Linux package runtime (`release.yml` Linux leg): the `.deb` targets the
+  Debian/Ubuntu x86_64 family (Ubuntu 22.04+, glibc 2.35). `walgit` and
+  `walgit-server` are built for `x86_64-unknown-linux-musl` and linked
+  statically (no `NEEDED` libc, no ELF interpreter, no `GLIBC_*` version
+  needs), so they are glibc-independent within that package family and
+  independent of the runner's glibc. `walgit-tray` stays glibc-linked on
+  purpose: winit (`x11-dl`, `wayland-sys`) dlopens the desktop's
+  X11/Wayland libraries at runtime, and a musl-static binary resolves
+  `dlopen` to musl's stub ("Dynamic loading not supported"). It is built
+  inside an `ubuntu:22.04` container so the shipped tray requires at most
+  glibc 2.35; it also needs a desktop session with X11 or Wayland and a
+  StatusNotifier host. The `.deb` declares `Depends: libc6, libgcc-s1` for
+  the tray; the two musl binaries use neither library.
+  The release job verifies the staged payload before assembling the `.deb`:
+  `file`/`readelf` assert `walgit` and `walgit-server` are static (no
+  `NEEDED` entries, no `PT_INTERP`, no `GLIBC_*` version needs), both
+  `--version` outputs contain the release version, and the tray's required
+  `GLIBC_*` versions are <= 2.35. After packaging, the job extracts the
+  `.deb` in a fresh `ubuntu:22.04` container, checks its declared deps are
+  present, runs both `--version` commands, and runs the tray with
+  `WALGIT_BOOTSTRAP_ONLY=1` (returns before the winit loop), failing on any
+  non-zero exit. The musl build is release-only (tag / `workflow_dispatch`),
+  not part of the PR fast tier.
 
 - **D67** **Agents are told one interface: MCP. The HTTP API stays, undocumented in SKILL.md
   (2026-11-01, cc-ai-mcp-only-interface).** The host keeps its JSON API (`/{o}/{r}/api/…`) — it is
