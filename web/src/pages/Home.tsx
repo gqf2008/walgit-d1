@@ -6,13 +6,12 @@ import { useI18n } from "../i18n";
 
 /**
  * The site root "/" (redesigned 2026-10-23): one sentence that says what
- * walgit is, a paragraph leading into /SKILL.md, and the two copyable role
- * prompts (leader / worker) that the D59/D62 topology has: the leader files,
- * dispatches, reviews and merges; the worker claims, implements and delivers. The old static model essay moved out — the same story
- * is taught on a repository's live data at /<owner>/<repo>/collab/guide
- * (#41), linked from here when the host has a repository. The host-wide
- * repository index stays the top-nav「仓库」entry (/repos, #59); the CLI
- * cheat sheet is /commands (D61). An empty host shows the install slate.
+ * walgit is, a paragraph leading into /SKILL.md and the git-native workflow
+ * manual (skills/workflow/SKILL.md), and the two copyable role prompts
+ * (leader / worker): the leader seeds the record, dispatches, reviews and
+ * merges; the worker reads the record, implements on feat/<id> and delivers.
+ * The host-wide repository index stays the top-nav「仓库」entry (/repos, #59);
+ * the CLI cheat sheet is /commands. An empty host shows the install slate.
  */
 
 const ROLES = ["leader", "dev"] as const;
@@ -43,11 +42,14 @@ export function HomeBody({ live }: { live: { owner: string; repo: string } | nul
           <a href="/SKILL.md">SKILL.md</a>
           {t("home.skill.para.post")}{" "}
           <code className="mono">/commands</code>
-          {t("home.skill.para.commands")}
+          {t("home.skill.para.commands")}{" "}
+          {t("home.skill.para.workflow")}
+          <code className="mono">skills/workflow/SKILL.md</code>
+          {t("home.skill.para.workflowPost")}
         </p>
         {live && (
           <div className="model-live">
-            <a className="btn btn-primary" href={`/${live.owner}/${live.repo}/collab/guide`}>
+            <a className="btn btn-primary" href={`/${live.owner}/${live.repo}/issues`}>
               {t("home.live")}
             </a>
           </div>

@@ -3,13 +3,14 @@ import { Box } from "../components/Layout";
 import { useI18n } from "../i18n";
 
 /**
- * 「命令速查」(/commands, D61): the agent-facing CLI cheat sheet, rendered in
- * the product so it is always one click away. Data-free: it is a projection of
- * the CLI surface, not of any repository. Every command block copies on click
- * (clipboard first; selection as the fallback).
+ * 「命令速查」(/commands): the agent-facing cheat sheet for the git-native
+ * workflow, rendered in the product so it is always one click away. Data-free:
+ * it is a projection of the helpers and plain git, not of any repository. Every
+ * command block copies on click (clipboard first; selection as the fallback).
  *
- * Update it with the CLI in the same change when a listed command changes; the
- * normative text stays in web/SKILL.md §0a–§0e and skills/walgit/SKILL.md §5.
+ * Update it with the workflow in the same change when a listed command changes;
+ * the normative text stays in skills/workflow/SKILL.md and
+ * docs/WORKFLOW_GIT_NATIVE.md.
  */
 
 function CommandRow({ cmd, note }: { cmd: string; note?: string }) {
@@ -97,75 +98,73 @@ export function CommandsPage() {
       </Box>
 
       <Section title={t("cmds.s1.t")} lead={t("cmds.s1.lead")}>
-        <CommandRow cmd="git for-each-ref refs/collab/meta/principals" />
         <CommandRow
-          cmd='wg collab join --repo "$checkout" --principal <proj>-worker-2 --push origin'
-          note={t("cmds.s1.join")}
+          cmd="git config --add remote.origin.fetch '+refs/issues/*:refs/remotes/origin/issues/*'"
+          note={t("cmds.s1.fetchIssues")}
         />
-        <CommandRow cmd="git fetch origin '+refs/collab/inbox/*:refs/collab/inbox/*' '+refs/collab/meta/*:refs/collab/meta/*'" />
-        <CommandRow cmd="wg collab board" note={t("cmds.s1.board")} />
+        <CommandRow
+          cmd="git config --add remote.origin.fetch '+refs/inboxes/*:refs/remotes/origin/inboxes/*'"
+          note={t("cmds.s1.fetchInboxes")}
+        />
+        <CommandRow cmd="git fetch origin" />
+        <CommandRow cmd="git ls-remote origin 'refs/issues/*' 'refs/inboxes/*'" note={t("cmds.s1.ls")} />
       </Section>
 
       <Section title={t("cmds.s2.t")} lead={t("cmds.s2.lead")}>
-        <CommandRow cmd="wg collab board" note={t("cmds.s2.board")} />
-        <CommandRow cmd="wg collab thread <id>" note={t("cmds.s2.thread")} />
-        <CommandRow cmd="wg collab thread-heads" />
-        <CommandRow cmd="wg collab pr <id>" note={t("cmds.s2.pr")} />
-        <CommandRow cmd="wg collab report --remote origin" note={t("cmds.s2.report")} />
-        <CommandRow cmd="wg collab ls" />
+        <CommandRow
+          cmd="scripts/work-record.sh append w-01 card --body '<title + acceptance>' --from 'leader <leader@example.com>' --push origin"
+          note={t("cmds.s2.card")}
+        />
+        <CommandRow cmd="git fetch origin" />
+        <CommandRow cmd="git switch -c feat/w-01 origin/main" note={t("cmds.s2.branch")} />
       </Section>
 
       <Section title={t("cmds.s3.t")} lead={t("cmds.s3.lead")}>
         <CommandRow
-          cmd='wg collab claim --id <card> --worktree <wt> --branch <br> --work "<plan>" --session <id> --push origin'
-          note={t("cmds.s3.claim")}
+          cmd="scripts/work-record.sh append w-01 design --file design.md --push origin"
+          note={t("cmds.s3.design")}
         />
-        <div className="cmds-table-wrap">
-          <table className="cmds-table">
-            <thead>
-              <tr>
-                <th>{t("cmds.s3.exit.col1")}</th>
-                <th>{t("cmds.s3.exit.col2")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>
-                  <code className="mono">0</code>
-                </td>
-                <td>{t("cmds.s3.exit0")}</td>
-              </tr>
-              <tr>
-                <td>
-                  <code className="mono">2</code>
-                </td>
-                <td>{t("cmds.s3.exit2")}</td>
-              </tr>
-              <tr>
-                <td>
-                  <code className="mono">1</code>
-                </td>
-                <td>{t("cmds.s3.exit1")}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p className="cmds-note">{t("cmds.s3.entries")}</p>
-        <CommandRow cmd={`wg collab entry --kind issue --id <thread> --body '{"title":"…","body":"…"}' --push origin`} />
-        <CommandRow cmd={`wg collab entry --kind comment --id <thread> --parent <oid> --body '{"note":"…"}' --push origin`} />
         <CommandRow
-          cmd={`wg collab entry --kind patch --id <thread> --parent <oid> --base refs/heads/main --head refs/heads/<br> --body '{"note":"…"}' --push origin`}
+          cmd="scripts/work-record.sh append w-01 verify --body '<evidence>' --push origin"
+          note={t("cmds.s3.verify")}
+        />
+        <CommandRow
+          cmd="scripts/work-record.sh append w-01 review --target <sha> --decision approve --stage verify --from 'reviewer <reviewer@example.com>' --push origin"
           note={t("cmds.s3.review")}
         />
         <CommandRow
-          cmd={`wg collab entry --kind status --id <card> --parent <oid> --body '{"status":"needs-review","owner":"<p>","worktree":"<wt>","branch":"<br>"}' --push origin`}
-          note={t("cmds.s3.close")}
+          cmd="scripts/work-record.sh append w-01 accept --body 'Merged as <sha>.' --push origin"
+          note={t("cmds.s3.accept")}
         />
-        <CommandRow cmd="wg collab gc --actor <principal> --push origin [--truncate]" note={t("cmds.s3.gc")} />
       </Section>
 
       <Section title={t("cmds.s4.t")} lead={t("cmds.s4.lead")}>
-        <CommandRow cmd="walgit repo refs <owner/repo> [branches|tags|all|collab]" />
+        <CommandRow cmd="git fetch origin" />
+        <CommandRow cmd="git switch -c feat/w-01 --track origin/feat/w-01" note={t("cmds.s4.track")} />
+        <CommandRow cmd="git merge origin/main" note={t("cmds.s4.mergeMain")} />
+        <CommandRow cmd="git push origin feat/w-01" />
+        <CommandRow cmd="git switch main && git pull --ff-only" />
+        <CommandRow cmd="git merge --ff-only <final-tip>" note={t("cmds.s4.ff")} />
+        <CommandRow cmd="git push origin main" />
+      </Section>
+
+      <Section title={t("cmds.s5.t")} lead={t("cmds.s5.lead")}>
+        <CommandRow
+          cmd="scripts/agent-msg.sh send bob --subject 'review request for w-01' --body '…' --from 'alice <alice@example.com>' --push origin"
+          note={t("cmds.s5.send")}
+        />
+        <CommandRow cmd="scripts/agent-msg.sh read bob --n 20" note={t("cmds.s5.read")} />
+      </Section>
+
+      <Section title={t("cmds.s6.t")} lead={t("cmds.s6.lead")}>
+        <CommandRow cmd="scripts/work-record.sh log w-01" />
+        <CommandRow cmd="git log --format='%h %s%n%(trailers)' refs/remotes/origin/issues/w-01" />
+        <CommandRow cmd="git show refs/remotes/origin/issues/w-01:design.md" />
+        <CommandRow cmd="git log --format='%h %s%n%b' refs/remotes/origin/inboxes/bob" />
+      </Section>
+
+      <Section title={t("cmds.s7.t")} lead={t("cmds.s7.lead")}>
+        <CommandRow cmd="walgit repo refs <owner/repo> [branches|tags|all]" />
         <CommandRow cmd="walgit repo resolve <owner/repo> <rev>" />
         <CommandRow cmd="walgit repo tree <owner/repo> <rev> [path]" />
         <CommandRow cmd="walgit repo blob <owner/repo> <rev> <path> [--raw]" />
@@ -176,40 +175,7 @@ export function CommandsPage() {
         <CommandRow cmd="walgit repo blame <owner/repo> <rev> <path>" />
         <CommandRow cmd="walgit repo archive <owner/repo> <rev> [--out FILE]" />
         <CommandRow cmd="walgit repo overview <owner/repo>" />
-        <CommandRow cmd="walgit repo owners [<owner>]" note={t("cmds.s4.owners")} />
-      </Section>
-
-      <Section title={t("cmds.s5.t")} lead={t("cmds.s5.lead")}>
-        <CommandRow
-          cmd='wg collab watch --repo "$checkout" --remote origin --interval 10 --exec /path/watch-hook.sh'
-          note={t("cmds.s5.hook")}
-        />
-        <CommandRow
-          cmd='wg collab watch --once --repo "$checkout" --remote origin --exec /path/watch-hook.sh'
-          note={t("cmds.s5.once")}
-        />
-        <CommandRow
-          cmd='claude mcp add --transport stdio walgit -- wg mcp --repo "$checkout" --remote origin'
-          note={t("cmds.s5.mcp")}
-        />
-        <CommandRow cmd="walgit://collab/board  ·  walgit://collab/thread/<id>" note={t("cmds.s5.uris")} />
-      </Section>
-
-      <Section title={t("cmds.s6.t")} lead={t("cmds.s6.lead")}>
-        <CommandRow cmd="wg ci validate" />
-        <CommandRow cmd="wg ci run" note={t("cmds.s6.run")} />
-        <CommandRow cmd="wg ci status" />
-        <CommandRow cmd="wg ci log [<run>]" />
-        <CommandRow cmd="wg ci artifacts [<run>] --out <dir>" note={t("cmds.s6.artifacts")} />
-      </Section>
-
-      <Section title={t("cmds.s7.t")} lead={t("cmds.s7.lead")}>
-        <CommandRow cmd="walgit wal head <owner/repo>" />
-        <CommandRow cmd="walgit wal ls <owner/repo>" />
-        <CommandRow cmd="walgit wal show <owner/repo> <seq>" />
-        <CommandRow cmd="walgit repo tasks <owner/repo> --follow <id>" />
-        <CommandRow cmd="walgit repo ops <owner/repo>" />
-        <CommandRow cmd="walgit repo op-start <owner/repo> <op> --arg k=v" note={t("cmds.s7.global")} />
+        <CommandRow cmd="walgit repo owners [<owner>]" note={t("cmds.s7.owners")} />
       </Section>
 
       <div className="pad muted">{t("cmds.footer")}</div>

@@ -28,14 +28,6 @@ export type {
   OpEvent,
   RepoSummary,
   Me,
-  CollabReport,
-  CollabThread,
-  CollabEntryRef,
-  CollabPr,
-  CollabMergeEval,
-  CollabBoard,
-  CollabBoardColumn,
-  CollabBoardCard,
 } from "../sdk/repos";
 import type { RefInfo, OpEvent, OpSpec, OpRecord, Tasks } from "../sdk/repos";
 export type { SettingsDescribe, SettingsValidation, SettingsHistory, StrategyInfo, SettingsField, Policy, PolicyValidation, PolicyDryRun, RepoSettings } from "../sdk/repos";
@@ -141,7 +133,7 @@ export const api = {
   commits: (repo: string, sha: string, path: string, skip: number, n?: number) => authRedirect(client.repo(repo).commits({ ref: sha, path, skip, n })),
   commit: (repo: string, sha: string) => authRedirect(client.repo(repo).commit(sha)),
   overview: (repo: string) => authRedirect(client.repo(repo).overview() as unknown as Promise<Overview>),
-  /** Who am I (principal + write + admin + anonymous) — D1 collab identity. */
+  /** Who am I (principal + write + admin + anonymous). */
   me: () => authRedirect(client.me()),
   /**
    * #127: the admin storage surface. **No authRedirect**: a 401 here is an
@@ -178,27 +170,6 @@ export const api = {
   /** D24 settings + policy (Settings tab). Writes are never cached. */
   settings: (repo: string) => client.repo(repo).settings,
   policy: (repo: string) => client.repo(repo).policy,
-  /** D1 collaboration layer: aggregation read views + the thin-API write. */
-  collab: (repo: string) => ({
-    report: () => authRedirect(client.repo(repo).collab.report()),
-    thread: (id: string) => authRedirect(client.repo(repo).collab.thread(id)),
-    board: () => authRedirect(client.repo(repo).collab.board()),
-    post: (entry: Record<string, unknown>) => authRedirect(client.repo(repo).collab.post(entry), { write: true }),
-    registerPrincipal: (principal: string, publicKey: string) =>
-      authRedirect(client.repo(repo).collab.registerPrincipal({ principal, publicKey }), { write: true }),
-  }),
-  /** Build a signed collab entry (SDK canonical form + caller's Ed25519 sign)
-      ready for `collab.post` — the browser write path. */
-  collabBuildEntry: (repo: string, input: {
-    principal: string;
-    kind: "issue" | "comment" | "patch" | "review" | "status" | "merge_result";
-    id: string;
-    actor: string;
-    parent: string;
-    refs?: { base?: string; head?: string };
-    body: Record<string, unknown>;
-    sign: (canonical: string) => Promise<string>;
-  }) => client.repo(repo).collab.buildEntry(input),
   /** Clone/setup recipes rendered by the server (`setup::Recipes`) — one source of truth. */
   setupRecipes: async (repo?: string): Promise<SetupRecipes> => {
     const u = repo ? `/services/setup.json?repo=${enc(repo)}` : "/services/setup.json";
@@ -323,12 +294,10 @@ export function runOp(
  * Streaming form of `refList` (API.md §refs: `Accept: text/event-stream` →
  * `event: ref` per match, `event: done` with `{more}`): the picker paints
  * matches as the server finds them instead of waiting for the whole page.
- * `collab` streams the D1 namespace — the board page reopens it as its live
- * change signal (refs-level reads are cheap, docs/D1_PROTOCOL.md §11).
  */
 export function refListStream(
   repo: string,
-  kind: "branches" | "tags" | "collab",
+  kind: "branches" | "tags" | "all",
   q: { q?: string; prefix?: string; after?: string; n?: number },
   onRef: (r: RefInfo) => void,
   signal?: AbortSignal,
