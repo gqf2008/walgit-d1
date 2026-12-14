@@ -10,12 +10,12 @@ function assertNoUnsafe(hrefs: (string | null)[]) {
 }
 
 /**
- * The renderer's security boundary (issue #112): entry prose is untrusted
- * (any actor's signed entries), so the markdown pipeline must hold against
- * XSS-shaped input. These cases lock react-markdown's defaults: raw HTML is
- * never parsed, and URLs are protocol-filtered.
+ * The renderer's security boundary (issue #112): pushed repository content
+ * (a README or a Markdown blob) is untrusted, so the markdown pipeline must
+ * hold against XSS-shaped input. These cases lock react-markdown's defaults:
+ * raw HTML is never parsed, and URLs are protocol-filtered.
  */
-describe("MarkdownRenderer (untrusted entry prose — XSS boundary)", () => {
+describe("MarkdownRenderer (untrusted pushed markdown — XSS boundary)", () => {
   it("renders common markdown", () => {
     const { container } = render(<MarkdownRenderer source={"**bold** and [link](https://x.example)"} />);
     expect(container.querySelector("strong")?.textContent).toBe("bold");
