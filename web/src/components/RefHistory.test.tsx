@@ -13,9 +13,9 @@ const fixture = vi.hoisted(() => ({
       author_date: "2026-12-11T11:20:00Z",
       committer: "alice",
       commit_date: "2026-12-11T11:20:00Z",
-      subject: "implement(w-01): pin the manifest",
+      subject: "card(w-01): pin the manifest",
       body: "",
-      trailers: [{ key: "Stage", value: "implement" }],
+      trailers: [{ key: "Stage", value: "card" }],
     },
   ],
 }));
@@ -32,6 +32,6 @@ describe("RefHistory", () => {
         <RefHistory repo="o/r" refName="refs/issues/w-01" />
       </MemoryRouter>,
     );
-    expect(screen.getByText("implement(w-01): pin the manifest")).toBeTruthy();
+    expect(screen.getByText("card(w-01): pin the manifest")).toBeTruthy();
   });
 });

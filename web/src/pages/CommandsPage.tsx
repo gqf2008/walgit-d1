@@ -128,7 +128,7 @@ export function CommandsPage() {
           note={t("cmds.s3.verify")}
         />
         <CommandRow
-          cmd="scripts/work-record.sh append w-01 review --target <sha> --decision approve --stage verify --from 'reviewer <reviewer@example.com>' --push origin"
+          cmd="scripts/work-record.sh append w-01 review --body '<findings>' --target <sha> --decision approve --stage verify --from 'reviewer <reviewer@example.com>' --push origin"
           note={t("cmds.s3.review")}
         />
         <CommandRow
