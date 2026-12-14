@@ -17,6 +17,11 @@ describe("Home (2026-10-23 redesign)", () => {
     expect(skill.closest("a")?.getAttribute("href")).toBe("/SKILL.md");
   });
 
+  it("points at the git-native workflow manual", () => {
+    render(<HomeBody live={null} />);
+    expect(screen.getByText("skills/workflow/SKILL.md")).toBeTruthy();
+  });
+
   it("renders the two role prompts with copyable bodies", () => {
     render(<HomeBody live={{ owner: "acme", repo: "r2demo" }} />);
     expect(screen.getByText("home.roles.t")).toBeTruthy();
@@ -29,9 +34,9 @@ describe("Home (2026-10-23 redesign)", () => {
     for (const gone of ["reviewer", "tester", "devops", "acceptance"]) {
       expect(screen.queryByText(`home.role.${gone}.t`)).toBeNull();
     }
-    // Live link to the first repo's collab guide when the host has a repo.
+    // Live link to the first repo's work record (Issues) when the host has a repo.
     expect(screen.getByText("home.live").closest("a")?.getAttribute("href")).toBe(
-      "/acme/r2demo/collab/guide",
+      "/acme/r2demo/issues",
     );
   });
 });
