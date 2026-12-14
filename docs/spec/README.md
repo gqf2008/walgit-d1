@@ -153,15 +153,18 @@ to [`faafd1753ce53f89ea378419a697cfd2c905f3b7`](https://github.com/tlaplus/tlapl
 whose GitHub commit signature was verified; it was 58 commits ahead of and zero behind the previous
 `2ef2af8` revision.
 
-The pin current as of 2026-12-13 is
-`60f4f0a3d591b159868005c3a00c76859b4cd709a8a7817a414b6e9380f0875f`, from the
+The pin current as of 2026-12-14 is
+`a44d1d017b5f3c3c3e55434793e4ab35e740d08f3da2327b4733a184f90ed8b6`, from the
 [release asset digest](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) for official asset
-871557598. It matches the 4,514,483 downloaded bytes and the jar manifest
-(`Build-TimeStamp: 2026-12-12T19:48:19.720Z`, `Implementation-Version: "2.0 2026-12-12"`,
-`Main-class: tlc2.TLC`, `X-Git-Revision: 3ebc60cede06482dd9cd5e5718c759a0d95cea3d`). The official
+875969515 (updated 2026-12-13T19:05:05Z); the 2026-12-13 pin from asset 871557598 has since rolled.
+It matches the 4,514,485 downloaded bytes and the jar manifest
+(`Build-TimeStamp: 2026-12-13T19:00:36.848Z`, `Implementation-Version: "2.0 2026-12-13"`,
+`Main-class: tlc2.TLC`, `X-Git-Revision: 5b5eae3bba8d8c1dffab74cf82f9b3c1c6f4b655`). The official
 `v1.8.0` tag resolves to
-[`3ebc60cede06482dd9cd5e5718c759a0d95cea3d`](https://github.com/tlaplus/tlaplus/commit/3ebc60cede06482dd9cd5e5718c759a0d95cea3d);
-the GitHub API reports that commit unsigned, so no signature verification is claimed. The first-batch
+[`5b5eae3bba8d8c1dffab74cf82f9b3c1c6f4b655`](https://github.com/tlaplus/tlaplus/commit/5b5eae3bba8d8c1dffab74cf82f9b3c1c6f4b655);
+the GitHub API reports that commit unsigned, so no signature verification is claimed. This is the
+second re-pin in two days: the tag is rolling, and a non-rolling pin (a stable release or a vendored
+jar) is a follow-up, so the next upstream roll is expected rather than a surprise. The first-batch
 matrix arms must be rerun after this re-pin; the remaining arms are exercised by `just spec` /
 `just spec-full` and are not claimed green by this document. This tag is rolling. A changed asset must
 fail checksum verification until provenance is reviewed and checks rerun.
