@@ -105,7 +105,6 @@ function crumbFor(pathname: string, full: string): { section: string; sub?: stri
     case "notes":
     case "settings":
     case "wal":
-    case "collab":
       return { section: head };
     default:
       return { section: "code" };
@@ -115,9 +114,8 @@ function crumbFor(pathname: string, full: string): { section: string; sub?: stri
 /** Repo shell. The header (breadcrumb, Clone, tabs) is static and paints at
  * once; only the body waits (Suspense skeleton) for the `refs` request, and
  * page navigations inside the repo keep the shell while the next page loads.
- * Per the approved design (§9): Issues replaces the Collab tab, Issues and
- * Inbox carry count badges, the bar shows owner / repo / section and the
- * read-only badge. The /collab route itself stays reachable by URL. */
+ * Per the approved design (§9): Issues and Inbox carry count badges, the bar
+ * shows owner / repo / section and the read-only badge. */
 export function RepoLayout() {
   const { t } = useI18n();
   const { owner = "", repo = "" } = useParams();
@@ -134,8 +132,7 @@ export function RepoLayout() {
   const inboxActive = pathname === `/${full}/inbox` || pathname.startsWith(`/${full}/inbox/`);
   const commitsActive = /\/commits?(\/|$)/.test(pathname) || /\/commit\//.test(pathname);
   const settingsActive = pathname.endsWith("/settings");
-  const collabActive = pathname === `/${full}/collab` || pathname.startsWith(`/${full}/collab/`);
-  const other = pathname.endsWith("/wal") || collabActive || pathname === `/${full}/notes`;
+  const other = pathname.endsWith("/wal") || pathname === `/${full}/notes`;
   const codeActive = !issuesActive && !inboxActive && !commitsActive && !settingsActive && !other;
 
   const { section, sub } = crumbFor(pathname, full);

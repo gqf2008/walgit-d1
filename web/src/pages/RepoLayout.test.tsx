@@ -43,13 +43,11 @@ function renderRepo(path = "/o/r", overrides: Record<string, unknown> = {}) {
 }
 
 describe("RepoLayout", () => {
-  it("replaces the Collab tab with Issues and badges Issues/Inbox counts", () => {
+  it("shows the Code/Commits/Issues/Inbox/Settings tabs and badges Issues/Inbox counts", () => {
     renderRepo();
     for (const label of ["tab.code", "tab.commits", "tab.issues", "tab.inbox", "tab.settings"]) {
       expect(screen.getByText(label)).toBeTruthy();
     }
-    // The Collab tab is gone (the route itself stays reachable by URL).
-    expect(screen.queryByText("tab.collab")).toBeNull();
     expect(screen.getByText("tab.issues").closest("a")?.getAttribute("href")).toBe("/o/r/issues");
     expect(screen.getByText("tab.inbox").closest("a")?.getAttribute("href")).toBe("/o/r/inbox");
     // count badges
@@ -67,14 +65,15 @@ describe("RepoLayout", () => {
     expect(screen.getByText("—")).toBeTruthy();
   });
 
-  it("keeps the Code tab active for a repo whose name contains \"collab\"", () => {
-    renderRepo("/o/collab-tools");
+  it("keeps the Code tab active for a repo whose name contains a section word", () => {
+    renderRepo("/o/issues-tools");
     expect(screen.getByText("tab.code").closest("a")?.className).toContain("active");
   });
 
-  it("activates no tab on the /collab route itself (it is not a tab)", () => {
-    renderRepo("/o/r/collab");
-    for (const label of ["tab.code", "tab.commits", "tab.issues", "tab.inbox", "tab.settings"]) {
+  it("activates the Issues tab on an issue record route", () => {
+    renderRepo("/o/r/issues/w-01");
+    expect(screen.getByText("tab.issues").closest("a")?.className).toContain("active");
+    for (const label of ["tab.code", "tab.commits", "tab.inbox", "tab.settings"]) {
       expect(screen.getByText(label).closest("a")?.className).not.toContain("active");
     }
   });
