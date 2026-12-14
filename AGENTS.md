@@ -1,7 +1,7 @@
 # AGENTS.md — 通用协作框架 + 本仓项目章程入口
 
 > **先读 [`docs/CHARTER.md`](docs/CHARTER.md)** —— 那是本仓库的项目协作章程
-> （角色、派工、验收门禁、tracker 约定、D1–D78 决定链的引用）。本文件是通用
+> （角色、派工、验收门禁、tracker 约定、D1–D79 决定链的引用）。本文件是通用
 > 协作框架；两者冲突时以 `docs/CHARTER.md` 与全局规则（`~/.claude/CLAUDE.md`、
 > `~/.agents/rules/`）为准，安全、授权、删除类规则以全局最高。
 
@@ -236,4 +236,4 @@ just web-test        # SPA 改动时；另跑 just web-build
 
 见 [`docs/CHARTER.md`](docs/CHARTER.md) §10（一个事实一个家）。快速入口：
 `GOAL.md`（为什么）→ `docs/ARCHITECTURE.md`（是什么）→ `docs/CHARTER.md`
-（怎么协作）→ `docs/DECISIONS.md`（为什么是这样，D1–D78，append-only）。
+（怎么协作）→ `docs/DECISIONS.md`（为什么是这样，D1–D79，append-only）。

@@ -14,7 +14,7 @@ refinement proof and not as certification of any deployment**.
 
 Run `just spec` for the matrix plus the bounded reference and its old-value negative control. Use
 `just spec-fragments` to omit those two reference runs, or `just spec-full` to add larger reference arms.
-Requirements: Java 11 or newer (CI uses 21), Bash, ripgrep, curl and a SHA-256 utility (`sha256sum` or
+Requirements: Java 11 or newer, Bash, ripgrep, curl and a SHA-256 utility (`sha256sum` or
 `shasum`). GNU `timeout` is optional: `scripts/run-spec.sh` uses GNU `timeout`/`gtimeout` when present and
 otherwise runs its own bounded watchdog. A non-GNU `timeout` — Windows' `timeout.exe` under Git Bash is the
 one to know — is ignored rather than invoked. Defaults are two JVM jobs, two workers and 2 GiB heap per job
