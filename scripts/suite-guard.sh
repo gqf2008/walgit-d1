@@ -3,10 +3,10 @@
 # every crate by issue #141. The filesystem is the truth, the justfile is the
 # claim: every crates/*/tests/*.rs must sit in an execution lane, or the run
 # that forgot it goes red here instead of the suite silently never running
-# (the walgit-cli ci_e2e/collab_e2e orphanage #140's audit found on disk).
-# walgit-cli has no integration suites: its collab/principal/ci command
-# families left the Rust CLI, so a suite that reappears under walgit-cli is
-# caught by the crate branch below rather than a lane of its own.
+# (the orphaned walgit-cli suites issue #140's audit found on disk).
+# walgit-cli has no integration suites: its D1 command families were removed
+# in D78, so a suite that reappears under walgit-cli is caught by the crate
+# branch below rather than a lane of its own.
 #
 # Lanes (all defined once, in the justfile; CI consumes them):
 #   walgit-server  SERVER_TESTS, run by test-server-integration

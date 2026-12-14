@@ -1479,8 +1479,8 @@ impl Config {
             // is the one channel that always reaches the operator.
             eprintln!(
                 "walgit: warning: ignoring the [mcp] section: this build no longer serves an \
-                 MCP endpoint (D72). Repository reads go through git; collaboration goes \
-                 through `wg mcp`. Delete the section from walgit.toml."
+                 MCP endpoint (D72). Repository reads and work records go through git. \
+                 Delete the section from walgit.toml."
             );
         }
         Ok(cfg)
@@ -1643,13 +1643,13 @@ impl Config {
             (Some(_), Some(key)) => anyhow::ensure!(
                 key.is_file(),
                 "maintenance.collab_fold_key must name a readable file (the 32-byte hex Ed25519 \
-                 seed `wg collab join` writes); it holds the fold principal's private key"
+                 seed of the retired D1 fold identity); it holds the fold principal's private key"
             ),
             (None, None) => {}
             _ => anyhow::bail!(
                 "maintenance.collab_fold_principal and maintenance.collab_fold_key must be set \
-                 together (the maintainer folds the collab inbox only as a registered principal \
-                 whose seed it holds; with neither, folding stays a manual `wg collab gc`)"
+                 together (the retired D1 fold acted as a registered principal whose seed it \
+                 held; with neither, no fold identity is configured)"
             ),
         }
         // #130 added these socket bounds; #135 pins their floor: `0s` is not

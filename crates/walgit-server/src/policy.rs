@@ -830,8 +830,8 @@ fn deny_reason(
 /// the placeholder matched a segment); `None` when it did not.
 ///
 /// `{principal}` matches exactly one non-empty path segment between the
-/// pattern's prefix and suffix, e.g. `refs/collab/inbox/{principal}/**` on
-/// `refs/collab/inbox/alice/123` captures `alice`. That is what lets one rule
+/// pattern's prefix and suffix, e.g. `refs/inboxes/{principal}/**` on
+/// `refs/inboxes/alice/123` captures `alice`. That is what lets one rule
 /// say "every inbox, bypass its own owner" (`bypass: ["{principal}"]`).
 #[allow(
     clippy::option_option,
@@ -1205,24 +1205,24 @@ mod tests {
     #[test]
     fn principal_placeholder_captures_one_segment() {
         assert_eq!(
-            ref_pattern_capture("refs/collab/inbox/{principal}/**", "refs/collab/inbox/alice/123"),
+            ref_pattern_capture("refs/inboxes/{principal}/**", "refs/inboxes/alice/123"),
             Some(Some("alice".to_string()))
         );
         assert_eq!(
-            ref_pattern_capture("refs/collab/inbox/{principal}/*", "refs/collab/inbox/bob/x"),
+            ref_pattern_capture("refs/inboxes/{principal}/*", "refs/inboxes/bob/x"),
             Some(Some("bob".to_string()))
         );
         assert_eq!(
-            ref_pattern_capture("refs/collab/inbox/{principal}/**", "refs/collab/inbox/"),
+            ref_pattern_capture("refs/inboxes/{principal}/**", "refs/inboxes/"),
             None,
             "an empty segment is not a capture"
         );
         assert_eq!(
-            ref_pattern_capture("refs/collab/inbox/{principal}/**", "refs/heads/main"),
+            ref_pattern_capture("refs/inboxes/{principal}/**", "refs/heads/main"),
             None
         );
         assert_eq!(
-            ref_pattern_capture("refs/collab/inbox/x{principal}/**", "refs/collab/inbox/xalice/1"),
+            ref_pattern_capture("refs/inboxes/x{principal}/**", "refs/inboxes/xalice/1"),
             None,
             "the placeholder must be a whole segment"
         );
@@ -1239,18 +1239,18 @@ mod tests {
           "version": 1,
           "rules": [{
             "name": "inbox-owner-only",
-            "match": { "refs": ["refs/collab/inbox/{principal}/**"] },
+            "match": { "refs": ["refs/inboxes/{principal}/**"] },
             "effect": { "protect": { "restricts": ["create", "update", "delete"], "bypass": ["{principal}"] } }
           }]
         }"#,
         )
         .unwrap();
-        let own = txn(vec![upd("refs/collab/inbox/alice/x", "", "aaa")], false);
+        let own = txn(vec![upd("refs/inboxes/alice/x", "", "aaa")], false);
         assert!(
             evaluate(&p, "alice", &own, |_| false).per_ref[0].1.is_ok(),
             "the captured owner may write their inbox"
         );
-        let foreign = txn(vec![upd("refs/collab/inbox/alice/y", "", "bbb")], false);
+        let foreign = txn(vec![upd("refs/inboxes/alice/y", "", "bbb")], false);
         assert!(
             evaluate(&p, "bob", &foreign, |_| false).per_ref[0].1.is_err(),
             "a principal other than the captured owner is denied"
@@ -1265,24 +1265,24 @@ mod tests {
     #[test]
     fn principal_placeholder_must_be_a_whole_segment() {
         let bad = [
-            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/collab/inbox/x{principal}/**"]},"effect":{"protect":{"bypass":["{principal}"]}}}]}"#,
-            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/collab/inbox/{principal}x/**"]},"effect":{"protect":{"bypass":["{principal}"]}}}]}"#,
-            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/collab/inbox/{principal}/{principal}/**"]},"effect":{"protect":{"bypass":["{principal}"]}}}]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/inboxes/x{principal}/**"]},"effect":{"protect":{"bypass":["{principal}"]}}}]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/inboxes/{principal}x/**"]},"effect":{"protect":{"bypass":["{principal}"]}}}]}"#,
+            r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/inboxes/{principal}/{principal}/**"]},"effect":{"protect":{"bypass":["{principal}"]}}}]}"#,
         ];
         for doc in bad {
             assert!(parse_bytes(doc.as_bytes()).is_err(), "must reject: {doc}");
         }
-        let ok = r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/collab/inbox/{principal}/**"]},"effect":{"protect":{"bypass":["{principal}"]}}}]}"#;
+        let ok = r#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/inboxes/{principal}/**"]},"effect":{"protect":{"bypass":["{principal}"]}}}]}"#;
         assert!(parse_bytes(ok.as_bytes()).is_ok());
     }
 
     #[test]
     fn captured_owner_match_is_case_insensitive() {
         let p = parse_bytes(
-            br#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/collab/inbox/{principal}/**"]},"effect":{"protect":{"restricts":["create"],"bypass":["{principal}"]}}}]}"#,
+            br#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/inboxes/{principal}/**"]},"effect":{"protect":{"restricts":["create"],"bypass":["{principal}"]}}}]}"#,
         )
         .unwrap();
-        let t = txn(vec![upd("refs/collab/inbox/alice/x", "", "aaa")], false);
+        let t = txn(vec![upd("refs/inboxes/alice/x", "", "aaa")], false);
         assert!(
             evaluate(&p, "Alice", &t, |_| false).per_ref[0].1.is_ok(),
             "actor specs are case-insensitive; the captured-owner compare matches too"
@@ -1475,12 +1475,12 @@ mod tests {
     #[test]
     fn principal_relative_bypass_honours_sibling_exclusions() {
         let p = parse_bytes(
-            br#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/collab/inbox/{principal}/**"]},"effect":{"protect":{"restricts":["create"],"bypass":["{principal}","^alice"]}}}]}"#,
+            br#"{"version":1,"rules":[{"name":"x","match":{"refs":["refs/inboxes/{principal}/**"]},"effect":{"protect":{"restricts":["create"],"bypass":["{principal}","^alice"]}}}]}"#,
         )
         .unwrap();
         // alice owns the captured segment, but the explicit `^alice` exclusion
         // still wins: `{principal}` must intersect with the rest of the list.
-        let t = txn(vec![upd("refs/collab/inbox/alice/x", "", "aaa")], false);
+        let t = txn(vec![upd("refs/inboxes/alice/x", "", "aaa")], false);
         assert!(
             evaluate(&p, "alice", &t, |_| false).per_ref[0].1.is_err(),
             "{{principal}} must not short-circuit a sibling exclusion"
@@ -1489,7 +1489,7 @@ mod tests {
         // No capture on a ref outside the pattern: `{principal}` admits nobody,
         // so an exact principal is not bypassed by it.
         let p2 = parse_bytes(
-            br#"{"version":1,"rules":[{"name":"y","match":{"refs":["refs/collab/inbox/{principal}/**","refs/heads/main"]},"effect":{"protect":{"restricts":["update"],"bypass":["{principal}"]}}}]}"#,
+            br#"{"version":1,"rules":[{"name":"y","match":{"refs":["refs/inboxes/{principal}/**","refs/heads/main"]},"effect":{"protect":{"restricts":["update"],"bypass":["{principal}"]}}}]}"#,
         )
         .unwrap();
         let main = txn(vec![upd("refs/heads/main", "aaa", "bbb")], false);
