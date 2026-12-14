@@ -108,33 +108,6 @@ SERVER_TESTS := "--test web_api --test web_ui --test api_v1 --test static_http -
 # the file — only files that genuinely are not suites belong on it.
 SERVER_TEST_EXEMPT := "harness e2e sim"
 
-# The wg client (D69/D70): the collaboration command families left walgit for
-# the standalone Zig module, and the retired Rust collab/ci/principal command
-# families went with them. wg's lanes are its own: zig unit/golden tests in the
-# module, and the script e2e over real git transport (register → push →
-# second checkout aggregates → claim convergence → gc fold equality; the MCP
-# subscription segment; when a still-collab-capable walgit binary is present it
-# cross-checks the board hash against the Rust aggregation; when
-# WALGIT_SERVER_BIN (or a target binary) is present it compares wg mcp's
-# answers with the host's api-browser/collab/* aggregations). The zig toolchain
-# pins 0.17.0 (wg/build.zig.zon).
-wg-test:
-    # Build the test artifact as a standalone binary and run it directly: Zig
-    # 0.17's `zig build test` runner deadlocks on this host (zero output, the
-    # step never returns), so the gate avoids it. `zig build test-bin` only
-    # compiles; `cd wg && zig build test` stays available for manual use.
-    # Reached only through `just test` on ubuntu/wsl — the windows leg never
-    # calls this recipe, so the timeout probe never resolves to System32's
-    # timeout.exe there.
-    # GIT_CONFIG_NOSYSTEM=1: the wg tests shell out to `git`; on macOS a
-    # system-level gitconfig can make those fail for environmental reasons
-    # (the same reason scripts/wg-e2e.sh exports it).
-    cd wg && GIT_CONFIG_NOSYSTEM=1 zig build test-bin
-    cd wg && GIT_CONFIG_NOSYSTEM=1 {{t10}} ./zig-out/bin/wg-test
-
-wg-e2e:
-    bash scripts/wg-e2e.sh
-
 # Every crate whose whole tests/ directory runs through a single `--tests`
 # invocation — no per-suite registration (a file added there runs the moment it
 # is committed). Both legs consume this one list: ubuntu via `test` below,
@@ -172,9 +145,8 @@ test:
     {{t5}} cargo test --workspace --lib --bins
     {{t5}} just test-wildcard-crates
     {{t10}} just test-server-integration
-    # Git-native workflow helpers (skills/workflow); hermetic, no wg.
+    # Git-native workflow helpers (skills/workflow); hermetic.
     bash scripts/tests/workflow-helpers-test.sh
-    just wg-test
 
 # Smart-HTTP end-to-end against real git (≈ 20 s) — run when touching smart.rs/receive/upload-pack/wal.
 e2e *ARGS:
@@ -231,7 +203,6 @@ ci:
     just check-release-changelog-filter
     just clippy
     just test
-    {{t10}} just wg-e2e
     just e2e
     just sim
 

@@ -53,11 +53,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just
-      # wg (D69) pins zig 0.17.0 (wg/build.zig.zon); the release binaries are
-      # built from the same toolchain the tests use.
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.0
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -85,37 +80,6 @@ jobs:
       # Windows 的 shell 从可执行文件自己的 PE 资源取图标(安装器建的快捷方式
       # IconLocation 是 ",0")。这条断言让"图标没编进去"在构建阶段就红,而不是等
       # 用户再看到一次白图标(线程 win-tray-no-embedded-icon)。
-      # wg: the packages get the native binary (deb / Inno Setup), and the
-      # linux leg additionally cross-compiles the standalone per-platform
-      # archives. Asset names carry no version so
-      # releases/latest/download/wg-<arch>-<os>.<ext> stays stable.
-      - name: Build wg (packages + cross-platform binaries)
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            (cd wg && zig build -Doptimize=ReleaseSafe)
-            cp wg/zig-out/bin/wg target/release/wg
-            mkdir -p wg-dist
-            for t in x86_64-linux-musl aarch64-linux-musl; do
-              (cd wg && zig build -Doptimize=ReleaseSafe -Dtarget="$t")
-              arch="${t%%-*}"
-              tar -czf "wg-dist/wg-${arch}-linux.tar.gz" -C wg/zig-out/bin wg
-            done
-            (cd wg && zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-windows-gnu)
-            cp wg/zig-out/bin/wg.exe wg-dist/wg.exe
-            (cd wg-dist && zip -q wg-x86_64-windows.zip wg.exe && rm wg.exe)
-          else
-            (cd wg && zig build -Doptimize=ReleaseSafe)
-            cp wg/zig-out/bin/wg.exe target/release/wg.exe
-          fi
-      - name: Upload the wg binaries
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: wg-binaries
-          path: wg-dist/*
-          if-no-files-found: error
       - name: Windows binaries carry the product icon
         if: runner.os == 'Windows'
         shell: pwsh
@@ -181,9 +145,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.0
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -206,12 +167,6 @@ jobs:
           # WALGIT_SKIP_BUILD=1 消费这个预构建产物。
           cargo build --release --target-dir target \
             --manifest-path deploy/tray/tray-rs/Cargo.toml
-          # Both mac arches of wg (signed + notarized after the keychain
-          # import below; the host-arch one also rides the DMG).
-          (cd wg && zig build -Doptimize=ReleaseSafe -Dtarget=aarch64-macos)
-          cp wg/zig-out/bin/wg wg/wg-aarch64
-          (cd wg && zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-macos)
-          cp wg/zig-out/bin/wg wg/wg-x86_64
 
       - name: Import Developer ID certificate (temporary keychain)
         id: signing
@@ -260,74 +215,7 @@ jobs:
           set -euo pipefail
           version="${RELEASE_VERSION#v}"
           [ -n "$version" ] || { echo "missing release version" >&2; exit 1; }
-          # The DMG carries the host-arch wg next to the tray app; the
-          # standalone per-arch zips are signed+notarized in the next step.
-          export WG_BIN="$PWD/wg/wg-$( [ "$(uname -m)" = "arm64" ] && echo aarch64 || echo x86_64 )"
           ./deploy/tray/macos/build-dmg.sh "$version"
-
-      - name: Sign, notarize, and package the wg macOS binaries (.zip and .pkg)
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          # Developer ID Installer identity for productsign. When these two
-          # secrets are absent the package step warns and skips, so a release
-          # without them still carries the DMG and the signed zips.
-          APPLE_INSTALLER_CERT_P12: ${{ secrets.APPLE_INSTALLER_CERT_P12 }}
-          APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
-          CODESIGN_KEYCHAIN: ${{ runner.temp }}/walgit-signing.keychain-db
-          CODESIGN_KEYCHAIN_PASSWORD: walgit-ci-signing
-          WALGIT_IDENTITY: ${{ steps.signing.outputs.identity }}
-          NOTARY_S3_ACCELERATION: '0'
-        run: |
-          set -euo pipefail
-          version="${RELEASE_VERSION#v}"
-          [ -n "$version" ] || { echo "missing release version" >&2; exit 1; }
-          mkdir -p wg-dist
-          for arch in aarch64 x86_64; do
-            security unlock-keychain -p "$CODESIGN_KEYCHAIN_PASSWORD" "$CODESIGN_KEYCHAIN"
-            # The distributed archive carries the executable as plain `wg`
-            # (the documented install command puts it on PATH unchanged).
-            stage="wg-dist/wg-$arch-macos"
-            rm -rf "$stage"
-            mkdir -p "$stage"
-            cp "wg/wg-$arch" "$stage/wg"
-            codesign --force --options runtime --timestamp \
-              --keychain "$CODESIGN_KEYCHAIN" --sign "$WALGIT_IDENTITY" "$stage/wg"
-            codesign --verify --strict --verbose=2 "$stage/wg"
-            # Standalone installer package (installs wg at /usr/local/bin/wg).
-            # It reuses the Developer ID Application-signed binary so the pkg
-            # can be notarized; without the Installer certificate secrets the
-            # script warns and skips, leaving the DMG and zip as the published
-            # macOS artifacts.
-            WALGIT_PKG_ARCH="$arch" \
-              ./deploy/macos/build-wg-pkg.sh "$stage/wg" "$version" wg-dist
-            # A bare binary cannot be stapled; the ticket binds to the zip's
-            # contents and Gatekeeper checks it online at first launch.
-            (cd "$stage" && zip -q "../wg-$arch-macos.zip" wg)
-            rm -rf "$stage"
-          done
-          for arch in aarch64 x86_64; do
-            attempt=1
-            until xcrun notarytool submit "wg-dist/wg-$arch-macos.zip" \
-                --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
-                --password "$APPLE_APP_PASSWORD" --wait --no-s3-acceleration; do
-              [ "$attempt" -ge 3 ] && { echo "notarization failed for $arch" >&2; exit 1; }
-              attempt=$((attempt + 1))
-              sleep 15
-            done
-          done
-          rm -f wg/wg-aarch64 wg/wg-x86_64
-
-      # wg-dist/ holds both the per-arch zips and, when the Installer
-      # certificate is configured, the two signed+notarized .pkg installers.
-      # The release job attaches everything downloaded under artifacts/*.
-      - name: Upload the wg macOS binaries
-        uses: actions/upload-artifact@v4
-        with:
-          name: wg-binaries-macos
-          path: wg-dist/*
-          if-no-files-found: error
 
       - name: Upload macOS DMG
         uses: actions/upload-artifact@v4
