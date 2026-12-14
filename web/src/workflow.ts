@@ -8,7 +8,7 @@ import type { Commit, CommitTrailer } from "./api";
  * replay of its ref — nothing is stored anywhere else.
  */
 
-export type EventKind = "design" | "implement" | "review" | "ci" | "merge_result";
+export type EventKind = "card" | "design" | "verify" | "accept" | "review" | "ci" | "artifact";
 
 export interface IssueEvent {
   commit: Commit;
@@ -20,7 +20,7 @@ export interface IssueEvent {
   trailers: Record<string, string>;
 }
 
-const KIND_RE = /^(design|implement|review|ci|merge_result)\(([^)\s]+)\):\s*/i;
+const KIND_RE = /^(card|design|verify|accept|review|ci|artifact)\(([^)\s]+)\):\s*/i;
 
 /** Split a subject into its typed prefix and the rest (`design(w-01): x`). */
 export function parseSubject(subject: string): { kind: EventKind | "plain"; id: string | null; rest: string } {
@@ -147,10 +147,14 @@ export function reviewIsCurrent(
   return null;
 }
 
-/** `Commit:` of the (newest) merge_result event, if the record merged. */
+/**
+ * `Commit:` of the newest `accept` event, when the Leader recorded one. The
+ * helper writes only `Stage`/`Agent` on accept, so this is normally null; the
+ * parser tolerates an optional trailer for callers that add it.
+ */
 function mergeCommitOf(events: IssueEvent[]): string | null {
-  const merge = events.find((e) => e.kind === "merge_result");
-  return merge ? (trailerOf(merge, "Commit") ?? null) : null;
+  const accepted = events.find((e) => e.kind === "accept");
+  return accepted ? (trailerOf(accepted, "Commit") ?? null) : null;
 }
 
 export interface DeriveOpts {
@@ -163,14 +167,14 @@ export interface DeriveOpts {
 
 /**
  * Derive one issue's state from its (newest-first) commit page. A work item is
- * "merged" when a `merge_result` event exists; otherwise the latest review's
- * `Decision` is advice; otherwise it is awaiting review. CI is "on final tip"
- * only when its bound `Commit:` equals the merge_result's `Commit:` or the tip
- * of the code branch.
+ * "merged" when the Leader's `accept` event exists; otherwise the latest
+ * review's `Decision` is advice; otherwise it is awaiting review. CI is "on
+ * final tip" only when its bound `Commit:` equals the accept event's
+ * `Commit:` (when present) or the tip of the code branch.
  */
 export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: DeriveOpts = {}): IssueDerived {
   const events = commits.map(eventOf);
-  const mergedEvent = events.find((e) => e.kind === "merge_result") ?? null;
+  const acceptedEvent = events.find((e) => e.kind === "accept") ?? null;
   const reviewEvent = events.find((e) => e.kind === "review") ?? null;
   const ciEvent = events.find((e) => e.kind === "ci") ?? null;
   const codeTip = opts.codeTip ?? null;
@@ -184,7 +188,7 @@ export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: 
   const title = opts.title ?? (titleFrom ? parseSubject(titleFrom.commit.subject).rest || id : id);
 
   let decision: DecisionState;
-  if (mergedEvent) decision = { state: "confirmed", merge: mergedEvent };
+  if (acceptedEvent) decision = { state: "confirmed", merge: acceptedEvent };
   else if (reviewEvent) {
     const verdict = trailerOf(reviewEvent, "Decision") ?? "";
     decision = { state: "advice", review: reviewEvent, verdict };
@@ -193,7 +197,7 @@ export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: 
   let ci: CiState | null = null;
   if (ciEvent) {
     const commitTrailer = trailerOf(ciEvent, "Commit") ?? null;
-    const mergeCommit = mergedEvent ? trailerOf(mergedEvent, "Commit") : null;
+    const mergeCommit = acceptedEvent ? trailerOf(acceptedEvent, "Commit") : null;
     const onFinalTip = !!commitTrailer && (sameOid(commitTrailer, mergeCommit) || sameOid(commitTrailer, codeTip));
     ci = {
       event: ciEvent,
@@ -229,7 +233,7 @@ export function deriveIssue(id: string, commits: Commit[], more: boolean, opts: 
     events,
     count: events.length,
     more,
-    merged: !!mergedEvent,
+    merged: !!acceptedEvent,
     decision,
     ci,
     codeBranch,
@@ -304,7 +308,7 @@ export function commitChips(commit: Commit): CommitChip[] {
   const e = eventOf(commit);
   const chips: CommitChip[] = [];
   if (commit.parents.length > 1) chips.push({ label: "merge", tone: "merge" });
-  if (e.kind !== "plain") chips.push({ label: e.kind, tone: e.kind === "merge_result" ? "ok" : "plain" });
+  if (e.kind !== "plain") chips.push({ label: e.kind, tone: e.kind === "accept" ? "ok" : "plain" });
   const decision = trailerOf(e, "Decision");
   if (decision) chips.push({ label: decision, tone: decision.toLowerCase() === "approve" ? "ok" : "warn" });
   const conclusion = trailerOf(e, "Conclusion");

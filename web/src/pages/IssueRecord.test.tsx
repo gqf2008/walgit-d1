@@ -89,13 +89,13 @@ describe("IssueRecord", () => {
     try {
       vi.setSystemTime(new Date(2026, 11, 13, 9, 0));
       const valid = new Date(2026, 11, 11, 12, 4).toISOString();
-      fixture.first.commits = [commit("1".repeat(40), "merge_result(w-01): merged", valid)];
+      fixture.first.commits = [commit("1".repeat(40), "accept(w-01): merged", valid)];
       renderRecord();
       expect(screen.getByText(/Confirmed Dec 11, 12:04/)).toBeTruthy();
       expect(document.querySelector(".wf-check:not(.wf-check-muted)")).toBeTruthy();
 
       cleanup();
-      fixture.first.commits = [commit("1".repeat(40), "merge_result(w-01): merged", "")];
+      fixture.first.commits = [commit("1".repeat(40), "accept(w-01): merged", "")];
       renderRecord();
       // The merge is still confirmed; only the date is unavailable.
       expect(screen.getByText("wf.issues.leaderConfirmed")).toBeTruthy();

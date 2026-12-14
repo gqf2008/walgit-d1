@@ -14,11 +14,13 @@ import { useI18n } from "../i18n";
 const PAGE = 100;
 
 const NODE_LETTER: Record<string, string> = {
+  card: "i",
   design: "d",
-  implement: "i",
+  verify: "v",
+  accept: "a",
   review: "r",
   ci: "c",
-  merge_result: "m",
+  artifact: "f",
 };
 
 /** Values that name an artifact of the record tree (e.g. a Findings path)
@@ -51,15 +53,15 @@ function TimelineEvent({ repo, id, ev }: { repo: string; id: string; ev: IssueEv
   const { t } = useI18n();
   const c = ev.commit;
   const letter = NODE_LETTER[ev.kind] ?? "·";
-  const cls = ev.kind === "review" ? "wf-event review" : ev.kind === "merge_result" ? "wf-event merge" : "wf-event";
+  const cls = ev.kind === "review" ? "wf-event review" : ev.kind === "accept" ? "wf-event merge" : "wf-event";
   const entries: [string, string][] = Object.entries(ev.trailers);
   let verdict: string | null = null;
   if (ev.kind === "review") verdict = trailerOf(ev, "Decision") ?? null;
   if (ev.kind === "ci") verdict = trailerOf(ev, "Conclusion") ?? null;
-  if (ev.kind === "merge_result") verdict = t("wf.record.mergedBadge");
+  if (ev.kind === "accept") verdict = t("wf.record.mergedBadge");
   const badge = verdict ?? (ev.kind === "plain" ? null : ev.kind);
   const tone =
-    ev.kind === "merge_result"
+    ev.kind === "accept"
       ? "ok"
       : verdict && /approve|success/i.test(verdict)
         ? "ok"
