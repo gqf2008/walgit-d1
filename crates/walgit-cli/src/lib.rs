@@ -115,8 +115,8 @@ enum Command {
         #[command(subcommand)]
         action: WalAction,
     },
-    // The `collab` / `principal` / `ci` command families moved to the
-    // standalone `wg` client (D69); the D68 deprecation stubs are gone.
+    // The D1 command families and the standalone `wg` client that briefly
+    // carried them are both removed (D78); no such group belongs in this CLI.
     /// Manage the local server process: `start` / `stop` / `status` /
     /// `restart`. The tray uses this too — there is no separate shell
     /// supervisor.
@@ -368,12 +368,12 @@ pub enum RepoAction {
         action: SettingsAction,
     },
     /// Refs of a repository over HTTP: no kind prints the head summary;
-    /// a kind (`branches`, `tags`, `all`, `collab`) lists that namespace
+    /// a kind (`branches`, `tags`, `all`) lists that namespace
     /// (paged server-side, O(refs) never on the request path).
     Refs {
         /// `owner/name`.
         repo: String,
-        /// `branches`, `tags`, `all` or `collab` (default: the head summary).
+        /// `branches`, `tags` or `all` (default: the head summary).
         kind: Option<String>,
         #[command(flatten)]
         conn: Conn,
@@ -1084,11 +1084,11 @@ mod stack_tests {
 
 #[cfg(test)]
 mod local_command_tests {
-    /// D69: the collaboration groups moved to the standalone `wg` client;
-    /// the D68 deprecation stubs are deleted, not advertised, and everything
-    /// else must stay discoverable.
+    /// D78: the D1 command groups are removed (they briefly lived in the
+    /// standalone `wg` client after D69); they must never reappear in help,
+    /// and everything else must stay discoverable.
     #[test]
-    fn the_collaboration_groups_are_hidden_from_help() {
+    fn the_removed_command_groups_are_hidden_from_help() {
         use clap::CommandFactory;
 
         let help = crate::Cli::command().render_help().to_string();

@@ -339,11 +339,11 @@ mod http {
         match action {
             RepoAction::Refs { repo, kind, conn } => match kind.as_deref() {
                 None => print_json(&conn, &api_path(&repo, "/refs")?).await,
-                Some(k @ ("branches" | "tags" | "all" | "collab")) => {
+                Some(k @ ("branches" | "tags" | "all")) => {
                     print_json(&conn, &api_path(&repo, &format!("/refs/{k}"))?).await
                 }
                 Some(other) => {
-                    bail!("unknown ref kind `{other}` (expected branches, tags, all or collab)")
+                    bail!("unknown ref kind `{other}` (expected branches, tags or all)")
                 }
             },
             RepoAction::Resolve { repo, rev, conn } => {

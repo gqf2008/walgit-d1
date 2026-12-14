@@ -19,7 +19,7 @@
 //! comments inside an already-inline list, are untouched.
 //!
 //! What a token is: a `principal` (the name that appears in the WAL, in
-//! `X-Walgit-Principal` and in collab entries), `write` (push; default true)
+//! `X-Walgit-Principal` and in per-principal refs), `write` (push; default true)
 //! and `admin` (settings/policy/storage editor; default false). `wgt_…` access
 //! tokens minted at `/_auth/tokens` are a different mechanism — stateless,
 //! signed with `session_secret`, unlimited in number — and are not in this
@@ -223,7 +223,7 @@ fn add(
     check_principal(principal)?;
     // `anon` is what an unauthenticated request is called (auth.rs); a token
     // authenticating as `anon` would be indistinguishable from "no credential"
-    // in every log line, policy rule and collab entry it touches.
+    // in every log line, policy rule and per-principal ref it touches.
     if principal == "anon" {
         bail!("`anon` is the name of an unauthenticated request; pick a real principal name");
     }
@@ -455,9 +455,10 @@ fn principal_of(row: &InlineTable) -> Option<&str> {
 }
 
 /// A principal name travels into URLs, log lines, `X-Walgit-Principal`, ref
-/// paths (`refs/collab/inbox/<actor>/…`), `<principal>.ed25519` key file names
-/// and `wg mcp`'s write gate, so it is held to **the** ref-segment rule the server
-/// applies (`walgit_server::web::api::ref_segment_ok`) rather than a looser copy
+/// paths (`refs/inboxes/<actor>/…`), `<principal>.ed25519` key file names
+/// and the host's principal-registration fence, so it is held to **the**
+/// ref-segment rule the server applies
+/// (`walgit_server::web::api::ref_segment_ok`) rather than a looser copy
 /// of it — a name this accepts is a name every one of those accepts.
 fn check_principal(principal: &str) -> Result<()> {
     if principal.is_empty() {
