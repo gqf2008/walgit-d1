@@ -7,10 +7,11 @@ anyone changing `crates/walgit-server/src/web/*`.
 > ships. It is no longer a surface to design for: agents read repository data with plain git (D72), and
 > this document is not the place to describe a new agent-facing capability.
 
-> **Agents do not use this document** (D67/D68/D70/D72). Repository reads are plain git
-> (`web/SKILL.md`), and `wg mcp` (stdio, in a checkout) serves the D1 collaboration tools and
-> resources. These routes are what the bundled UI and the SDK call; the retired host MCP projection
-> went with D72.
+> **Agents do not use this document** (D67/D68/D72/D78). Repository reads are plain git
+> (`web/SKILL.md`) and collaboration is git-native (`refs/issues/<id>`,
+> `refs/inboxes/<principal>`, `refs/notes/*`; `skills/workflow/SKILL.md`). These
+> routes are what the bundled UI and the SDK call; the retired host MCP projection
+> went with D72 and the D1 collab lane with D78.
 > Since D68 there is exactly **one** repository HTTP lane — `/{owner}/{repo}/api-browser/…`. The older
 > `/{owner}/{repo}/api/…` lane is **not served** (404): keeping it would be a second public contract to
 > drift from. A bearer token works on `api-browser` exactly as it did on the old lane, so an SDK
@@ -294,7 +295,7 @@ for a mutable ref such as `refs/issues/<id>`; both are supported. Responses
 echo `ref`, `sha` and `path` so the client never re-splits.
 
 For `kind: "ref"`, `sha` is the ref's target object and may be a blob or tag,
-not necessarily a commit (for example `refs/collab/ci-artifacts/*`). Callers
+not necessarily a commit (for example a notes ref). Callers
 that need tree/commits must handle a non-commit target; `refs/tags/*` still
 normalise to the peeled commit above.
 
@@ -417,25 +418,15 @@ lists `warnings` in a warning box (`StoreSaveResult.warnings`, #134) — on
 both faces, the wizard's `POST /api/v1/setup/save` and the editor's `PUT` —
 so an env-supplied credential never waits for the next restart to be found.
 
-### `GET /api/v1/principals` · `PUT|DELETE /api/v1/principals/{principal}`
+### Principal registry — removed in v0.18 (D78)
 
-The host-global principal registry (issue #76; cross-repo identity — one
-registration verifies in every repository of this host; repo-local
-`refs/collab/meta/principals/*` remains authoritative when present):
-
-- `GET /api/v1/principals` → `{ "alice": "<base64 ed25519 public key>", … }`
-  (self-describing map; the collab read paths consult it per request through a
-  TTL cache — issue #104 — so reads never LIST the store hot).
-- `PUT /api/v1/principals/{principal}` with `{ "public_key": … }` —
-  register/rotate this principal's key; **the authenticated principal must
-  match the path** (self-registration), else `403`.
-- `DELETE /api/v1/principals/{principal}` — revoke; a principal may delete
-  itself, an **admin** may delete any principal (the only way to free a
-  namespace a revoked key-bound registration still pins).
-
-Writes invalidate the cache immediately on this instance (a revoke is
-effective within the TTL — 60 s — on every other instance). `GET
-/api/v1/principals` requires read auth; PUT/DELETE write auth (§1.3).
+`GET`/`PUT`/`DELETE /api/v1/principals` and the Ed25519 key registry were
+removed with the D1 layer. Self-service registration (`/_auth/register`, §1.3)
+is unchanged and keeps its owner fence: `host/principals/<namespace>` remains a
+reserved-name check, so a namespace claimed by an old key registration stays
+reserved and is not handed to a new caller. There is no replacement key
+registry — the git-native workflow identifies participants by the commit author
+they claim, not by a verified key.
 
 ### `GET /{owner}/{repo}/api`
 
@@ -522,15 +513,14 @@ One **name-sorted page** of one namespace, for the branch/tag picker.
   ref-state version; the picker's typical traffic is the same handful of
   queries repeated.
 
-### `GET /{owner}/{repo}/api-browser/refs/{all|collab}?prefix=&q=&after=&n=`
+### `GET /{owner}/{repo}/api-browser/refs/all?prefix=&q=&after=&n=`
 
-Full-name pages for the collaboration layer (D1) and any other tooling that
-namespaces refs: `all` is every ref in the repository, `collab` is the
-`refs/collab/*` namespace (the decentralized-collaboration inbox/meta refs;
-a convenience equivalent to `all?prefix=refs/collab`).
+Full-name pages for any tooling that namespaces refs: `all` is every ref in the
+repository, including custom namespaces such as `refs/issues/*`,
+`refs/inboxes/*`, `refs/notes/*` and the retained `refs/collab/*`.
 
 ```json
-{ "refs": [ { "name": "refs/collab/inbox/alice@example.com/1", "sha": "807d45a6…" }, … ], "more": true }
+{ "refs": [ { "name": "refs/issues/w-01", "sha": "807d45a6…" }, … ], "more": true }
 ```
 
 - Same pagination contract as `refs/{branches|tags}`: `prefix`, `q`,
@@ -538,17 +528,17 @@ a convenience equivalent to `all?prefix=refs/collab`).
   `event: done`), SWR cache.
 - **Names are full ref names** (unlike `branches`/`tags`, which trim their
   namespace): `prefix` therefore matches against `refs/…` (e.g.
-  `prefix=refs/collab/inbox` on `all` — a bare `prefix=inbox` matches
-  nothing). `[]` when the namespace is empty. Unknown namespace (anything
-  other than `branches|tags|all|collab`) → `404`.
+  `prefix=refs/inboxes` — a bare `prefix=inbox` matches nothing). `[]` when
+  the namespace is empty. Unknown namespace (anything other than
+  `branches|tags|all`) → `404`.
 
 ### `GET /{owner}/{repo}/api-browser/refs/name/{rest...}`
 
-Exact full-ref lookup by name — the tip of one D1 inbox, a notes ref, any
-ref. `rest` is the full name with slashes (`refs/collab/inbox/alice@example.com/1`).
+Exact full-ref lookup by name — the tip of one inbox, an issue record, a notes
+ref, any ref. `rest` is the full name with slashes (`refs/inboxes/alice`).
 
 ```json
-{ "name": "refs/collab/inbox/alice@example.com/1", "sha": "807d45a6…" }
+{ "name": "refs/inboxes/alice", "sha": "807d45a6…" }
 ```
 
 - `sha` is the raw oid the ref points at (no peeling). `404` when the ref
@@ -557,8 +547,8 @@ ref. `rest` is the full name with slashes (`refs/collab/inbox/alice@example.com/
 
 ### `GET /{owner}/{repo}/api-browser/merge-base?from=&to=`
 
-The merge base of two revisions — the diff base for 3-dot PR comparisons (D1
-review primitive).
+The merge base of two revisions — the diff base for a 3-dot comparison between
+a review target and its base.
 
 ```json
 { "from": "807d45a6…", "to": "5ed435d9…", "merge_base": "46b7fd29…" }
@@ -788,200 +778,14 @@ list by `commit_date` day and shows `subject` + `author`.
   walgit passes `--diff-merges=first-parent`). Do not return a combined
   (`diff --cc`) patch or an empty patch with non-empty `stats`.
 
-### D1 collaboration lane (`/{owner}/{repo}/api-browser/collab/…`) — walgit-specific
+### D1 collaboration lane — removed in v0.18 (D78)
 
-The decentralized collaboration layer (`docs/D1_PROTOCOL.md`) writes to
-`refs/collab/*` (inbox entries + principals registry) and aggregates them
-deterministically; these endpoints back the Collab tab and mirror what the
-`wg collab` CLI computes locally. Since D45 (issue #160) the aggregation
-input is **snapshot ∪ inbox tail**: a signed fold at
-`refs/collab/meta/snapshot` (written by `wg collab gc`, which then deletes
-the folded inbox refs) plus every inbox ref not yet folded — deduped by oid,
-so a fold never changes any answer below. Auth: same as every repo-scoped write
-(write tokens / signed-in principal; `actor == principal` is enforced).
-
-#### `POST /{owner}/{repo}/api-browser/collab/entries`
-
-```json
-{ "entry": { "version": 1, "kind": "comment", "id": "t1", "actor": "alice", "ts": 1786500000, "parent": "…", "body": {}, "sig": "ed25519:…" } }
-```
-
-Materializes the entry as a one-object bucket pack and publishes
-`refs/collab/inbox/<actor>/<uuid>` through the WAL — the browser write path
-(no git). `200` → `{ "ref", "oid", "seq" }`. The server does **not** verify
-the signature (client-side); it enforces `actor == authenticated principal`
-(`403` otherwise) and that the actor is a refname-safe segment. The
-repository's `policy.json` gates this write **exactly as it gates
-receive-pack** — a rule protecting or freezing `refs/collab/*` denies the
-browser path too (`403`, the reason is logged server-side). No credential
-→ `401`/`403` per lane. Signature verification happens in the aggregation.
-
-#### `POST /{owner}/{repo}/api-browser/collab/principal`
-
-```json
-{ "principal": "alice", "public_key": "base64(Ed25519 pub)" }
-```
-
-First-use self-registration: publishes the public key at
-`refs/collab/meta/principals/<principal>` (docs/D1_PROTOCOL.md §4.3; re-registering **updates**
-the ref — CAS against its current value, so a concurrent re-registration
-loses and retries; the tombstone is a git deletion). `principal ==
-authenticated principal` is enforced, as is `policy.json` (same gate as
-receive-pack). `200` → `{ "ref", "oid", "seq" }`.
-
-#### `GET /{owner}/{repo}/api-browser/collab/report`
-
-The full observability report (docs/D1_PROTOCOL.md §7.4/§8) — thread summaries, PR status + merge
-rule evaluation, the CI runs section (D1-CI §8.3: pure-CI threads are not
-board cards but are projected here by the same aggregation as
-`wg ci status`), verification health, per-actor/per-kind activity. Shape
-is `walgit-wal::collab::Report`:
-
-```json
-{
-  "threads": [ { "id": "t1", "title": "hi", "entries": 4, "verified": 3, "last_ts": 1786500000, "kinds": ["comment","issue","patch","review"] } ],
-  "prs": [ { "id": "t1", "title": "hi", "base": "refs/heads/main", "head": "refs/heads/topic", "status": "open", "approvals": 1, "merge_allowed": true, "merge_reason": "…" } ],
-  "runs": [ { "id": "ci-9a1b…", "task": "test", "repo_ref": "refs/heads/main", "commit": "c0ffee…", "state": "done", "conclusion": "success", "runner": "ci-runner-a", "claims": 2, "last_ts": 1786500100 } ],
-  "total_entries": 4,
-  "verified_entries": 3,
-  "unverified_entries": 1,
-  "missing_principals": 1,
-  "by_actor": [["alice", 3], ["bob", 1]],
-  "by_kind": [["comment", 1], ["issue", 1], ["patch", 1], ["review", 1]]
-}
-```
-
-`title` is the root entry's `body.title`, `""` when it has none — lists render
-`title || id` (issue #131, same rule as board cards). The list order is part
-of the projection and clients render it as-is: `threads` newest activity
-first (`last_ts` desc, id asc on ties); `prs` `open` before `merged` before
-`closed`, then newest activity first (id asc on ties).
-
-`state` ∈ `pending | claimed | stale | done` — the attempt state machine of
-`docs/D1_CI_PROTOCOL.md` §7.3, evaluated at request time (claims expire).
-`conclusion` is the effective result's conclusion on the latest attempt.
-`claims` counts every claim on the run: a run with more claims than attempts
-saw a race (both executed, one result is effective — that is the rule, not a
-bug).
-
-`verified` requires a registered key for the actor **and** that the entry sits
-in the actor's own inbox (the D1 inbox model). Merge rules come from
-`refs/collab/meta/rules` when present, else defaults (nothing protected).
-
-#### `GET /{owner}/{repo}/api-browser/collab/threads/{id}`
-
-One thread: parent-ordered entries with per-entry verification, plus the PR
-view + merge evaluation when the thread has a `patch`. `404` for an unknown
-thread id.
-
-```json
-{
-  "id": "t1",
-  "entries": [ { "oid": "…", "principal": "alice", "verified": true, "entry": { "kind": "issue", "actor": "alice", "ts": 1786500000, "parent": "", "refs": null, "body": {}, "sig": "ed25519:…" } } ],
-  "pr": { "pr": { "id": "t1", "base": "refs/heads/main", "head": "refs/heads/topic", "status": "open", "reviews": [], "human_approvals": [], "authors": [], "unverified": [] }, "merge": { "allowed": true, "reason": "base is not protected", "satisfied_by": [] } }
-}
-```
-
-#### `GET /{owner}/{repo}/api-browser/collab/board`
-
-The work-unit board (docs/D1_PROTOCOL.md §7.4/§8): every thread projected under the declarative
-column rules of `.walgit/board.toml` **at HEAD**. The board is a *pure
-function of the collab refs and the definition* — `build_board` in
-`walgit-wal::collab` — and there is no board state anywhere: moving a card is
-an ordinary signed `status` entry (POST to `…/collab/entries` above) and the
-columns re-derive. The SPA board page and `wg collab board` render from
-this same shape; the CLI's `--format json` writes these exact bytes, which is
-what the cross-client acceptance test asserts.
-
-Definition: absent → the built-in default (`open` by status, `merged`,
-`closed`, `other` catch-all); **present but invalid → `400`** (fail closed —
-a typo'd column rule must never silently fold cards into the wrong lane).
-
-```json
-{
-  "columns": [
-    {
-      "name": "review",
-      "cards": [
-        {
-          "id": "t1",
-          "title": "add the thing",
-          "actor": "alice",
-          "status": "needs-review",
-          "owner": "agent-mendel",
-          "worktree": "prod-release",
-          "branch": "feat/prod-release",
-          "work": "review release preflight",
-          "created_ts": 1786500000,
-          "last_ts": 1786500123,
-          "entries": 2,
-          "verified": 2,
-          "unverified": 0,
-          "kinds": ["issue", "status"],
-          "last_oid": "…",
-          "merge": null,
-          "claim": null
-        }
-      ]
-    }
-  ]
-}
-```
-
-A card's `status` is decided in thread order and the last match wins:
-`status` entries set their `body.status`, a `merge_result` with
-`merged = true` sets `merged` (a later `status` entry still overrides it);
-default `open`. `last_oid` — the parent-chain tip — is what a follow-up
-entry chains to. `claim` is the card's ownership convergence
-(docs/D1_PROTOCOL.md §8.4): `null` when the thread carries no `card_claim`
-entries, else `{state, oid, actor, ts, ttl, expires_at}` with `state` ∈
-`claimed | stale | pending`; while a card is `open`/`in-progress` a live
-winner sets `owner` (and moves `open` to `in-progress`) regardless of the
-status entries. `claim.oid` is the winning entry's oid — the value a client
-compares with the oid its own claim returned to learn whether it holds the
-card.
-Column order is declaration order, **first matching column wins**, cards
-matching no column are omitted, and within a column cards sort by the
-definition's `sort` (default `last_ts` descending, card id as the total-order
-tie-break, so the bytes are deterministic). Cards without a `patch` never
-match a `merge = "allowed"|"blocked"` column (there is no verdict).
-A column with `unverified = true` is an **alert lane, not a placement lane**:
-a card that matches it is still placed in the first later column that matches,
-so one unverified entry cannot hide a card from its `open`/`in-progress`/
-`needs-review` lane. A card already placed by an earlier column is not dragged
-into the alert lane, so the rule only adds cards to columns, never removes one.
-
-All three read endpoints answer from the synced WAL view (`Need::Objects`): entry
-blobs are read locally when packs fit, faulted through the remote reader
-otherwise (one batched fault, one `git cat-file --batch` — never one read or
-one process per entry). The namespace is budgeted at 20 000 refs per request:
-past it the answer is a `503` pointing at the `wg collab` CLI, which
-aggregates offline. SWR caching (stale-while-revalidate=60) with a body-digest ETag
-(conditional requests answer `304`), never
-immutable — collab state changes with every push.
-
-#### `GET /{owner}/{repo}/api-browser/collab/ci-artifacts/{sha256}`
-
-The D1-CI §8.2 storage convention's HTTP read side (issue #161): a CI run's
-full log and its declared artifacts live as plain git blobs at
-`refs/collab/ci-artifacts/<actor>/<sha256>`, pushed through receive-pack by
-the runner (the CLI side is `wg ci log` / `wg ci artifacts`; the SDK
-side is `repo.ci.artifact(sha256)`). `200` → the exact bytes as
-`application/octet-stream`, `Cache-Control: immutable` + ETag = the quoted
-sha256 (content-addressed: the bytes behind an address never change). The
-server verifies the payload against the address before serving. Candidates are
-restricted to the `ci-artifacts` ref prefix and size-probed before any body
-read, so an earlier same-sha ref cannot shadow the valid publisher and an
-oversized object is refused without materialization. A ref whose blob does not
-hash to its name answers `404`, as does an unknown address; a malformed address
-(not 64 lowercase hex) is `400`; a blob over the 16 MiB convention cap is
-`413`.
-
-`HEAD` on the same route is the CLI's preflight. With `?actor=<principal>` it
-is scoped to the exact publisher ref the CLI will fetch: `200` means the object
-exists and fits the cap, `404` means that actor's object is absent, and `413`
-means it exceeds the cap. The preflight never reads the blob body; remotes
-without this HTTP metadata channel are refused before `git fetch`.
+`/{owner}/{repo}/api-browser/collab/entries`, `…/collab/principal`,
+`…/collab/report`, `…/collab/threads/{id}`, `…/collab/board` and
+`…/collab/ci-artifacts/{sha256}` are gone with the D1 layer. The SPA reads
+git-native state instead: the Issues tab lists `refs/issues/<id>`, the Inbox
+tab lists `refs/inboxes/<principal>`, and commit pages show `refs/notes/*`.
+Those are ordinary refs read through `refs/all`, `refByName` and `commits`.
 
 ### `GET /{owner}/{repo}/api-browser/overview` — optional, walgit-specific
 
@@ -1024,16 +828,16 @@ upcoming[], maintainers[{host, disk, max_pack_bytes, last_pass_age_secs, alive, 
   `PUT|DELETE …/policy`, `POST …/ops/{op}`. Content moves over git
   (`git-receive-pack`) and LFS, never through JSON.
 
-## 5a. Agent access (D72)
+## 5a. Agent access (D72/D78)
 
 The host serves no MCP endpoint any more: D72 removed the D64 projection and
-its `[mcp]` configuration. Agents read repository state with plain **git** —
-`ls-remote --heads --tags`, `fetch`, filtered/blobless clones, `cat-file
---batch`, `log`, `diff`, `blame` — and collaborate over `wg mcp` (stdio) or
-`wg collab`, against a checkout's own `refs/collab/*`. Host maintenance views
-(`ops`, `tasks`, `settings`, `policy`) stay on this HTTP API and the `walgit`
-CLI. The tool/endpoint audit tables that lived here went with the projection;
-a second read lane was exactly the drift D68 and D72 end.
+its `[mcp]` configuration, and D78 removed the D1 collaboration lanes. Agents
+read repository state with plain **git** — `ls-remote --heads --tags`, `fetch`,
+filtered/blobless clones, `cat-file --batch`, `log`, `diff`, `blame` — and
+collaborate on git-native refs (`refs/issues/<id>`, `refs/inboxes/<principal>`,
+`refs/notes/*`) with `scripts/work-record.sh`, `scripts/agent-msg.sh` and
+ordinary git (D78; `skills/workflow/SKILL.md`). Host maintenance views (`ops`,
+`tasks`, `settings`, `policy`) stay on this HTTP API and the `walgit` CLI.
 
 ## 6. Minimal conformance checklist
 
@@ -1062,11 +866,6 @@ GET /o/r/api-browser/commits?ref=<sha>&path=&skip=0     → 200 {ref,sha,commits
 GET /o/r/api-browser/commit/<sha>                       → 200 {commit,stats,patch}; immutable
 GET /o/r/api-browser/commit/<sha[:8]>                   → 200; SWR + ETag "<full sha>"
 GET /o/r/api-browser/commit/deadbeef                    → 404 text/plain
-POST /o/r/api-browser/collab/entries                    → 200 {ref,oid,seq} | 403 (actor≠principal, or policy denial) | 401 (no credential)
-POST /o/r/api-browser/collab/principal                  → 200 {ref,oid,seq} | 403 (registering another principal, or policy denial)
-GET /o/r/api-browser/collab/report                      → 200 CollabReport; SWR | 503 (namespace past the 20k-ref budget)
-GET /o/r/api-browser/collab/board                       → 200 {columns[{name,cards}]}; SWR | 400 (HEAD `.walgit/board.toml` unparseable) | 503 (budget)
-GET /o/r/api-browser/collab/threads/t1                  → 200 {id,entries,pr?} | 404 unknown thread
 GET /o/r/tree/main/anything                              → 200 index.html
 GET /o/r/settings                                        → 200 index.html  (JSON is /o/r/api-browser/settings)
 ```
