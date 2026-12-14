@@ -788,10 +788,7 @@ async fn every_repo_route_in_the_matrix_isolates_a_registered_namespace() -> Tes
 }
 
 async fn lane_matrix(anonymous_read: bool) -> TestResult {
-    use base64::Engine as _;
-    use ed25519_dalek::SigningKey;
     use sha2::{Digest, Sha256};
-    use walgit_wal::collab::{Entry, sign_entry};
 
     let server = Server::start_with_tweak(move |c| {
         crate::registration_cfg(c, true, Duration::from_secs(1));
@@ -1002,55 +999,32 @@ async fn lane_matrix(anonymous_read: bool) -> TestResult {
         "foreign repo create -> {status}: {body}"
     );
 
-    // Collab write: a signed entry is accepted in the own namespace and
-    // refused (before the body matters) in the foreign one.
-    let key = SigningKey::from_bytes(&[9u8; 32]);
-    let public_key =
-        base64::engine::general_purpose::STANDARD.encode(key.verifying_key().to_bytes());
-    let (status, body) = request(
-        base,
-        reqwest::Method::POST,
-        &own("/api-browser/collab/principal"),
-        Some(&token),
-        Some(json!({ "principal": namespace, "public_key": public_key })),
-    )
-    .await?;
+    // Inbox write (git-native, `refs/inboxes/<namespace>`): the registered
+    // token may push an arbitrary ref under its own namespace's inbox, and the
+    // same push into another owner's repository is refused before it lands.
+    let inbox_ref = format!("refs/inboxes/{namespace}/lane-card");
+    let own_push = Command::new("git")
+        .current_dir(&own_src.dir)
+        .args(["-c", "credential.helper=", "push", "-q"])
+        .arg(server.repo_url_with_userinfo(&namespace, "mine", "agent", &token))
+        .arg(format!("HEAD:{inbox_ref}"))
+        .output()
+        .context("run git push own inbox")?;
     ensure!(
-        status.is_success(),
-        "own collab principal -> {status}: {body}"
+        own_push.status.success(),
+        "own inbox push failed: {}",
+        String::from_utf8_lossy(&own_push.stderr)
     );
-    let mut entry = Entry {
-        version: 1,
-        kind: "issue".into(),
-        id: "lane-card".into(),
-        actor: namespace.clone(),
-        ts: 1_760_000_000,
-        parent: String::new(),
-        refs: None,
-        body: json!({ "title": "lane" }),
-        sig: String::new(),
-    };
-    entry.sig = sign_entry(&mut entry, &key);
-    let (status, body) = request(
-        base,
-        reqwest::Method::POST,
-        &own("/api-browser/collab/entries"),
-        Some(&token),
-        Some(json!({ "entry": entry })),
-    )
-    .await?;
-    ensure!(status.is_success(), "own collab entry -> {status}: {body}");
-    let (status, body) = request(
-        base,
-        reqwest::Method::POST,
-        &foreign("/api-browser/collab/entries"),
-        Some(&token),
-        Some(json!({ "entry": "not even an entry" })),
-    )
-    .await?;
+    let foreign_push = Command::new("git")
+        .current_dir(&own_src.dir)
+        .args(["-c", "credential.helper=", "push", "-q"])
+        .arg(server.repo_url_with_userinfo("other", "private", "agent", &token))
+        .arg(format!("HEAD:{inbox_ref}"))
+        .output()
+        .context("run git push foreign inbox")?;
     ensure!(
-        status == StatusCode::FORBIDDEN,
-        "foreign collab write -> {status}: {body}"
+        !foreign_push.status.success(),
+        "registered token pushed an inbox ref into another owner's repository"
     );
 
     // The owner listing is filtered to the token's namespace.
@@ -1197,89 +1171,40 @@ async fn metrics_are_admin_only() -> TestResult {
     Ok(())
 }
 
+/// The legacy key-binding fence survives the removal of the D1 HTTP surface
+/// (D74/D77): `wg auth register --repo` used to bind a checkout key at
+/// `host/principals/<ns>`, and self-service registration must never hand that
+/// name out again even though the endpoint that wrote the object is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_key_bound_namespace_is_freed_by_an_admin_principal_delete() -> TestResult {
-    // `wg auth register --repo` binds the checkout key as host/principals/<ns>.
-    // Revoke/cleanup drop the namespace claim but not that principal, so the
-    // name stays taken until an admin deletes the principal.
+async fn a_host_principal_key_binding_still_fences_re_registration() -> TestResult {
+    use walgit_store::{ObjectStoreExt, PutMode};
+
     let server = Server::start_with_tweak(tweak).await?;
-    let body = json!({ "namespace": "agent-bound" });
-    let (status, issued) = register(&server.base_url, body.clone()).await?;
-    ensure!(
-        status == StatusCode::CREATED,
-        "register -> {status}: {issued}"
-    );
-    let token = issued["token"].as_str().context("token")?.to_string();
-    let (status, resp) = request(
-        &server.base_url,
-        reqwest::Method::PUT,
-        "/api/v1/principals/agent-bound",
-        Some(&token),
-        Some(json!({ "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" })),
-    )
-    .await?;
-    ensure!(status.is_success(), "principal put -> {status}: {resp}");
+    // Write the legacy binding directly to the bucket: its HTTP writer is gone.
+    server
+        .store
+        .put_bytes(
+            "host/principals/agent-bound",
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "principal": "agent-bound",
+                "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            }))?,
+            PutMode::Create,
+        )
+        .await?;
 
-    let listed = admin_list_tokens(&server.base_url).await?;
-    let id = listed["tokens"]
-        .as_array()
-        .context("tokens array")?
-        .iter()
-        .find(|t| t["namespace"] == "agent-bound")
-        .and_then(|t| t["id"].as_str())
-        .context("bound token in list")?
-        .to_string();
-    let (status, revoked) = request(
-        &server.base_url,
-        reqwest::Method::DELETE,
-        &format!("/api/v1/registration/tokens/{id}"),
-        Some(ADMIN_TOKEN),
-        None,
-    )
-    .await?;
-    ensure!(status.is_success(), "revoke -> {status}: {revoked}");
-
-    // The claim is gone but the principal still pins the name.
-    let (status, resp) = register(&server.base_url, body.clone()).await?;
+    let (status, resp) = register(&server.base_url, json!({ "namespace": "agent-bound" })).await?;
     ensure!(
         status == StatusCode::BAD_REQUEST,
-        "a key-bound namespace was re-registered after revoke -> {status}: {resp}"
+        "a host-principal-bound namespace was re-registered -> {status}: {resp}"
     );
 
-    // An admin can delete any principal; the name is then free again.
-    let (status, resp) = request(
-        &server.base_url,
-        reqwest::Method::DELETE,
-        "/api/v1/principals/agent-bound",
-        Some(ADMIN_TOKEN),
-        None,
-    )
-    .await?;
-    ensure!(
-        status.is_success(),
-        "admin principal delete -> {status}: {resp}"
-    );
-    let (status, resp) = register(&server.base_url, body).await?;
+    // A name with no binding is still registrable.
+    let (status, resp) = register(&server.base_url, json!({ "namespace": "agent-free" })).await?;
     ensure!(
         status == StatusCode::CREATED,
-        "register after the principal delete -> {status}: {resp}"
-    );
-
-    // The admin relaxation is admin-only: a self-service token still cannot
-    // delete someone else's principal.
-    let (_, fresh) = register(&server.base_url, json!({ "namespace": "agent-other" })).await?;
-    let fresh_token = fresh["token"].as_str().context("fresh token")?.to_string();
-    let (status, resp) = request(
-        &server.base_url,
-        reqwest::Method::DELETE,
-        "/api/v1/principals/agent-bound",
-        Some(&fresh_token),
-        None,
-    )
-    .await?;
-    ensure!(
-        status == StatusCode::FORBIDDEN,
-        "a self-service token deleted another principal -> {status}: {resp}"
+        "an unbound namespace -> {status}: {resp}"
     );
     Ok(())
 }

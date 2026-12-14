@@ -26,9 +26,8 @@ use axum::{
 };
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
-use walgit_store::{ObjectStoreExt, PutMode};
+use walgit_store::ObjectStoreExt;
 
 use crate::repo::RepoRoute;
 use crate::web::api::{Need, RefInfo, etag_for, json_swr, run};
@@ -53,13 +52,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             &format!("{API_V1}/owners/{{owner}}/repos"),
             get(crate::web::api::owner_repos),
-        )
-        // Host-global principal registry (cross-repo identity, docs/D1_PROTOCOL.md §4.4 extension):
-        // one registration verifies in every repository of this host.
-        .route(&format!("{API_V1}/principals"), get(host_principals))
-        .route(
-            &format!("{API_V1}/principals/{{principal}}"),
-            axum::routing::put(host_principal_put).delete(host_principal_delete),
         )
         // Self-service registration control (admin-only, docs/REGISTRATION.md):
         // the policy and every token are bucket state, so changing them takes
@@ -105,149 +97,6 @@ pub fn router(state: Arc<AppState>) -> Router {
             );
     }
     r.with_state(state)
-}
-
-// ---- host-global principals (cross-repo identity, issue #76) -----------------------
-
-/// Store key prefix for host-global principal certificates. Repo-local
-/// `refs/collab/meta/principals/*` remains authoritative when present; this
-/// is the fallback that makes a registration effective in every repository.
-const HOST_PRINCIPALS: &str = "host/principals/";
-
-fn host_principal_key(principal: &str) -> String {
-    format!("{HOST_PRINCIPALS}{principal}")
-}
-
-/// Read the whole host registry into principal → public key, TTL-cached
-/// (issue #104): the collab report/thread/board paths consult this per request
-/// — uncached that is a full LIST + one GET per key per read. Writes
-/// (`host_principal_put`/`delete`) invalidate, so a revoke is effective
-/// immediately on the writer instance and within the TTL everywhere else.
-/// Best effort: a failing store read surfaces as an internal error, never as a
-/// silent "unverified" fallback.
-pub(crate) async fn host_principals_map(
-    st: &AppState,
-) -> Result<HashMap<String, String>, ApiError> {
-    if let Some(hit) = st.caches.host_principals.get(&()) {
-        return Ok(hit);
-    }
-    let map = host_principals_read(st).await?;
-    st.caches.host_principals.insert((), map.clone());
-    Ok(map)
-}
-
-async fn host_principals_read(st: &AppState) -> Result<HashMap<String, String>, ApiError> {
-    let mut map = HashMap::new();
-    let mut stream = st.store.list_keys(HOST_PRINCIPALS, None);
-    while let Some(item) = stream.next().await {
-        let key = item.map_err(ApiError::from)?;
-        let Some(principal) = key.strip_prefix(HOST_PRINCIPALS) else {
-            continue;
-        };
-        if principal.is_empty() || principal.contains('/') {
-            continue;
-        }
-        let Some((_, bytes)) = st.store.get_bytes(&key).await.map_err(ApiError::from)? else {
-            continue;
-        };
-        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes)
-            && let Some(k) = v.get("public_key").and_then(|k| k.as_str())
-        {
-            map.insert(principal.to_string(), k.to_string());
-        }
-    }
-    Ok(map)
-}
-
-#[derive(Deserialize)]
-struct HostPrincipalPut {
-    public_key: String,
-}
-
-/// `GET /api/v1/principals` — every registered principal (self-describing map).
-async fn host_principals(
-    State(st): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    st.auth
-        .require_read(&headers)
-        .await
-        .map_err(ApiError::from)?;
-    let map = host_principals_map(&st).await?;
-    Ok(json_swr(&map, None).into_response(&headers))
-}
-
-/// `PUT /api/v1/principals/{principal}` — register/replace this principal's key.
-/// The authenticated principal must match the path (self-registration), exactly
-/// like the repo-scoped `collab/principal` endpoint.
-async fn host_principal_put(
-    State(st): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(principal): Path<String>,
-    Json(body): Json<HostPrincipalPut>,
-) -> Result<Response, ApiError> {
-    let auth = st
-        .auth
-        .require_write(&headers)
-        .await
-        .map_err(ApiError::from)?;
-    if !auth.anonymous && auth.name != principal {
-        return Err(ApiError::Forbidden);
-    }
-    if !crate::web::api::ref_segment_ok(&principal) {
-        return Err(ApiError::BadRequest(format!(
-            "principal {principal:?} is not a refname-safe segment"
-        )));
-    }
-    let content = serde_json::to_vec(&serde_json::json!({
-        "version": 1,
-        "principal": principal,
-        "public_key": body.public_key,
-        "registered_at": chrono::Utc::now().timestamp(),
-    }))
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
-    st.store
-        .put_bytes(&host_principal_key(&principal), content, PutMode::Overwrite)
-        .await
-        .map_err(ApiError::from)?;
-    // 写失效(issue #104):注册/轮换立即生效,不等 TTL。
-    st.caches.host_principals.invalidate(&());
-    Ok(json_swr(
-        &serde_json::json!({ "principal": principal, "registered": true }),
-        None,
-    )
-    .into_response(&headers))
-}
-
-/// `DELETE /api/v1/principals/{principal}` — revoke. A principal may delete
-/// itself; an admin may delete any principal, which is the only way to free a
-/// namespace that a self-service registration pinned by registering its key
-/// (`wg auth register --repo`) after that token was revoked or expired.
-async fn host_principal_delete(
-    State(st): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(principal): Path<String>,
-) -> Result<Response, ApiError> {
-    let auth = st
-        .auth
-        .require_write(&headers)
-        .await
-        .map_err(ApiError::from)?;
-    if !auth.anonymous && auth.name != principal && !auth.admin {
-        return Err(ApiError::Forbidden);
-    }
-    if !crate::web::api::ref_segment_ok(&principal) {
-        return Err(ApiError::BadRequest(format!(
-            "principal {principal:?} is not a refname-safe segment"
-        )));
-    }
-    st.store
-        .delete(&host_principal_key(&principal), None)
-        .await
-        .map_err(ApiError::from)?;
-    // 写失效(issue #104):吊销立即生效,不等 TTL。
-    st.caches.host_principals.invalidate(&());
-    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 // ---- self-service registration (admin-only) ----------------------------------------
