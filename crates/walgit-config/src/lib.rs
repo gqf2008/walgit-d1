@@ -934,12 +934,17 @@ pub const SETTINGS_SECTIONS: &[&str] = &["bundles", "maintenance", "compaction",
 pub const SETTINGS_MAX_BYTES: usize = 16 * 1024;
 
 /// `[maintenance]` keys that name *this host's* identity and filesystem, not a
-/// repository's policy: they are neither settable per repository (D24) nor
-/// readable through `GET …/api/settings/effective`. The two remaining entries
-/// are the deprecated D1 fold identity (D74/D77): although the fold no longer
-/// runs, `collab_fold_key` still names a private-key path on this host, so it
-/// stays out of per-repository settings and out of the public view.
+/// repository's policy: they are not settable per repository (D24). The two
+/// entries are the deprecated D1 fold identity (D74/D77): although the fold
+/// no longer runs, `collab_fold_key` still names a private-key path on this
+/// host, so it stays out of per-repository settings.
 pub const HOST_ONLY_MAINTENANCE: &[&str] = &["collab_fold_principal", "collab_fold_key"];
+
+/// The retired D1 fold bookkeeping (D74/D77): accepted so an existing config
+/// still parses, but ignored by every code path that used to consume it and
+/// never advertised through `GET …/api/settings/effective`.
+pub const RETIRED_MAINTENANCE: &[&str] =
+    &["collab_fold_refs", "collab_fold_principal", "collab_fold_key"];
 
 impl Config {
     /// D24: the effective configuration for one repository = this (the host's
@@ -986,9 +991,9 @@ impl Config {
     }
 
     /// The effective config a reader may see: only [`SETTINGS_SECTIONS`], and
-    /// never a key that is host-only — `upstream.token_env`, and the deprecated
-    /// D1 fold identity (`maintenance.collab_fold_principal` / `…_key`, whose
-    /// value is a path on this host and a name no reader may choose).
+    /// never a key that is host-only (`upstream.token_env`) or retired
+    /// (`maintenance.collab_fold_refs` / `…_principal` / `…_key`, the ignored
+    /// D1 fold bookkeeping).
     pub fn public_settings_toml(&self) -> Result<String> {
         let mut doc: toml::Table = toml::Table::try_from(self).context("serializing config")?;
         doc.retain(|k, _| SETTINGS_SECTIONS.contains(&k));
@@ -996,7 +1001,7 @@ impl Config {
             u.remove("token_env");
         }
         if let Some(toml::Value::Table(m)) = doc.get_mut("maintenance") {
-            for key in HOST_ONLY_MAINTENANCE {
+            for key in RETIRED_MAINTENANCE {
                 m.remove(*key);
             }
         }
@@ -1632,26 +1637,9 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         anyhow::ensure!(!self.store.bucket.is_empty(), "store.bucket must be set");
-        // Deprecated (D74/D77): the D1 fold is gone, so these fields are
-        // ignored. The all-or-nothing check is kept only so a config that was
-        // valid before the removal still starts unchanged (and a half-pair
-        // config that never worked is still rejected, not silently accepted).
-        match (
-            &self.maintenance.collab_fold_principal,
-            &self.maintenance.collab_fold_key,
-        ) {
-            (Some(_), Some(key)) => anyhow::ensure!(
-                key.is_file(),
-                "maintenance.collab_fold_key must name a readable file (the 32-byte hex Ed25519 \
-                 seed of the retired D1 fold identity); it holds the fold principal's private key"
-            ),
-            (None, None) => {}
-            _ => anyhow::bail!(
-                "maintenance.collab_fold_principal and maintenance.collab_fold_key must be set \
-                 together (the retired D1 fold acted as a registered principal whose seed it \
-                 held; with neither, no fold identity is configured)"
-            ),
-        }
+        // Deprecated (D74/D77): the D1 fold is gone, so the collab_fold_*
+        // fields are accepted and ignored. A half-pair or a missing key file
+        // must not stop an existing config from starting.
         // #130 added these socket bounds; #135 pins their floor: `0s` is not
         // "no bound" — reqwest/AWS SDK fail every connect or idle check
         // immediately, so the store looks permanently down (each failure
@@ -2037,19 +2025,13 @@ fn rewrite_origin_port(origin: &str, port: u16) -> String {
 mod tests {
     use super::*;
 
-    /// The fold identity is this host's: a repository's settings may neither
-    /// set it (that would let a repo admin re-point the maintainer's key) nor
-    /// read it back (the value is a path on this host, served to every reader).
+    /// The fold identity is this host's: a repository's settings may not set
+    /// it (that would let a repo admin re-point the maintainer's key).
     #[test]
     fn the_fold_identity_is_host_only() {
         let mut c = Config::default();
         c.maintenance.collab_fold_principal = Some("fold-bot".into());
         c.maintenance.collab_fold_key = Some("/run/secrets/fold.ed25519".into());
-
-        let public = c.public_settings_toml().unwrap();
-        assert!(!public.contains("collab_fold_key"), "{public}");
-        assert!(!public.contains("collab_fold_principal"), "{public}");
-        assert!(public.contains("[maintenance]"), "{public}");
 
         for key in HOST_ONLY_MAINTENANCE {
             let err = c
@@ -2058,15 +2040,33 @@ mod tests {
             let msg = format!("{err:#}");
             assert!(msg.contains(key) && msg.contains("host-only"), "{msg}");
         }
-        // Anything else in `[maintenance]` still applies per repository. (The
-        // key is cleared here because `validate` insists it names a readable
-        // file — a property of the host, not of this rule.)
-        c.maintenance.collab_fold_key = None;
-        c.maintenance.collab_fold_principal = None;
+        // Anything else in `[maintenance]` still applies per repository.
         let ok = c
             .with_settings("[maintenance]\ncollab_fold_refs = 10")
             .expect("ordinary maintenance settings stay settable");
         assert_eq!(ok.maintenance.collab_fold_refs, 10);
+    }
+
+    /// The retired D1 fold keys are accepted and ignored: a half-pair or a
+    /// missing key file must not stop a config from validating, and none of
+    /// the three appears in the public settings view.
+    #[test]
+    fn retired_fold_keys_are_ignored() {
+        let mut c = Config::default();
+        c.maintenance.collab_fold_refs = 42;
+        c.maintenance.collab_fold_principal = Some("fold-bot".into());
+        c.maintenance.collab_fold_key = Some("/does/not/exist/fold.ed25519".into());
+        c.validate().expect("retired fold keys are accepted and ignored");
+
+        let public = c.public_settings_toml().unwrap();
+        assert!(!public.contains("collab_fold_refs"), "{public}");
+        assert!(!public.contains("collab_fold_key"), "{public}");
+        assert!(!public.contains("collab_fold_principal"), "{public}");
+        assert!(public.contains("[maintenance]"), "{public}");
+
+        let mut half = Config::default();
+        half.maintenance.collab_fold_principal = Some("fold-bot".into());
+        half.validate().expect("a half-pair is ignored, not rejected");
     }
 
     #[test]
