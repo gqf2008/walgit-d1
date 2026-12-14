@@ -2,7 +2,7 @@ import type { Commit, CommitTrailer } from "./api";
 
 /**
  * Client-side derivation for the git-native workflow pages
- * (docs/WORKFLOW_GIT_NATIVE.md §3–§5). Everything here is a pure function of
+ * (skills/workflow/SKILL.md §3–§5). Everything here is a pure function of
  * the data the read API already serves: commit subjects name their event kind
  * (`design(<id>):` …), trailers carry the envelope, and an issue's state is a
  * replay of its ref — nothing is stored anywhere else.

@@ -9,8 +9,7 @@ import { useI18n } from "../i18n";
  * command block copies on click (clipboard first; selection as the fallback).
  *
  * Update it with the workflow in the same change when a listed command changes;
- * the normative text stays in skills/workflow/SKILL.md and
- * docs/WORKFLOW_GIT_NATIVE.md.
+ * the normative text stays in skills/workflow/SKILL.md.
  */
 
 function CommandRow({ cmd, note }: { cmd: string; note?: string }) {

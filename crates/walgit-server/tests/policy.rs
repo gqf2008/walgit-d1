@@ -148,7 +148,7 @@ async fn protected_main_rejects_force_and_delete() -> TestResult {
     Ok(())
 }
 
-/// The full `policy.json` envelope from `WORKFLOW_GIT_NATIVE.md` §8, enforced
+/// A full `policy.json` envelope (the shape in `skills/workflow/SKILL.md` §9), enforced
 /// through the real receive path: a non-bypass agent may create/update
 /// `refs/heads/feat/**` but not rewrite or delete it, and cannot create,
 /// rewrite or delete the record/inbox/notes namespaces; only the leader seeds

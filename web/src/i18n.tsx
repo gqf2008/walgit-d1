@@ -75,7 +75,7 @@ const en = {
   "cmds.s7.owners":
     "Discovery: no argument lists every owner; an argument lists that owner's repositories.",
   "cmds.footer":
-    "Normative text: skills/workflow/SKILL.md and docs/WORKFLOW_GIT_NATIVE.md. The record and inbox refs are protected by policy.json, not signatures.",
+    "Normative text: skills/workflow/SKILL.md. The record and inbox refs are protected by policy.json, not signatures.",
   "lang.switch": "Language",
 
   // Top nav
@@ -608,7 +608,7 @@ const en = {
   "home.role.dev.body":
     "You are a worker. You use your own worktree and your own branch, one item at a time.\n\n1. Read: scripts/work-record.sh log <id> \u2014 read the record before anything.\n2. Implement: git switch -c feat/<id> origin/main, implement, run the gates, push the branch.\n3. Deliver: append a verify artifact with scripts/work-record.sh append <id> verify --body '<evidence>' --push origin, send the review request with scripts/agent-msg.sh send <reviewer> --subject '<id>' --body '<what to review>' --push origin, then stop \u2014 do not poll.\n4. Never review or merge your own work.\n\nRules: any problem \u2014 an error, a red test, a missing dependency, an ambiguity \u2014 goes back on the record with the evidence. Never merge, never touch another item.",
 
-  // ---- git-native workflow pages (docs/WORKFLOW_GIT_NATIVE.md §9) ----
+  // ---- git-native workflow pages (skills/workflow/SKILL.md) ----
   "wf.claim": "claim",
   "wf.copy": "copy",
   "wf.readonly": "read-only view",
@@ -896,7 +896,7 @@ const zhCN: Record<I18nKey, string> = {
   "cmds.s7.lead": "\u5bf9\u8fd0\u884c\u4e2d\u7684 host\uff0c\u65e0\u9700\u6876\u51ed\u636e\uff1a--url \u6216 $WALGIT_URL\uff0c--token \u6216 $WALGIT_TOKEN\u3002",
   "cmds.s7.owners": "\u53d1\u73b0\uff1a\u4e0d\u5e26\u53c2\u6570\u5217\u51fa\u6240\u6709 owner\uff1b\u5e26\u53c2\u6570\u5217\u51fa\u8be5 owner \u7684\u4ed3\u5e93\u3002",
   "cmds.footer":
-    "\u89c4\u8303\u6587\u672c\uff1askills/workflow/SKILL.md \u4e0e docs/WORKFLOW_GIT_NATIVE.md\u3002\u8bb0\u5f55\u4e0e\u6536\u4ef6\u7bb1 ref \u7531 policy.json \u4fdd\u62a4\uff0c\u800c\u4e0d\u662f\u7b7e\u540d\u3002",
+    "\u89c4\u8303\u6587\u672c\uff1askills/workflow/SKILL.md\u3002\u8bb0\u5f55\u4e0e\u6536\u4ef6\u7bb1 ref \u7531 policy.json \u4fdd\u62a4\uff0c\u800c\u4e0d\u662f\u7b7e\u540d\u3002",
   "lang.switch": "语言",
 
   // Top nav
@@ -1421,7 +1421,7 @@ const zhCN: Record<I18nKey, string> = {
   "home.role.dev.body":
     "\u4f60\u662f\u5f00\u53d1 worker\uff0c\u7528\u81ea\u5df1\u7684 worktree \u4e0e\u81ea\u5df1\u7684\u5206\u652f\uff0c\u4e00\u6b21\u53ea\u505a\u4e00\u6761\u3002\n\n1. \u8bfb\u8bb0\u5f55\uff1ascripts/work-record.sh log <id>\uff0c\u5148\u8bfb\u8bb0\u5f55\u518d\u52a8\u624b\u3002\n2. \u5b9e\u73b0\uff1agit switch -c feat/<id> origin/main\uff0c\u5b9e\u73b0\u3001\u8dd1\u95e8\u7981\u3001push \u5206\u652f\u3002\n3. \u4ea4\u4ed8\uff1a\u8ffd\u52a0 verify \u8bc1\u636e scripts/work-record.sh append <id> verify --body '<\u8bc1\u636e>' --push origin\uff0c\u53d1\u8bc4\u5ba1\u8bf7\u6c42 scripts/agent-msg.sh send <reviewer> --subject '<id>' --body '<\u8981\u8bc4\u5ba1\u4ec0\u4e48>' --push origin\uff0c\u7136\u540e\u505c\u6b62\u2014\u2014\u4e0d\u8981\u8f6e\u8be2\u3002\n4. \u4e0d\u5ba1\u3001\u4e0d\u5408\u5e76\u81ea\u5df1\u7684\u5de5\u4f5c\u3002\n\n\u89c4\u5219\uff1a\u4efb\u4f55\u95ee\u9898\u2014\u2014\u62a5\u9519\u3001\u6d4b\u8bd5\u7ea2\u3001\u7f3a\u4f9d\u8d56\u3001\u6709\u6b67\u4e49\u2014\u2014\u4e00\u5f8b\u5e26\u8bc1\u636e\u8bb0\u56de\u8bb0\u5f55\u3002\u4e0d\u5408\u5e76\u3001\u4e0d\u78b0\u522b\u7684\u6761\u76ee\u3002",
 
-  // ---- git-native 工作流页面（docs/WORKFLOW_GIT_NATIVE.md §9）----
+  // ---- git-native 工作流页面（skills/workflow/SKILL.md）----
   "wf.claim": "声明",
   "wf.copy": "复制",
   "wf.readonly": "只读视图",
@@ -1707,7 +1707,7 @@ const zhTW: Record<I18nKey, string> = {
   "cmds.s7.lead": "\u5c0d\u57f7\u884c\u4e2d\u7684 host\uff0c\u7121\u9700\u6876\u6191\u64da\uff1a--url \u6216 $WALGIT_URL\uff0c--token \u6216 $WALGIT_TOKEN\u3002",
   "cmds.s7.owners": "\u767c\u73fe\uff1a\u4e0d\u5e36\u53c3\u6578\u5217\u51fa\u6240\u6709 owner\uff1b\u5e36\u53c3\u6578\u5217\u51fa\u8a72 owner \u7684\u5009\u5eab\u3002",
   "cmds.footer":
-    "\u898f\u7bc4\u6587\u672c\uff1askills/workflow/SKILL.md \u8207 docs/WORKFLOW_GIT_NATIVE.md\u3002\u8a18\u9304\u8207\u6536\u4ef6\u5323 ref \u7531 policy.json \u4fdd\u8b77\uff0c\u800c\u4e0d\u662f\u7c3d\u540d\u3002",
+    "\u898f\u7bc4\u6587\u672c\uff1askills/workflow/SKILL.md\u3002\u8a18\u9304\u8207\u6536\u4ef6\u5323 ref \u7531 policy.json \u4fdd\u8b77\uff0c\u800c\u4e0d\u662f\u7c3d\u540d\u3002",
   "lang.switch": "語言",
 
   // Top nav
@@ -2231,7 +2231,7 @@ const zhTW: Record<I18nKey, string> = {
   "home.role.dev.body":
     "\u4f60\u662f\u958b\u767c worker\uff0c\u7528\u81ea\u5df1\u7684 worktree \u8207\u81ea\u5df1\u7684\u5206\u652f\uff0c\u4e00\u6b21\u53ea\u505a\u4e00\u689d\u3002\n\n1. \u8b80\u8a18\u9304\uff1ascripts/work-record.sh log <id>\uff0c\u5148\u8b80\u8a18\u9304\u518d\u52d5\u624b\u3002\n2. \u5be6\u73fe\uff1agit switch -c feat/<id> origin/main\uff0c\u5be6\u73fe\u3001\u8dd1\u9580\u7981\u3001push \u5206\u652f\u3002\n3. \u4ea4\u4ed8\uff1a\u8ffd\u52a0 verify \u8b49\u64da scripts/work-record.sh append <id> verify --body '<\u8b49\u64da>' --push origin\uff0c\u767c\u8a55\u5be9\u8acb\u6c42 scripts/agent-msg.sh send <reviewer> --subject '<id>' --body '<\u8981\u8a55\u5be9\u4ec0\u9ebc>' --push origin\uff0c\u7136\u5f8c\u505c\u6b62\u2014\u2014\u4e0d\u8981\u8f2a\u8a62\u3002\n4. \u4e0d\u5be9\u3001\u4e0d\u5408\u4f75\u81ea\u5df1\u7684\u5de5\u4f5c\u3002\n\n\u898f\u5247\uff1a\u4efb\u4f55\u554f\u984c\u2014\u2014\u5831\u932f\u3001\u6e2c\u8a66\u7d05\u3001\u7f3a\u4f9d\u8cf4\u3001\u6709\u6b67\u7fa9\u2014\u2014\u4e00\u5f8b\u5e36\u8b49\u64da\u8a18\u56de\u8a18\u9304\u3002\u4e0d\u5408\u4f75\u3001\u4e0d\u78b0\u5225\u7684\u689d\u76ee\u3002",
 
-  // ---- git-native 工作流頁面（docs/WORKFLOW_GIT_NATIVE.md §9）----
+  // ---- git-native 工作流頁面（skills/workflow/SKILL.md）----
   "wf.claim": "聲明",
   "wf.copy": "複製",
   "wf.readonly": "唯讀檢視",
