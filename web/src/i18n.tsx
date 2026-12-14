@@ -119,7 +119,7 @@ const en = {
 
   // Review decisions (data values)
 
-  // Guide page ("了解 D1 协作", issue #41)
+  // Overview and maintenance strings (issue #41)
   "ov.health": "Health",
   "ov.health.ok": "Manifest invariants hold; local copy on {host} is reconciled with the WAL.",
   "ov.health.audit": "Connectivity audit (git fsck, recorded in the store by whichever maintainer ran it): {deep}.",
@@ -939,7 +939,7 @@ const zhCN: Record<I18nKey, string> = {
 
   // Review decisions (data values)
 
-  // Guide page ("了解 D1 协作", issue #41)
+  // Overview and maintenance strings (issue #41)
   "ov.health": "健康",
   "ov.health.ok": "清单不变量成立；{host} 上的本地副本已与 WAL 对齐。",
   "ov.health.audit": "连通性审计（git fsck，由执行它的 maintainer 记录在对象存储中）：{deep}。",
@@ -1750,7 +1750,7 @@ const zhTW: Record<I18nKey, string> = {
 
   // Review decisions (data values)
 
-  // Guide page ("了解 D1 协作", issue #41)
+  // Overview and maintenance strings (issue #41)
   "ov.health": "健康",
   "ov.health.ok": "清單不變式成立；{host} 上的本地副本已與 WAL 對齊。",
   "ov.health.audit": "連通性稽核（git fsck，由執行它的 maintainer 記錄在物件儲存中）：{deep}。",

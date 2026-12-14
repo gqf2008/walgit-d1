@@ -752,7 +752,7 @@ export class RepoClient {
   tags(q: RefListQuery = {}, opts?: CallOptions) {
     return this.client.json<RefPage>(`${this.p}/refs/tags${qs(q)}`, opts, JSON_ONLY);
   }
-  /** Every ref as full names (`refs/…`), byte-sorted, paged (D1). */
+  /** Every ref as full names (`refs/…`), byte-sorted, paged. */
   refsAll(q: RefListQuery = {}, opts?: CallOptions) {
     return this.client.json<RefPage>(`${this.p}/refs/all${qs(q)}`, opts, JSON_ONLY);
   }
@@ -760,22 +760,22 @@ export class RepoClient {
   refByName(name: string, opts?: CallOptions) {
     return this.client.json<RefInfo>(`${this.p}/refs/name/${enc(name)}`, opts);
   }
-  /** Merge base of two revisions — the 3-dot diff base (D1 review primitive). */
+  /** Merge base of two revisions — the 3-dot diff base. */
   mergeBase(from: string, to: string, opts?: CallOptions) {
     return this.client.json<MergeBaseResult>(`${this.p}/merge-base?from=${enc(from)}&to=${enc(to)}`, opts);
   }
-  /** Tree diff between two revisions (D1 review primitive). */
+  /** Tree diff between two revisions. */
   diff(q: DiffQuery, opts?: CallOptions) {
     return this.client.json<DiffResult>(
       `${this.p}/diff?from=${enc(q.from)}&to=${enc(q.to)}${q.format ? `&format=${q.format}` : ""}`,
       opts,
     );
   }
-  /** Line attribution for one file (D1 review primitive). */
+  /** Line attribution for one file. */
   blame(rev: string, path: string, opts?: CallOptions) {
     return this.client.json<BlameResult>(`${this.p}/blame/${enc(rev)}/${enc(path)}`, opts);
   }
-  /** Download a tree archive as bytes (D1 review primitive). */
+  /** Download a tree archive as bytes. */
   async archive(rev: string, format: "tar.gz" | "zip" = "tar.gz", opts?: CallOptions): Promise<ArrayBuffer> {
     const url = this.client.url(`${this.p}/archive/${enc(rev)}${format === "zip" ? "?format=zip" : ""}`);
     const r = await this.client.fetch(url, {
