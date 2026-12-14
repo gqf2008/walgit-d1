@@ -35,7 +35,7 @@
 > | 薄 API 写路径 + 服务端聚合 | `crates/walgit-server/src/web/api.rs`（`collab_*`、`collab_load`） |
 > | host 注册表服务端 | `crates/walgit-server/src/web/v1.rs`（`/api/v1/principals`） |
 > | SDK（canonical / 签名 / post） | `web/sdk/repos.ts` |
-> | MCP 面（工具 + `walgit://` 资源 + 订阅） | `wg/`（`wg mcp`，stdio；D70/D72；说明见 `skills/wg/SKILL.md`） |
+> | MCP 面（工具 + `walgit://` 资源 + 订阅） | `wg/`（`wg mcp`，stdio；D70/D72；已随 D78 移除） |
 >
 > 一致性验收锚点（§16 列全）：`crates/walgit-wal/src/collab.rs` 的内嵌测试、
 > `crates/walgit-cli/tests/collab_e2e.rs`、`crates/walgit-server/tests/web_api.rs` 的

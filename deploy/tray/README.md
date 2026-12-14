@@ -58,9 +58,9 @@
 
 ### 多实例的语义与限制
 
-- **注册表边界**:`~/.walgit/instances.toml` 管本机**服务实例**(host instance);
-  `wg` 的 `client-instances.toml` 管**远端 profile**(client instance,连哪台服务器/
-  用哪个账户)。两者是不同信任边界,保持分离、不双写;将来只做单向导入。
+- **注册表边界**:`~/.walgit/instances.toml` 只管本机**服务实例**(host instance)。
+  远端认证由普通 git 的 credential helper 承担;`wg` 客户端及其 client profile
+  (`client-instances.toml`、`wg instance`)已在 v0.18 随 D1 层移除(D78)。
 - **名字与路径**:实例名 1..=64 个 `[A-Za-z0-9._-]`、首字符字母数字、不能 `.`/`..`;
   config/state_dir 入库前展开 `~` 并转绝对路径。名字会变成路径,穿越名会被拒绝。
 - **冲突**:两个实例不得共用 config、监听地址或 `[cache]` 目录;`instance add` 时
@@ -82,7 +82,7 @@
 
 ## 托管技能包（Claude Code）
 
-托盘启动时（除非停用）安装两个**跨智能体共享**的技能。两层结构，与钉钉等技能同构：
+托盘启动时（除非停用）安装一个**跨智能体共享**的技能。两层结构，与钉钉等技能同构：
 
 - **共享层（唯一事实源）**：`<home>/.agents/skills/<name>/SKILL.md`
   （环境提供绝对路径的 `AGENTS_HOME` 时用它作根，否则 `~/.agents`）。
@@ -90,15 +90,14 @@
   Windows `%USERPROFILE%\.claude\skills`）是**相对软链**
   `../../.agents/skills/<name>`；Claude Code 按自己的约定发现它。
 
-安装的两个技能：
+安装的技能：
 
 - `walgit-instances` —— 本机实例配置：注册表格式、`walgit instance` /
   `walgit service --instance`、`[store]`（S3/R2 endpoint、bucket、凭据位置）、
-  自助注册与常见故障；
-- `wg` —— 协作命令（collab/principal/ci/mcp/auth）。
+  自助注册与常见故障。
 
-正文分别来自仓库的 `skills/walgit-instances/SKILL.md` 与 `skills/wg/SKILL.md`，
-构建时 `include_str!` 进二进制（运行时不依赖检出，也没有第二份副本）。
+正文来自仓库的 `skills/walgit-instances/SKILL.md`，构建时 `include_str!` 进二进制
+（运行时不依赖检出，也没有第二份副本）。
 
 **版本与冲突**：每份共享层文件最后一行是
 `<!-- walgit-tray-skill: sha256=<正文哈希>; app=<版本> -->`。缺失则写；内容相同
@@ -112,9 +111,14 @@
 **迁移**：旧版本（只写 `~/.claude/skills` 真实目录）首次运行新托盘时，带合法标记
 的真实目录会被搬到共享层、原位置换成软链；无标记或用户改过的目录保留不动并提示。
 
+**清理退役技能**：旧托盘安装过 `wg` 技能，v0.18 起不再安装。升级时托盘会清理它，
+但只删除**仍是托盘写入的 pristine 副本**（共享层标记与正文哈希一致、目录只含
+`SKILL.md`；发现层是指回共享层的软链或同样的 pristine 副本）。用户改过、外来目录
+或指向别处的软链一律保留，并把原因写进 `tray.log`。
+
 标记里的 sha256 是**完整性**校验（判断“是不是我们写的那份”），不是签名：刻意伪造
 一个自洽标记等同于自己改文件，托盘会把它当作我们的版本；这不会带来越权（只能写
-这两个技能目录）。
+这个技能目录）。
 
 菜单：`安装/更新技能包 · <状态>` 手动执行一次；`停止自动安装技能包` /
 `恢复自动安装技能包` 切换启动时自动安装（标记文件
