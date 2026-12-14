@@ -31,9 +31,11 @@ anyone can run against a bucket, and predictable enough that tooling can build o
    `<owner>/<repo>` namespaces, per-repo push policy and settings, a browsing web UI + one JSON API +
    one SDK (`repos.js`), tasks/narration so nothing ever waits silently. Not in scope: code review, merge
    queues, CI, issues — those live elsewhere and build on this.
-   **This fork's exception**: `gqf2008/walgit-d1` deliberately carries the D1 collaboration layer
-   (issues, reviews, board, D1-CI — see `docs/D1_PROTOCOL.md`) inside the same process; the rest of this
-   section is the upstream walgit scope (`README.md`, "关于这个仓库 — walgit-d1").
+   **This fork's approach**: `gqf2008/walgit-d1` carries collaboration as git-native conventions
+   (work items on `refs/issues/<id>`, messages on `refs/inboxes/<principal>`, notes on
+   `refs/notes/*`), not as a server feature; the host still has no code-review, issue or CI
+   service. v0.18 removed the former D1 layer and `wg` client (D78); the rest of this section
+   is the upstream walgit scope (`README.md`, "关于这个仓库 — walgit-d1").
 5. **Works great for developers and their laptops.** One auth story (browser sign-in through your identity
    provider, a token for git), one install script, `git` does the rest; errors tell you the fix; every long
    wait is narrated. The developer on a rebased branch must get *cheaper*, never slower.

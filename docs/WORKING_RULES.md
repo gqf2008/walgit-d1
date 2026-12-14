@@ -16,14 +16,14 @@
 - **No backwards compatibility (pre-1.0, banner at top):** change the shape and delete the old one in the same
   commit — no aliases, shims, deprecated routes/keys/fields. Only bucket formats (WAL, manifest, log, checkpoint
   protos) stay append-only/replayable.
-- **New user-visible surface ships with SKILL.md documentation.** Any new CLI subcommand/flag, `wg mcp`
-  method/resource/flag, or user-visible workflow must update the public `web/SKILL.md` and the shipped ops skill
+- **New user-visible surface ships with SKILL.md documentation.** Any new CLI subcommand/flag or
+  user-visible workflow must update the public `web/SKILL.md` and the shipped ops skill
   `skills/walgit/SKILL.md` in the same change (or the ops skill must point to the web guide when the detail belongs
   there). `scripts/check-skill-covers-cli.sh` is the machine guard for CLI coverage; a PR that cannot explain
   the new surface there is not mergeable. The guard covers top-level CLI commands only (the old `walgit mcp` adapter
-  half went with D64); nested subcommands/flags and `wg mcp`'s tool/resource surface still
-  require review discipline, because they are the client's contract, not a CLI to walk. The host's
-  own MCP endpoint was removed in D72.
+  half went with D64); nested subcommands/flags still require review discipline. The host's
+  own MCP endpoint was removed in D72, and the D1/workflow client surface with D78;
+  git-native workflow changes update `skills/workflow/SKILL.md`.
 - Keep this file current: append decisions with a number and a date; never delete history, replace it with the
   decision that superseded it.
 - **Never block the async runtime**: no blocking git/fs work (repack, midx, commit-graph, gix reopen, large
@@ -50,7 +50,7 @@
 - Web: pnpm + Vite, `pnpm run build` must pass oxlint/tsc. Config: `walgit.example.toml` documents every key;
   change it with the code.
 - Test tiers: `just test` (fast, < 1 min: lib/bins, the wildcard crates, the server integration set),
-  `just wg-test` + `just wg-e2e` (the wg client lanes, D69), `just e2e`, `just sim`, `just warnings`, `just clippy` (the
+  `just e2e`, `just sim`, `just warnings`, `just clippy` (the
   `[workspace.lints]` set, `-D warnings`), `just ci` = all of them; `just spec` / `just spec-fragments` / `just spec-full`
   run the bounded TLA+/TLC contract checks in `docs/spec/` (not part of `just ci`; CI runs the
   four-model fragment subset in its own bounded job); the **simulation
@@ -58,24 +58,13 @@
   partition, stale, lost response, orphan scenarios + randomized seeds `WALGIT_SIM_SEEDS`/`WALGIT_SIM_SEED`);
   CI runs sim on both ubuntu (build-test) and the windows leg, e2e on ubuntu and the windows leg,
   and the server integration suites and the wildcard crates on both — one list per lane in the
-  justfile (`SERVER_TESTS`, `WILDCARD_TEST_PKGS`; issues #137/#141). The **walgit-cli suites
-  (`CLI_TESTS`) ran on ubuntu only** — retired by D69: the collaboration command
-  families moved to the standalone wg client, whose lanes are `wg-test` (zig
-  unit/golden) and `wg-e2e` (transport end-to-end; cross-checks the board hash
-  against the Rust aggregation when a walgit binary is present). The old seam
-  arguments live at the justfile
-  (issue #141). `scripts/suite-guard.sh` (a CI step) asserts every `crates/*/tests/*.rs` is in a lane
+  justfile (`SERVER_TESTS`, `WILDCARD_TEST_PKGS`; issues #137/#141). `walgit-cli`
+  has no integration suites since D69; the D1/wg lanes that briefly replaced them
+  were removed with the layer in v0.18 (D78). `scripts/suite-guard.sh` (a CI step) asserts every `crates/*/tests/*.rs` is in a lane
   or a listed exemption; the windows leg also runs `just web-test` and greps the same
   `warning_gate` pattern ubuntu's `just warnings` uses (issue #141).
   `just test-slow` (ignored benches); `tests/e2e.sh` against a running server (`WALGIT_E2E_BASE_URL`,
   `WALGIT_TOKEN`). Never `cargo test --workspace --no-fail-fast` in a session; wrap ad-hoc cargo in `timeout`.
-- The wg test lane runs the binary directly: `just wg-test` builds the artifact with
-  `zig build test-bin` and runs `zig-out/bin/wg-test` under the 600 s `timeout` probe.
-  Zig 0.17's `zig build test` runner deadlocks on this host — the step emits zero output
-  and never returns, and it wedged the ubuntu `warnings + test` CI runner twice (76 min and
-  15 min) — so the gate never invokes it. The same compiled binary passes (86 passed /
-  1 skipped). `cd wg && zig build test` stays available for manual debugging, but do not
-  put it back in a gate.
 - Known flaky (find the cause, not the assertion):
   `sim::base_rebuild_resumes_after_a_kill_between_any_two_phases` (shared `TEST_ABORT_AFTER`).
   Its "~1 in 7" was counted on **job conclusions**: the sim step's own rerun swallowed the
